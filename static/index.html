@@ -56,14 +56,14 @@ header h1 { font-size: 17px; font-weight: 650; }
 #legend .sw { width: 9px; height: 9px; border-radius: 3px; }
 #chartwrap { position: relative; }
 #chart { width: 100%; height: 260px; display: block; }
-#tooltip {
+.tipbox {
   position: absolute; pointer-events: none; display: none; z-index: 5;
   background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
   box-shadow: 0 4px 14px rgba(0,0,0,.18); padding: 8px 10px; font-size: 12px; min-width: 170px;
 }
-#tooltip .t-model { font-weight: 650; margin-bottom: 3px; }
-#tooltip .row { display: flex; justify-content: space-between; gap: 14px; color: var(--ink-2); }
-#tooltip .row b { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tipbox .t-model { font-weight: 650; margin-bottom: 3px; }
+.tipbox .row { display: flex; justify-content: space-between; gap: 14px; color: var(--ink-2); }
+.tipbox .row b { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 th { text-align: left; color: var(--ink-3); font-weight: 500; font-size: 11.5px; padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 td { padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -84,6 +84,8 @@ th.num { text-align: right; }
 .convo table { margin-top: 7px; }
 .convo .sub-sess td:first-child { padding-left: 22px; }
 .empty { color: var(--ink-3); padding: 18px 6px; text-align: center; font-size: 13px; }
+.cbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; gap: 2px; margin-top: 7px; }
+.cbar span { min-width: 2px; }
 .vrow { display: grid; grid-template-columns: minmax(150px, 300px) 1fr minmax(210px, auto); gap: 12px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--grid); }
 .vrow:last-child { border-bottom: 0; }
 .vname { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -130,7 +132,23 @@ th.num { text-align: right; }
   </h2>
   <div id="chartwrap">
     <svg id="chart" role="img" aria-label="Per-request metric over time, colored by model"></svg>
-    <div id="tooltip"></div>
+    <div id="tooltip" class="tipbox"></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>
+    Token volume <span style="font-weight:400;color:var(--ink-3)">stacked by model</span>
+    <span class="seg" id="volmode">
+      <button data-v="out" class="on">output</button>
+      <button data-v="total">in + out</button>
+    </span>
+    <span class="spacer"></span>
+    <span id="vollegend" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--ink-2);font-weight:400"></span>
+  </h2>
+  <div id="volwrap" style="position:relative">
+    <svg id="volchart" role="img" aria-label="Token volume over time, stacked by model" style="width:100%;height:190px;display:block"></svg>
+    <div id="voltip" class="tipbox"></div>
   </div>
 </div>
 
@@ -330,6 +348,95 @@ $("chartwrap").addEventListener("mousemove", ev => {
 });
 $("chartwrap").addEventListener("mouseleave", () => $("tooltip").style.display = "none");
 
+/* ---------- token volume (time bins stacked by model) ---------- */
+let volMode = "out";
+let volBins = [];
+function tokVal(r) { return volMode === "out" ? (r.output_tokens || 0) : (r.input_tokens || 0) + (r.output_tokens || 0); }
+function roundedTopRect(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h);
+  return `M${x},${y + h} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + w - r},${y} Q${x + w},${y} ${x + w},${y + r} L${x + w},${y + h} Z`;
+}
+function renderVolume(rs) {
+  const svg = $("volchart");
+  const W = svg.clientWidth || 900, H = 190, padL = 46, padR = 12, padT = 8, padB = 22;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const now = Date.now()/1000, t0 = now - rangeHours*3600;
+  const binSec = rangeHours === 1 ? 120 : rangeHours === 6 ? 600 : 1800;
+  const nbins = Math.ceil((now - t0) / binSec);
+  const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && tokVal(r) > 0);
+  const bins = Array.from({length: nbins}, () => new Map());
+  for (const r of pts) {
+    const i = Math.min(Math.floor((r.ts - t0) / binSec), nbins - 1);
+    if (i < 0) continue;
+    const key = r.model || "?";
+    bins[i].set(key, (bins[i].get(key) || 0) + tokVal(r));
+  }
+  const totals = bins.map(b => [...b.values()].reduce((a,v) => a+v, 0));
+  const ymax = Math.max(1, ...totals) * 1.08;
+  const y = v => padT + (1 - v/ymax) * (H - padT - padB);
+  const plotW = W - padL - padR, barSlot = plotW / nbins;
+  const barW = Math.max(barSlot - 2, 1.5);
+  let g = "";
+  for (let i = 1; i <= 3; i++) {
+    const v = ymax * i/3, yy = y(v);
+    g += `<line x1="${padL}" y1="${yy}" x2="${W-padR}" y2="${yy}" stroke="var(--grid)" stroke-width="1"/>`
+       + `<text x="${padL-7}" y="${yy+4}" text-anchor="end" font-size="10.5" fill="var(--ink-3)">${fmtTok(v)}</text>`;
+  }
+  for (let i = 0; i <= 6; i++) {
+    const ts = t0 + (now-t0)*i/6;
+    g += `<text x="${padL + plotW*i/6}" y="${H-6}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${new Date(ts*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</text>`;
+  }
+  g += `<line x1="${padL}" y1="${y(0)}" x2="${W-padR}" y2="${y(0)}" stroke="var(--axis)" stroke-width="1"/>`;
+  // Stable stacking order: color-slot order, then name — segments never reshuffle.
+  const slotOf = m => { const s = slotMap[m]; return s == null || s < 0 ? 99 : s; };
+  volBins = [];
+  for (let i = 0; i < nbins; i++) {
+    if (!bins[i].size) continue;
+    const bx = padL + i * barSlot + (barSlot - barW) / 2;
+    const parts = [...bins[i].entries()].sort((a,b) => slotOf(a[0]) - slotOf(b[0]) || a[0].localeCompare(b[0]));
+    let cum = 0;
+    parts.forEach(([m, v], idx) => {
+      const yTop = y(cum + v), yBot = y(cum);
+      const top = idx === parts.length - 1;
+      const gap = top ? 0 : 2;                      /* 2px surface gap between segments */
+      const h = Math.max(yBot - yTop - gap, 1);
+      g += top
+        ? `<path d="${roundedTopRect(bx, yTop, barW, h, 3)}" fill="${colorFor(m)}"/>`
+        : `<rect x="${bx}" y="${yTop + gap}" width="${barW}" height="${h}" fill="${colorFor(m)}"/>`;
+      cum += v;
+    });
+    volBins.push({ x0: bx - 1, x1: bx + barW + 1, t: t0 + i * binSec, binSec, parts, total: cum });
+  }
+  if (!volBins.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no tokens in range</text>`;
+  svg.innerHTML = g;
+  const models = [...new Set(pts.map(p => p.model).filter(Boolean))].sort((a,b) => slotOf(a) - slotOf(b));
+  $("vollegend").innerHTML = models.map(m =>
+    `<span style="display:inline-flex;align-items:center;gap:5px"><span class="sw" style="width:9px;height:9px;border-radius:3px;display:inline-block;background:${colorFor(m)}"></span>${esc(m)}</span>`).join("");
+}
+$("volwrap").addEventListener("mousemove", ev => {
+  const svg = $("volchart"), rect = svg.getBoundingClientRect();
+  const sx = (ev.clientX - rect.left) * (svg.viewBox.baseVal.width / rect.width);
+  const bin = volBins.find(b => sx >= b.x0 && sx <= b.x1);
+  const tip = $("voltip");
+  if (!bin) { tip.style.display = "none"; return; }
+  const rows = [...bin.parts].reverse().map(([m, v]) =>
+    `<div class="row"><span><span class="msw" style="background:${colorFor(m)}"></span>${esc(m.length > 30 ? m.slice(0,29) + "…" : m)}</span><b>${fmtTok(v)}</b></div>`).join("");
+  tip.innerHTML = `<div class="t-model">${fmtTime(bin.t)} – ${fmtTime(bin.t + bin.binSec)}</div>`
+    + rows + `<div class="row" style="margin-top:3px"><span>total</span><b>${fmtTok(bin.total)}</b></div>`;
+  tip.style.display = "block";
+  const wrapRect = $("volwrap").getBoundingClientRect();
+  let lx = ev.clientX - wrapRect.left + 14, ly = ev.clientY - wrapRect.top + 10;
+  if (lx + 240 > wrapRect.width) lx -= 260;
+  tip.style.left = lx + "px"; tip.style.top = ly + "px";
+});
+$("volwrap").addEventListener("mouseleave", () => $("voltip").style.display = "none");
+$("volmode").addEventListener("click", ev => {
+  const b = ev.target.closest("button"); if (!b) return;
+  volMode = b.dataset.v;
+  for (const x of $("volmode").children) x.classList.toggle("on", x === b);
+  renderAll();
+});
+
 /* ---------- per-model variance (range band · median tick · latest dot) ---------- */
 function renderVariance(rs) {
   const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0);
@@ -403,12 +510,23 @@ function renderConvos(rs) {
         <td class="num">${fmt1(median(gr.durs))}</td>
         <td class="num">${fmt1(median(gr.tpss))}</td>
       </tr>`).join("");
+    // Composition strip: each model's share of this conversation's output tokens.
+    const byModelOut = new Map();
+    for (const r of rl) {
+      if (!["api","moa_turn","moa_ref"].includes(r.kind) || !(r.output_tokens > 0)) continue;
+      const key = r.model || "?";
+      byModelOut.set(key, (byModelOut.get(key) || 0) + r.output_tokens);
+    }
+    const outSum = [...byModelOut.values()].reduce((a,v) => a+v, 0);
+    const strip = outSum > 0 ? `<div class="cbar">` + [...byModelOut.entries()].sort((a,b) => b[1]-a[1]).map(([m, v]) =>
+      `<span style="width:${(v/outSum*100).toFixed(2)}%;background:${colorFor(m)}" title="${esc(m)}: ${fmtTok(v)} out (${Math.round(v/outSum*100)}%)"></span>`).join("") + `</div>` : "";
     html += `<div class="convo">
       <div class="head" data-root="${esc(root)}">
         <span class="title">${esc(title)}</span>
         <span class="chip host">${esc(host)}</span>
         <span class="meta">${nCalls} calls · ${fmtTok(inT)} in · ${fmtTok(outT)} out · ${fmtTime(Math.max(...rl.map(r=>r.ts)))}</span>
       </div>
+      ${strip}
       ${open ? `<div class="scroll-x"><table>
         <thead><tr><th>agent / model</th><th>kind</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">med dur s</th><th class="num">med tok/s</th></tr></thead>
         <tbody>${rows}</tbody></table></div>` : ""}
@@ -447,6 +565,7 @@ function renderAll() {
   const rs = records.filter(inRange);
   renderTiles(rs);
   renderChart(rs);
+  renderVolume(rs);
   renderVariance(rs);
   renderConvos(rs);
   renderFeed(rs);
@@ -463,7 +582,7 @@ $("metricsel").addEventListener("click", ev => {
   for (const x of $("metricsel").children) x.classList.toggle("on", x === b);
   renderAll();
 });
-window.addEventListener("resize", () => renderChart(records.filter(inRange)));
+window.addEventListener("resize", () => { const rs = records.filter(inRange); renderChart(rs); renderVolume(rs); });
 bootstrap().then(connectSSE);
 </script>
 </body>
