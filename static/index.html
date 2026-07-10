@@ -84,6 +84,15 @@ th.num { text-align: right; }
 .convo table { margin-top: 7px; }
 .convo .sub-sess td:first-child { padding-left: 22px; }
 .empty { color: var(--ink-3); padding: 18px 6px; text-align: center; font-size: 13px; }
+.vrow { display: grid; grid-template-columns: minmax(150px, 300px) 1fr minmax(210px, auto); gap: 12px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--grid); }
+.vrow:last-child { border-bottom: 0; }
+.vname { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vtrack { position: relative; height: 16px; }
+.vband { position: absolute; top: 5px; height: 6px; border-radius: 3px; background: var(--axis); min-width: 2px; }
+.vtick { position: absolute; top: 2px; width: 2px; height: 12px; border-radius: 1px; background: var(--ink-3); }
+.vdot { position: absolute; top: 3px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--surface-1); transform: translateX(-5px); }
+.vstats { font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.vstats b { color: var(--ink-1); font-weight: 600; }
 .scroll-x { overflow-x: auto; }
 #feedwrap { max-height: 560px; overflow-y: auto; }
 #convos { max-height: 560px; overflow-y: auto; }
@@ -123,6 +132,11 @@ th.num { text-align: right; }
     <svg id="chart" role="img" aria-label="Per-request metric over time, colored by model"></svg>
     <div id="tooltip"></div>
   </div>
+</div>
+
+<div class="card">
+  <h2>Per-model variance <span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span></h2>
+  <div id="variance"><div class="empty">waiting for records…</div></div>
 </div>
 
 <div class="cols">
@@ -248,12 +262,39 @@ function renderChart(rs) {
     g += `<text x="${xx}" y="${H-6}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${new Date(ts*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</text>`;
   }
   g += `<line x1="${padL}" y1="${y(0)}" x2="${W-padR}" y2="${y(0)}" stroke="var(--axis)" stroke-width="1"/>`;
-  chartPts = [];
+  // Group by model: a 2px line connects each model's successive requests so
+  // progression over time is readable; dots stay as the per-request marks.
+  const byModel = new Map();
   for (const r of pts) {
-    const cx = x(r.ts), cy = y(r[metric]);
-    chartPts.push({ cx, cy, r });
-    g += `<circle cx="${cx}" cy="${cy}" r="4" fill="${colorFor(r.model)}" stroke="var(--surface-1)" stroke-width="2"/>`;
+    const key = r.model || "?";
+    if (!byModel.has(key)) byModel.set(key, []);
+    byModel.get(key).push(r);
   }
+  chartPts = [];
+  let dots = "", labels = "";
+  const labelable = [...byModel.entries()].sort((a,b) => b[1].length - a[1].length).slice(0,4).map(e => e[0]);
+  for (const [m, list] of byModel) {
+    list.sort((a,b) => a.ts - b.ts);
+    const col = colorFor(m);
+    if (list.length > 1) {
+      const path = list.map(r => `${x(r.ts).toFixed(1)},${y(r[metric]).toFixed(1)}`).join(" ");
+      g += `<polyline points="${path}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" opacity="0.8"/>`;
+    }
+    for (const r of list) {
+      const cx = x(r.ts), cy = y(r[metric]);
+      chartPts.push({ cx, cy, r });
+      dots += `<circle cx="${cx}" cy="${cy}" r="4" fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>`;
+    }
+    if (labelable.includes(m)) {
+      const last = list[list.length - 1];
+      const lx = x(last.ts), ly = Math.max(y(last[metric]) - 8, padT + 8);
+      const anchor = lx > W - 170 ? "end" : "start";
+      const tx = anchor === "start" ? lx + 7 : lx - 7;
+      const name = m.length > 26 ? m.slice(0, 25) + "…" : m;
+      labels += `<text x="${tx}" y="${ly}" text-anchor="${anchor}" font-size="10.5" fill="var(--ink-2)" paint-order="stroke" stroke="var(--surface-1)" stroke-width="3">${esc(name)}</text>`;
+    }
+  }
+  g += dots + labels;
   if (!pts.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no requests in range</text>`;
   svg.innerHTML = g;
   $("charttitle").textContent = metricLabel[metric] + " per request";
@@ -288,6 +329,38 @@ $("chartwrap").addEventListener("mousemove", ev => {
   tip.style.left = lx + "px"; tip.style.top = ly + "px";
 });
 $("chartwrap").addEventListener("mouseleave", () => $("tooltip").style.display = "none");
+
+/* ---------- per-model variance (range band · median tick · latest dot) ---------- */
+function renderVariance(rs) {
+  const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0);
+  $("vartitle").textContent = `${metricLabel[metric]} — min–max band, | median, ● latest call`;
+  const byModel = new Map();
+  for (const r of pts) {
+    const key = r.model || "?";
+    if (!byModel.has(key)) byModel.set(key, []);
+    byModel.get(key).push(r);
+  }
+  if (!byModel.size) { $("variance").innerHTML = '<div class="empty">no requests in range</div>'; return; }
+  const stats = [...byModel.entries()].map(([m, list]) => {
+    list.sort((a,b) => a.ts - b.ts);
+    const vals = list.map(r => r[metric]);
+    return { m, n: vals.length, min: Math.min(...vals), max: Math.max(...vals),
+             med: median(vals), last: vals[vals.length - 1] };
+  }).sort((a,b) => b.med - a.med).slice(0, 12);
+  const gmax = Math.max(...stats.map(s => s.max)) * 1.04 || 1;
+  const pc = v => (v / gmax * 100).toFixed(2) + "%";
+  const fmtV = metric === "output_tokens" ? fmtTok : fmt1;
+  $("variance").innerHTML = stats.map(s => `
+    <div class="vrow">
+      <div class="vname" title="${esc(s.m)}"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}</div>
+      <div class="vtrack">
+        <div class="vband" style="left:${pc(s.min)};width:${(Math.max(s.max - s.min, 0) / gmax * 100).toFixed(2)}%"></div>
+        <div class="vtick" style="left:${pc(s.med)}"></div>
+        <div class="vdot" style="left:${pc(s.last)};background:${colorFor(s.m)}"></div>
+      </div>
+      <div class="vstats">last <b>${fmtV(s.last)}</b> · med ${fmtV(s.med)} · ${fmtV(s.min)}–${fmtV(s.max)} · n ${s.n}</div>
+    </div>`).join("");
+}
 
 /* ---------- conversations ---------- */
 const openConvos = new Set();
@@ -374,6 +447,7 @@ function renderAll() {
   const rs = records.filter(inRange);
   renderTiles(rs);
   renderChart(rs);
+  renderVariance(rs);
   renderConvos(rs);
   renderFeed(rs);
 }
