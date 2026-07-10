@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermes LLM Metrics</title>
+<style>
+:root {
+  --surface-1: #fcfcfb; --page: #f9f9f7;
+  --ink-1: #0b0b0b; --ink-2: #52514e; --ink-3: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11,11,11,0.10);
+  --good: #006300; --critical: #d03b3b;
+  --s1: #2a78d6; --s2: #1baf7a; --s3: #eda100; --s4: #008300;
+  --s5: #4a3aa7; --s6: #e34948; --s7: #e87ba4; --s8: #eb6834;
+  --other: #898781;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface-1: #1a1a19; --page: #0d0d0d;
+    --ink-1: #ffffff; --ink-2: #c3c2b7; --ink-3: #898781;
+    --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+    --good: #0ca30c; --critical: #d03b3b;
+    --s1: #3987e5; --s2: #199e70; --s3: #c98500; --s4: #008300;
+    --s5: #9085e9; --s6: #e66767; --s7: #d55181; --s8: #d95926;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  background: var(--page); color: var(--ink-1);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: 16px; max-width: 1500px; margin: 0 auto;
+}
+header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+header h1 { font-size: 17px; font-weight: 650; }
+#conn { font-size: 12px; color: var(--ink-3); display: inline-flex; align-items: center; gap: 5px; }
+#conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--critical); display: inline-block; }
+#conn.live .dot { background: var(--good); }
+.spacer { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--ring); border-radius: 8px; overflow: hidden; }
+.seg button {
+  border: 0; background: transparent; color: var(--ink-2); padding: 5px 11px;
+  font: inherit; font-size: 12.5px; cursor: pointer;
+}
+.seg button.on { background: var(--surface-1); color: var(--ink-1); font-weight: 600; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.tile { background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; }
+.tile .k { font-size: 12px; color: var(--ink-3); }
+.tile .v { font-size: 24px; font-weight: 650; margin-top: 2px; }
+.tile .sub { font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
+.card { background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+.card h2 { font-size: 13px; font-weight: 650; color: var(--ink-2); margin-bottom: 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cols { display: grid; grid-template-columns: minmax(380px, 5fr) minmax(420px, 7fr); gap: 14px; align-items: start; }
+@media (max-width: 1050px) { .cols { grid-template-columns: 1fr; } }
+#legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); font-weight: 400; }
+#legend .chip { display: inline-flex; align-items: center; gap: 5px; }
+#legend .sw { width: 9px; height: 9px; border-radius: 3px; }
+#chartwrap { position: relative; }
+#chart { width: 100%; height: 260px; display: block; }
+#tooltip {
+  position: absolute; pointer-events: none; display: none; z-index: 5;
+  background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.18); padding: 8px 10px; font-size: 12px; min-width: 170px;
+}
+#tooltip .t-model { font-weight: 650; margin-bottom: 3px; }
+#tooltip .row { display: flex; justify-content: space-between; gap: 14px; color: var(--ink-2); }
+#tooltip .row b { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; color: var(--ink-3); font-weight: 500; font-size: 11.5px; padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+td { padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.model { max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
+.num { text-align: right; }
+th.num { text-align: right; }
+.chip {
+  display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px;
+  border: 1px solid var(--ring); color: var(--ink-2); background: transparent;
+}
+.chip.err { color: var(--critical); border-color: var(--critical); }
+.chip.host { color: var(--ink-3); }
+.msw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: baseline; }
+.convo { border: 1px solid var(--ring); border-radius: 9px; padding: 9px 11px; margin-bottom: 9px; }
+.convo .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; cursor: pointer; }
+.convo .title { font-weight: 600; font-size: 13px; }
+.convo .meta { color: var(--ink-3); font-size: 11.5px; }
+.convo table { margin-top: 7px; }
+.convo .sub-sess td:first-child { padding-left: 22px; }
+.empty { color: var(--ink-3); padding: 18px 6px; text-align: center; font-size: 13px; }
+.scroll-x { overflow-x: auto; }
+#feedwrap { max-height: 560px; overflow-y: auto; }
+#convos { max-height: 560px; overflow-y: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hermes LLM Metrics</h1>
+  <span id="conn"><span class="dot"></span><span id="connlabel">connecting…</span></span>
+  <span class="spacer"></span>
+  <span class="seg" id="rangesel">
+    <button data-h="1">1h</button>
+    <button data-h="6" class="on">6h</button>
+    <button data-h="24">24h</button>
+  </span>
+</header>
+
+<div class="tiles">
+  <div class="tile"><div class="k">Requests</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div></div>
+  <div class="tile"><div class="k">Median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div></div>
+  <div class="tile"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div></div>
+  <div class="tile"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div></div>
+</div>
+
+<div class="card">
+  <h2>
+    <span id="charttitle">Speed over time</span>
+    <span class="seg" id="metricsel">
+      <button data-m="tps" class="on">tok/s</button>
+      <button data-m="duration_s">duration</button>
+      <button data-m="output_tokens">output tokens</button>
+    </span>
+    <span class="spacer"></span>
+    <span id="legend"></span>
+  </h2>
+  <div id="chartwrap">
+    <svg id="chart" role="img" aria-label="Per-request metric over time, colored by model"></svg>
+    <div id="tooltip"></div>
+  </div>
+</div>
+
+<div class="cols">
+  <div class="card">
+    <h2>Conversations <span class="meta" style="font-weight:400;color:var(--ink-3)">grouped per agent/model — MoA references, aggregator and subagents included</span></h2>
+    <div id="convos"><div class="empty">waiting for records…</div></div>
+  </div>
+  <div class="card">
+    <h2>Live request feed</h2>
+    <div id="feedwrap" class="scroll-x">
+      <table>
+        <thead><tr>
+          <th>time</th><th>host</th><th>kind</th><th>model</th>
+          <th class="num">in</th><th class="num">out</th><th class="num">dur s</th><th class="num">tok/s</th>
+        </tr></thead>
+        <tbody id="feed"><tr><td colspan="8" class="empty">waiting for records…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const SLOTS = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"];
+const MAXRECS = 20000;
+let records = [];
+let rangeHours = 6;
+let metric = "tps";
+const metricLabel = { tps: "output tok/s", duration_s: "duration (s)", output_tokens: "output tokens" };
+
+/* ---------- model -> color slot (stable: persisted, never re-cycled) ---------- */
+let slotMap = {};
+try { slotMap = JSON.parse(localStorage.getItem("hermesMetricsSlots") || "{}"); } catch (e) {}
+function colorFor(model) {
+  if (!model) return "var(--other)";
+  if (!(model in slotMap)) {
+    const used = Object.values(slotMap);
+    const free = SLOTS.findIndex((_, i) => !used.includes(i));
+    slotMap[model] = free;   // -1 => Other (fold, never generate a 9th hue)
+    try { localStorage.setItem("hermesMetricsSlots", JSON.stringify(slotMap)); } catch (e) {}
+  }
+  const s = slotMap[model];
+  return s >= 0 ? `var(${SLOTS[s]})` : "var(--other)";
+}
+
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+const fmtInt = n => n == null ? "–" : Number(n).toLocaleString();
+const fmtTok = n => n == null ? "–" : n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e4 ? Math.round(n/1e3)+"k" : n >= 1e3 ? (n/1e3).toFixed(1)+"k" : String(n);
+const fmt1 = n => n == null ? "–" : Number(n).toFixed(1);
+const fmtTime = ts => new Date(ts*1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit"});
+const median = a => { if (!a.length) return null; const s=[...a].sort((x,y)=>x-y); const m=s.length>>1; return s.length%2 ? s[m] : (s[m-1]+s[m])/2; };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const KINDNAME = { api:"api", moa_turn:"moa turn", moa_ref:"moa ref", moa_agg:"moa agg", error:"error", subagent_stop:"subagent" };
+function kindChip(r) {
+  const cls = r.kind === "error" ? "chip err" : "chip";
+  return `<span class="${cls}">${esc(KINDNAME[r.kind] || r.kind)}</span>`;
+}
+function shortSess(id) { return id ? String(id).slice(0, 22) : "?"; }
+function inRange(r) { return r.ts >= Date.now()/1000 - rangeHours*3600; }
+
+/* ---------- data plumbing ---------- */
+async function bootstrap() {
+  const resp = await fetch("api/recent?hours=24&limit=" + MAXRECS);
+  records = (await resp.json()).records || [];
+  renderAll();
+}
+function connectSSE() {
+  const es = new EventSource("events");
+  es.addEventListener("hello", () => { $("conn").classList.add("live"); $("connlabel").textContent = "live"; });
+  es.addEventListener("rec", ev => {
+    records.push(JSON.parse(ev.data));
+    if (records.length > MAXRECS) records = records.slice(-MAXRECS);
+    scheduleRender();
+  });
+  es.onerror = () => { $("conn").classList.remove("live"); $("connlabel").textContent = "reconnecting…"; };
+}
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  setTimeout(() => { renderQueued = false; renderAll(); }, 400);
+}
+
+/* ---------- tiles ---------- */
+function renderTiles(rs) {
+  const reqs = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind));
+  const errs = rs.filter(r => r.kind === "error");
+  $("t-req").textContent = fmtInt(reqs.length);
+  $("t-req-sub").textContent = errs.length ? `${errs.length} errors` : `last ${rangeHours}h`;
+  $("t-req-sub").style.color = errs.length ? "var(--critical)" : "";
+  $("t-tps").textContent = fmt1(median(reqs.map(r => r.tps).filter(v => v > 0)));
+  const inTok = reqs.reduce((a,r) => a + (r.input_tokens||0), 0);
+  const outTok = reqs.reduce((a,r) => a + (r.output_tokens||0), 0);
+  $("t-tok").textContent = fmtTok(inTok + outTok);
+  $("t-tok-sub").textContent = `${fmtTok(inTok)} in · ${fmtTok(outTok)} out`;
+  const roots = new Set(rs.map(r => r.parent_session_id || r.session_id).filter(Boolean));
+  $("t-conv").textContent = fmtInt(roots.size);
+  $("t-conv-sub").textContent = `last ${rangeHours}h`;
+}
+
+/* ---------- chart (scatter over time, one y axis, per-mark tooltip) ---------- */
+let chartPts = [];
+function renderChart(rs) {
+  const svg = $("chart");
+  const W = svg.clientWidth || 900, H = 260, padL = 46, padR = 12, padT = 10, padB = 22;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const now = Date.now()/1000, t0 = now - rangeHours*3600;
+  const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0);
+  const ymax = Math.max(1, ...pts.map(r => r[metric])) * 1.08;
+  const x = ts => padL + (ts - t0) / (now - t0) * (W - padL - padR);
+  const y = v => padT + (1 - v/ymax) * (H - padT - padB);
+  let g = "";
+  const yticks = 4;
+  for (let i = 0; i <= yticks; i++) {
+    const v = ymax * i/yticks, yy = y(v);
+    g += `<line x1="${padL}" y1="${yy}" x2="${W-padR}" y2="${yy}" stroke="var(--grid)" stroke-width="1"/>`
+       + `<text x="${padL-7}" y="${yy+4}" text-anchor="end" font-size="10.5" fill="var(--ink-3)">${v>=1000?fmtTok(v):Math.round(v*10)/10}</text>`;
+  }
+  const xticks = 6;
+  for (let i = 0; i <= xticks; i++) {
+    const ts = t0 + (now-t0)*i/xticks, xx = x(ts);
+    g += `<text x="${xx}" y="${H-6}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${new Date(ts*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</text>`;
+  }
+  g += `<line x1="${padL}" y1="${y(0)}" x2="${W-padR}" y2="${y(0)}" stroke="var(--axis)" stroke-width="1"/>`;
+  chartPts = [];
+  for (const r of pts) {
+    const cx = x(r.ts), cy = y(r[metric]);
+    chartPts.push({ cx, cy, r });
+    g += `<circle cx="${cx}" cy="${cy}" r="4" fill="${colorFor(r.model)}" stroke="var(--surface-1)" stroke-width="2"/>`;
+  }
+  if (!pts.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no requests in range</text>`;
+  svg.innerHTML = g;
+  $("charttitle").textContent = metricLabel[metric] + " per request";
+  const models = [...new Set(pts.map(p => p.model).filter(Boolean))];
+  $("legend").innerHTML = models.map(m =>
+    `<span class="chip" style="border:0;padding:0"><span class="sw" style="background:${colorFor(m)}"></span>${esc(m)}</span>`).join("");
+}
+$("chartwrap").addEventListener("mousemove", ev => {
+  const svg = $("chart"), rect = svg.getBoundingClientRect();
+  const sx = (ev.clientX - rect.left) * (svg.viewBox.baseVal.width / rect.width);
+  const sy = (ev.clientY - rect.top) * (260 / rect.height);
+  let best = null, bd = 144; /* 12px hit radius */
+  for (const p of chartPts) {
+    const d = (p.cx-sx)**2 + (p.cy-sy)**2;
+    if (d < bd) { bd = d; best = p; }
+  }
+  const tip = $("tooltip");
+  if (!best) { tip.style.display = "none"; return; }
+  const r = best.r;
+  tip.innerHTML = `<div class="t-model"><span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</div>`
+    + `<div class="row"><span>${esc(KINDNAME[r.kind]||r.kind)} · ${esc(r.host||"")}</span><b>${fmtTime(r.ts)}</b></div>`
+    + `<div class="row"><span>tokens in / out</span><b>${fmtTok(r.input_tokens)} / ${fmtTok(r.output_tokens)}</b></div>`
+    + (r.cache_read_tokens ? `<div class="row"><span>cache read</span><b>${fmtTok(r.cache_read_tokens)}</b></div>` : "")
+    + (r.reasoning_tokens ? `<div class="row"><span>reasoning</span><b>${fmtTok(r.reasoning_tokens)}</b></div>` : "")
+    + `<div class="row"><span>duration</span><b>${fmt1(r.duration_s)}s</b></div>`
+    + `<div class="row"><span>speed</span><b>${fmt1(r.tps)} tok/s</b></div>`
+    + `<div class="row"><span>conversation</span><b>${esc(shortSess(r.session_title || r.session_id))}</b></div>`;
+  tip.style.display = "block";
+  const wrapRect = $("chartwrap").getBoundingClientRect();
+  let lx = ev.clientX - wrapRect.left + 14, ly = ev.clientY - wrapRect.top + 10;
+  if (lx + 200 > wrapRect.width) lx -= 220;
+  tip.style.left = lx + "px"; tip.style.top = ly + "px";
+});
+$("chartwrap").addEventListener("mouseleave", () => $("tooltip").style.display = "none");
+
+/* ---------- conversations ---------- */
+const openConvos = new Set();
+function renderConvos(rs) {
+  const byRoot = new Map();
+  for (const r of rs) {
+    if (!r.session_id) continue;
+    const root = r.parent_session_id || r.session_id;
+    if (!byRoot.has(root)) byRoot.set(root, []);
+    byRoot.get(root).push(r);
+  }
+  const roots = [...byRoot.entries()].sort((a,b) => Math.max(...b[1].map(r=>r.ts)) - Math.max(...a[1].map(r=>r.ts)));
+  if (!roots.length) { $("convos").innerHTML = '<div class="empty">no conversations in range</div>'; return; }
+  let html = "";
+  for (const [root, rl] of roots.slice(0, 40)) {
+    const title = rl.find(r => r.session_title && r.session_id === root)?.session_title || shortSess(root);
+    const host = [...new Set(rl.map(r => r.host).filter(Boolean))].join(", ");
+    const groups = new Map();  // (session|model|kind) -> agg
+    for (const r of rl) {
+      if (!["api","moa_turn","moa_ref","moa_agg","error"].includes(r.kind)) continue;
+      const sub = r.session_id !== root;
+      const key = `${sub ? r.session_id : ""}|${r.model||"?"}|${r.kind}`;
+      if (!groups.has(key)) groups.set(key, { sub, sess: r.session_id, model: r.model||"?", kind: r.kind, n:0, inT:0, outT:0, durs:[], tpss:[], errs:0 });
+      const gr = groups.get(key);
+      gr.n++; gr.inT += r.input_tokens||0; gr.outT += r.output_tokens||0;
+      if (r.duration_s > 0) gr.durs.push(r.duration_s);
+      if (r.tps > 0) gr.tpss.push(r.tps);
+      if (r.kind === "error") gr.errs++;
+    }
+    const inT = rl.reduce((a,r)=>a+(r.input_tokens||0),0), outT = rl.reduce((a,r)=>a+(r.output_tokens||0),0);
+    const nCalls = [...groups.values()].reduce((a,g)=>a+g.n,0);
+    const open = openConvos.has(root);
+    const rows = [...groups.values()].sort((a,b) => (a.sub?1:0)-(b.sub?1:0) || b.outT - a.outT).map(gr => `
+      <tr class="${gr.sub ? "sub-sess" : ""}">
+        <td class="model"><span class="msw" style="background:${colorFor(gr.model)}"></span>${gr.sub ? '<span class="chip">subagent</span> ' : ""}${esc(gr.model)}</td>
+        <td>${kindChip(gr)}</td>
+        <td class="num">${gr.n}</td>
+        <td class="num">${fmtTok(gr.inT)}</td>
+        <td class="num">${fmtTok(gr.outT)}</td>
+        <td class="num">${fmt1(median(gr.durs))}</td>
+        <td class="num">${fmt1(median(gr.tpss))}</td>
+      </tr>`).join("");
+    html += `<div class="convo">
+      <div class="head" data-root="${esc(root)}">
+        <span class="title">${esc(title)}</span>
+        <span class="chip host">${esc(host)}</span>
+        <span class="meta">${nCalls} calls · ${fmtTok(inT)} in · ${fmtTok(outT)} out · ${fmtTime(Math.max(...rl.map(r=>r.ts)))}</span>
+      </div>
+      ${open ? `<div class="scroll-x"><table>
+        <thead><tr><th>agent / model</th><th>kind</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">med dur s</th><th class="num">med tok/s</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : ""}
+    </div>`;
+  }
+  $("convos").innerHTML = html;
+  for (const el of document.querySelectorAll(".convo .head")) {
+    el.addEventListener("click", () => {
+      const root = el.dataset.root;
+      openConvos.has(root) ? openConvos.delete(root) : openConvos.add(root);
+      renderAll();
+    });
+  }
+}
+
+/* ---------- live feed ---------- */
+function renderFeed(rs) {
+  const rows = rs.filter(r => r.kind !== "subagent_stop").slice(-300).reverse();
+  if (!rows.length) { $("feed").innerHTML = '<tr><td colspan="8" class="empty">no records in range</td></tr>'; return; }
+  $("feed").innerHTML = rows.map(r => `
+    <tr>
+      <td>${fmtTime(r.ts)}</td>
+      <td><span class="chip host">${esc(r.host||"?")}</span></td>
+      <td>${kindChip(r)}</td>
+      <td class="model" title="${esc(r.model)} — ${esc(r.session_title || r.session_id)}${r.error ? " — " + esc(r.error) : ""}">
+        <span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</td>
+      <td class="num">${fmtTok(r.input_tokens)}</td>
+      <td class="num">${fmtTok(r.output_tokens)}</td>
+      <td class="num">${fmt1(r.duration_s)}</td>
+      <td class="num">${fmt1(r.tps)}</td>
+    </tr>`).join("");
+}
+
+/* ---------- top-level ---------- */
+function renderAll() {
+  const rs = records.filter(inRange);
+  renderTiles(rs);
+  renderChart(rs);
+  renderConvos(rs);
+  renderFeed(rs);
+}
+$("rangesel").addEventListener("click", ev => {
+  const b = ev.target.closest("button"); if (!b) return;
+  rangeHours = Number(b.dataset.h);
+  for (const x of $("rangesel").children) x.classList.toggle("on", x === b);
+  renderAll();
+});
+$("metricsel").addEventListener("click", ev => {
+  const b = ev.target.closest("button"); if (!b) return;
+  metric = b.dataset.m;
+  for (const x of $("metricsel").children) x.classList.toggle("on", x === b);
+  renderAll();
+});
+window.addEventListener("resize", () => renderChart(records.filter(inRange)));
+bootstrap().then(connectSSE);
+</script>
+</body>
+</html>

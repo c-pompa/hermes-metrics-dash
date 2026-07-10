@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.hermes.metricsdash</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/christianpompa/hermes-metrics-dash/app.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>METRICS_PORT</key><string>8899</string>
+    <key>METRICS_BIND</key><string>0.0.0.0</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/christianpompa/.hermes/logs/metricsdash.log</string>
+  <key>StandardErrorPath</key><string>/Users/christianpompa/.hermes/logs/metricsdash.err.log</string>
+</dict>
+</plist>
