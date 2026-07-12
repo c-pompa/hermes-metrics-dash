@@ -30,7 +30,7 @@ from pathlib import Path
 
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
 REQUESTS_FILE = HERMES_HOME / "metrics" / "requests.jsonl"
-MOA_TRACE_DIR = HERMES_HOME / "moa-traces"
+MOA_REFS_FILE = HERMES_HOME / "metrics" / "moa-refs.jsonl"
 STATE_FILE = HERMES_HOME / "metrics" / ".forwarder-state.json"
 STATE_DB = HERMES_HOME / "state.db"
 
@@ -224,12 +224,16 @@ def collect(state: dict, sessions: SessionInfo, devices: DeviceMap) -> list:
     for rec in read_new_lines(REQUESTS_FILE, state):
         rec.update(sessions.lookup(rec.get("session_id") or ""))
         records.append(rec)
-    if MOA_TRACE_DIR.is_dir():
-        for path in sorted(MOA_TRACE_DIR.glob("*.jsonl")):
-            for turn in read_new_lines(path, state):
-                for rec in flatten_moa_turn(turn):
-                    rec.update(sessions.lookup(rec.get("session_id") or ""))
-                    records.append(rec)
+    # Metrics-lite MoA records: written by the fork on EVERY MoA turn,
+    # independent of moa.save_traces (preset editors kept rewriting the moa:
+    # config block and dropping that flag, which silently killed the old
+    # trace-dir source). Full traces in moa-traces/ are audit-only now — the
+    # forwarder no longer tails them, to avoid double-counting turns that
+    # land in both files.
+    for turn in read_new_lines(MOA_REFS_FILE, state):
+        for rec in flatten_moa_turn(turn):
+            rec.update(sessions.lookup(rec.get("session_id") or ""))
+            records.append(rec)
     for rec in records:
         model = rec.get("model")
         if model and "device" not in rec:
