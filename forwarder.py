@@ -19,8 +19,10 @@ Stdlib only. Run via launchd; see launchd/ plists.
 """
 import json
 import os
+import re
 import socket
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.request
@@ -36,6 +38,74 @@ DASH_URL = os.environ.get("METRICS_DASH_URL", "http://10.88.1.208:8899").rstrip(
 HOST_LABEL = os.environ.get("METRICS_HOST_LABEL", socket.gethostname().split(".")[0])
 POLL_SECONDS = float(os.environ.get("METRICS_POLL_SECONDS", "2"))
 BATCH_MAX = 500
+HOST_STATS_SECONDS = float(os.environ.get("METRICS_HOST_STATS_SECONDS", "30"))
+LMS_BIN = os.path.expanduser(os.environ.get("LMS_BIN", "~/.lmstudio/bin/lms"))
+
+
+def sample_host_stats() -> dict:
+    """CPU load + memory usage for this machine (macOS, stdlib only)."""
+    rec = {"event": "host_stats", "ts": time.time()}
+    try:
+        rec["cpu_load"] = round(os.getloadavg()[0], 2)
+    except OSError:
+        pass
+    try:
+        total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], timeout=5))
+        vm = subprocess.check_output(["vm_stat"], timeout=5).decode()
+        m = re.search(r"page size of (\d+)", vm)
+        page = int(m.group(1)) if m else 16384
+        pages = {}
+        for line in vm.splitlines():
+            mm = re.match(r"(Pages [a-z ]+?|Anonymous pages|File-backed pages):\s+(\d+)\.", line.strip())
+            if mm:
+                pages[mm.group(1)] = int(mm.group(2))
+        used = (pages.get("Pages active", 0) + pages.get("Pages wired down", 0)
+                + pages.get("Pages occupied by compressor", 0)) * page
+        rec["mem_used_gb"] = round(used / 2**30, 2)
+        rec["mem_total_gb"] = round(total / 2**30, 2)
+    except Exception:
+        pass
+    return rec
+
+
+class DeviceMap:
+    """model id -> serving device, polled from `lms ps --json`.
+
+    LM Link routes a model id to whichever peer hosts it, so the machine that
+    *made* the request (our host label) is not the machine that *served* it.
+    A null deviceIdentifier means the model runs on this machine's LM Studio.
+    """
+
+    def __init__(self):
+        self._map = {}
+        self._polled = 0.0
+
+    def get(self, model: str):
+        now = time.time()
+        if now - self._polled > HOST_STATS_SECONDS:
+            self._polled = now
+            try:
+                # id -> friendly name (`lms link status` knows every peer)
+                names, local_name = {}, HOST_LABEL
+                try:
+                    link = json.loads(subprocess.check_output(
+                        [LMS_BIN, "link", "status", "--json"], timeout=10))
+                    for p in link.get("peers") or []:
+                        if p.get("deviceIdentifier"):
+                            names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
+                    local_name = link.get("deviceName") or HOST_LABEL
+                except Exception:
+                    pass
+                out = subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10)
+                self._map = {}
+                for e in json.loads(out):
+                    if not e.get("identifier"):
+                        continue
+                    dev = e.get("deviceIdentifier")
+                    self._map[e["identifier"]] = names.get(dev, dev) if dev else local_name
+            except Exception:
+                pass  # keep last good map
+        return self._map.get(model)
 
 
 def load_state() -> dict:
@@ -53,7 +123,7 @@ def save_state(state: dict) -> None:
 
 
 class SessionInfo:
-    """Best-effort session title / parent lookup from state.db (read-only)."""
+    """Best-effort session title / parent / cost lookup from state.db (read-only)."""
 
     def __init__(self):
         self._cache = {}
@@ -61,24 +131,28 @@ class SessionInfo:
     def lookup(self, session_id: str) -> dict:
         if not session_id:
             return {}
-        if session_id in self._cache:
-            return self._cache[session_id]
-        info = {}
+        cached = self._cache.get(session_id)
+        info = dict(cached) if cached else {}
         try:
             uri = f"file:{STATE_DB}?mode=ro"
             with sqlite3.connect(uri, uri=True, timeout=1.5) as conn:
-                row = conn.execute(
-                    "SELECT title, parent_session_id FROM sessions WHERE id = ?",
+                if not cached:
+                    row = conn.execute(
+                        "SELECT title, parent_session_id FROM sessions WHERE id = ?",
+                        (session_id,),
+                    ).fetchone()
+                    if row:
+                        info = {"session_title": row[0], "parent_session_id": row[1]}
+                        self._cache[session_id] = dict(info)
+                # Cost is cumulative and changes every turn — always fresh.
+                crow = conn.execute(
+                    "SELECT estimated_cost_usd FROM sessions WHERE id = ?",
                     (session_id,),
                 ).fetchone()
-            if row:
-                info = {"session_title": row[0], "parent_session_id": row[1]}
+                if crow and crow[0] is not None:
+                    info["session_cost_usd"] = crow[0]
         except Exception:
-            info = {}
-        # Cache even misses briefly to avoid hammering state.db; a session's
-        # title can appear later, so only cache hits permanently.
-        if info.get("session_title") or info.get("parent_session_id"):
-            self._cache[session_id] = info
+            pass
         return info
 
 
@@ -131,6 +205,7 @@ def flatten_moa_turn(rec: dict) -> list:
             "provider": ref.get("provider"),
             "duration_s": ref.get("duration_s"),
             "usage": ref.get("usage") or {},
+            "stats": ref.get("stats"),
         })
     agg = rec.get("aggregator") or {}
     if agg.get("model"):
@@ -144,7 +219,7 @@ def flatten_moa_turn(rec: dict) -> list:
     return out
 
 
-def collect(state: dict, sessions: SessionInfo) -> list:
+def collect(state: dict, sessions: SessionInfo, devices: DeviceMap) -> list:
     records = []
     for rec in read_new_lines(REQUESTS_FILE, state):
         rec.update(sessions.lookup(rec.get("session_id") or ""))
@@ -155,6 +230,12 @@ def collect(state: dict, sessions: SessionInfo) -> list:
                 for rec in flatten_moa_turn(turn):
                     rec.update(sessions.lookup(rec.get("session_id") or ""))
                     records.append(rec)
+    for rec in records:
+        model = rec.get("model")
+        if model and "device" not in rec:
+            dev = devices.get(model)
+            if dev:
+                rec["device"] = dev
     return records
 
 
@@ -173,15 +254,20 @@ def ship(records: list) -> bool:
 
 def main() -> None:
     sessions = SessionInfo()
+    devices = DeviceMap()
     pending: list = []
     pending_state: dict = None
     committed = load_state()
+    last_host_stats = 0.0
     print(f"forwarder up host={HOST_LABEL} -> {DASH_URL}", flush=True)
     while True:
         if not pending:
             trial_state = dict(committed)
-            pending = collect(trial_state, sessions)
+            pending = collect(trial_state, sessions, devices)
             pending_state = trial_state
+        if time.time() - last_host_stats >= HOST_STATS_SECONDS:
+            last_host_stats = time.time()
+            pending.append(sample_host_stats())
         if pending:
             batch = pending[:BATCH_MAX]
             if ship(batch):

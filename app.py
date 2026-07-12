@@ -59,13 +59,25 @@ CREATE INDEX IF NOT EXISTS idx_records_ts ON records(ts);
 CREATE INDEX IF NOT EXISTS idx_records_session ON records(session_id);
 """
 
+# Added after the initial schema shipped; applied idempotently at startup.
+MIGRATION_COLUMNS = {
+    "ttft_s": "REAL",
+    "tps_native": "REAL",
+    "spec_accept_rate": "REAL",
+    "device": "TEXT",
+    "cost_usd": "REAL",
+    "cpu_load": "REAL",
+    "mem_used_gb": "REAL",
+    "mem_total_gb": "REAL",
+}
+
 COLUMNS = [
     "ts", "host", "event", "kind", "session_id", "parent_session_id",
     "session_title", "turn_id", "api_request_id", "platform", "model",
     "provider", "duration_s", "tps", "input_tokens", "output_tokens",
     "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
     "finish_reason", "error", "preset", "label",
-]
+] + list(MIGRATION_COLUMNS)
 
 
 def normalize(rec: dict, host: str) -> dict:
@@ -86,6 +98,8 @@ def normalize(rec: dict, host: str) -> dict:
         kind = "moa_agg"
     elif event == "subagent_stop":
         kind = "subagent_stop"
+    elif event == "host_stats":
+        kind = "host_stats"
     else:
         kind = event or "unknown"
 
@@ -109,6 +123,21 @@ def normalize(rec: dict, host: str) -> dict:
     error = None
     if rec.get("error_type") or rec.get("error_message"):
         error = f"{rec.get('error_type') or ''}: {rec.get('error_message') or ''}".strip(": ")
+
+    # Provider-side generation stats, when the provider populates them
+    # (LM Studio: tokens/sec, TTFT, speculative-draft counts).
+    stats = rec.get("stats") or usage.get("stats")
+    ttft_s = tps_native = spec_rate = None
+    if isinstance(stats, dict) and stats:
+        ttft_s = stats.get("time_to_first_token")
+        tps_native = stats.get("tokens_per_second")
+        spec_total = stats.get("total_draft_tokens_count")
+        spec_ok = stats.get("accepted_draft_tokens_count")
+        if spec_total and spec_ok is not None:
+            try:
+                spec_rate = round(float(spec_ok) / float(spec_total), 4)
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
 
     session_id = rec.get("session_id") or ""
     if event == "subagent_stop" and rec.get("child_session_id"):
@@ -139,6 +168,14 @@ def normalize(rec: dict, host: str) -> dict:
         "error": error,
         "preset": rec.get("preset"),
         "label": rec.get("label") or rec.get("child_role"),
+        "ttft_s": ttft_s,
+        "tps_native": tps_native,
+        "spec_accept_rate": spec_rate,
+        "device": rec.get("device"),
+        "cost_usd": rec.get("session_cost_usd"),
+        "cpu_load": rec.get("cpu_load"),
+        "mem_used_gb": rec.get("mem_used_gb"),
+        "mem_total_gb": rec.get("mem_total_gb"),
     }
 
 
@@ -148,6 +185,12 @@ class Store:
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        for col, typ in MIGRATION_COLUMNS.items():
+            try:
+                self._conn.execute(f"ALTER TABLE records ADD COLUMN {col} {typ}")
+            except sqlite3.OperationalError:
+                pass  # column already exists
+        self._conn.commit()
         self._lock = threading.Lock()
 
     def insert(self, rows: list) -> list:

@@ -68,6 +68,14 @@ Restart after code changes: `launchctl kickstart -k gui/501/ai.hermes.metricsdas
 | `moa_agg` | moa-traces | which real model acted as aggregator that turn |
 | `error` | api_request_error hook | failed request with duration + error text |
 | `subagent_stop` | subagent_stop hook | child-session completion, links child → parent |
+| `host_stats` | forwarder sampling (~30s) | per-machine CPU load + memory used/total |
+
+Records are also stamped with `device` (which LM Link peer actually served the
+model, via `lms ps/link status --json`), `cost_usd` (session's cumulative
+estimated cost from state.db), and — when the provider populates them —
+`ttft_s` / `tps_native` / `spec_accept_rate` from the response `stats` object
+(LM Studio 0.4.x REST currently sends an empty `stats`; the fork passes it
+through so these light up automatically on builds that fill it in).
 
 Subagent grouping: records carry `parent_session_id` (enriched from
 state.db), and the UI nests those sessions under their root conversation.
