@@ -100,6 +100,8 @@ def normalize(rec: dict, host: str) -> dict:
         kind = "subagent_stop"
     elif event == "host_stats":
         kind = "host_stats"
+    elif event == "pool_status":
+        kind = "pool_status"
     else:
         kind = event or "unknown"
 

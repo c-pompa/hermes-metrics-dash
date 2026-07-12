@@ -146,6 +146,8 @@ th.num { text-align: right; }
   </span>
 </header>
 
+<div id="poolnow" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:12px;color:var(--ink-3)"></div>
+
 <div class="tiles">
   <div class="tile"><div class="k">Requests</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div></div>
   <div class="tile"><div class="k">Median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div></div>
@@ -777,6 +779,24 @@ attachHover("effwrap", "efftip", () => effPts, best => {
     + (r.device ? `<div class="row"><span>served by</span><b>${esc(r.device)}</b></div>` : "");
 });
 
+/* ---------- live pool strip (which models are loaded right now, and where) ---------- */
+function loadedNow() {
+  // pool_status snapshots arrive every ~30s; anything older than 3 min is stale.
+  const cutoff = Date.now()/1000 - 180;
+  const map = new Map();
+  for (const r of records) {
+    if (r.kind === "pool_status" && r.ts >= cutoff && r.model) map.set(r.model, r.device);
+  }
+  return map;
+}
+function renderPool() {
+  const pool = loadedNow();
+  if (!pool.size) { $("poolnow").innerHTML = ""; return; }
+  $("poolnow").innerHTML = `<span style="font-weight:600;color:var(--ink-2)">pool now:</span>` +
+    [...pool.entries()].sort().map(([m, d]) =>
+      `<span class="chip mchip${m === modelFilter ? " active" : ""}" data-model="${esc(m)}"><span class="msw" style="background:${colorFor(m)}"></span>${esc(m)}${d ? ` <span style="color:var(--ink-3)">@ ${esc(d)}</span>` : ""}</span>`).join("");
+}
+
 /* ---------- per-model variance (range band · median tick · latest dot) ---------- */
 function renderVariance(rs) {
   const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0);
@@ -797,9 +817,10 @@ function renderVariance(rs) {
   const gmax = Math.max(...stats.map(s => s.max)) * 1.04 || 1;
   const pc = v => (v / gmax * 100).toFixed(2) + "%";
   const fmtV = metric === "output_tokens" ? fmtTok : fmt1;
+  const pool = loadedNow();
   $("variance").innerHTML = stats.map(s => `
-    <div class="vrow">
-      <div class="vname" data-model="${esc(s.m)}" title="${esc(s.m)} — click to filter"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}</div>
+    <div class="vrow"${pool.size && !pool.has(s.m) && s.m !== "test" && s.m !== "default" ? ' style="opacity:.55"' : ""}>
+      <div class="vname" data-model="${esc(s.m)}" title="${esc(s.m)}${pool.size ? (pool.has(s.m) ? " — loaded @ " + (pool.get(s.m) || "?") : " — not currently loaded") : ""} — click to filter"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}${pool.has(s.m) ? "" : pool.size ? ' <span class="chip" style="font-size:9.5px">unloaded</span>' : ""}</div>
       <div class="vtrack">
         <div class="vband" style="left:${pc(s.min)};width:${(Math.max(s.max - s.min, 0) / gmax * 100).toFixed(2)}%"></div>
         <div class="vtick" style="left:${pc(s.med)}"></div>
@@ -894,7 +915,7 @@ function renderConvos(rs) {
 
 /* ---------- live feed ---------- */
 function renderFeed(rs) {
-  const rows = rs.filter(r => r.kind !== "subagent_stop" && r.kind !== "host_stats").slice(-300).reverse();
+  const rows = rs.filter(r => !["subagent_stop", "host_stats", "pool_status"].includes(r.kind)).slice(-300).reverse();
   if (!rows.length) { $("feed").innerHTML = '<tr><td colspan="8" class="empty">no records in range</td></tr>'; return; }
   $("feed").innerHTML = rows.map(r => `
     <tr data-root="${esc(rootOf(r) || "")}" data-label="${esc(r.session_title || "")}">
@@ -936,10 +957,11 @@ function renderAll() {
   curWin = getWindow();
   refreshHostOptions();
   renderFilterChips();
+  renderPool();
   let rs = records.filter(inRange);
-  // host_stats are machine-level — they bypass conversation/model focus.
-  if (convoFilter) rs = rs.filter(r => r.kind === "host_stats" || rootOf(r) === convoFilter.root);
-  if (modelFilter) rs = rs.filter(r => r.kind === "host_stats" || r.model === modelFilter);
+  // host_stats / pool_status are machine-level — they bypass convo/model focus.
+  if (convoFilter) rs = rs.filter(r => ["host_stats","pool_status"].includes(r.kind) || rootOf(r) === convoFilter.root);
+  if (modelFilter) rs = rs.filter(r => ["host_stats","pool_status"].includes(r.kind) || r.model === modelFilter);
   renderTiles(rs);
   renderChart(rs);
   renderVolume(rs);
@@ -952,7 +974,7 @@ function renderAll() {
   renderFeed(rs);
 }
 $("hostsel").addEventListener("change", () => { hostFilter = $("hostsel").value; renderAll(); });
-for (const id of ["legend", "vollegend", "variance"]) {
+for (const id of ["legend", "vollegend", "variance", "poolnow"]) {
   $(id).addEventListener("click", ev => {
     const c = ev.target.closest("[data-model]"); if (!c) return;
     modelFilter = modelFilter === c.dataset.model ? null : c.dataset.model;

@@ -80,6 +80,11 @@ class DeviceMap:
         self._map = {}
         self._polled = 0.0
 
+    def snapshot(self) -> dict:
+        """Refresh (if stale) and return the model -> device map."""
+        self.get("")
+        return dict(self._map)
+
     def get(self, model: str):
         now = time.time()
         if now - self._polled > HOST_STATS_SECONDS:
@@ -272,6 +277,11 @@ def main() -> None:
         if time.time() - last_host_stats >= HOST_STATS_SECONDS:
             last_host_stats = time.time()
             pending.append(sample_host_stats())
+            # Live pool snapshot: which models are loaded, and where. Lets the
+            # dashboard distinguish "loaded right now" from historical records.
+            for model, dev in devices.snapshot().items():
+                pending.append({"event": "pool_status", "ts": time.time(),
+                                "model": model, "device": dev})
         if pending:
             batch = pending[:BATCH_MAX]
             if ship(batch):
