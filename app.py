@@ -163,12 +163,11 @@ class Store:
             self._conn.commit()
         return out
 
-    def recent(self, hours: float, limit: int) -> list:
-        since = time.time() - hours * 3600
+    def recent(self, since: float, until: float, limit: int) -> list:
         with self._lock:
             cur = self._conn.execute(
-                f"SELECT id, {','.join(COLUMNS)} FROM records WHERE ts >= ? "
-                "ORDER BY ts DESC LIMIT ?", (since, limit))
+                f"SELECT id, {','.join(COLUMNS)} FROM records WHERE ts >= ? AND ts <= ? "
+                "ORDER BY ts DESC LIMIT ?", (since, until, limit))
             rows = cur.fetchall()
         keys = ["id"] + COLUMNS
         return [dict(zip(keys, r)) for r in reversed(rows)]
@@ -229,9 +228,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"status": "ok"})
         elif parsed.path == "/api/recent":
             qs = parse_qs(parsed.query)
-            hours = float(qs.get("hours", ["24"])[0])
             limit = min(int(qs.get("limit", ["3000"])[0]), 20000)
-            self._json({"records": self.store.recent(hours, limit)})
+            if "from" in qs:
+                since = float(qs["from"][0])
+                until = float(qs.get("to", [str(time.time())])[0])
+            else:
+                hours = float(qs.get("hours", ["24"])[0])
+                until = time.time()
+                since = until - hours * 3600
+            self._json({"records": self.store.recent(since, until, limit)})
         elif parsed.path == "/events":
             self._sse()
         else:
