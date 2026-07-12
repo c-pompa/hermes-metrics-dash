@@ -132,7 +132,10 @@ th.num { text-align: right; }
   <span class="seg" id="rangesel">
     <button data-h="1">1h</button>
     <button data-h="6" class="on">6h</button>
+    <button data-h="12">12h</button>
     <button data-h="24">24h</button>
+    <button data-day="0">today</button>
+    <button data-day="1">yesterday</button>
     <button data-h="168">7d</button>
     <button data-h="custom" id="custbtn">custom</button>
   </span>
@@ -257,10 +260,16 @@ function getWindow() {
     const now = Date.now()/1000;
     return [now - rangeMode.hours*3600, now];
   }
+  if (rangeMode.type === "day") {
+    const mid = new Date(); mid.setHours(0, 0, 0, 0);
+    const start = mid.getTime()/1000 - rangeMode.offset*86400;
+    return [start, rangeMode.offset === 0 ? Date.now()/1000 : start + 86400];
+  }
   return [rangeMode.from, rangeMode.to];
 }
 function windowLabel() {
   if (rangeMode.type === "preset") return rangeMode.hours >= 24 ? `last ${rangeMode.hours/24}d` : `last ${rangeMode.hours}h`;
+  if (rangeMode.type === "day") return rangeMode.offset === 0 ? "today" : "yesterday";
   return "custom range";
 }
 const metricLabel = { tps: "output tok/s", duration_s: "duration (s)", output_tokens: "output tokens" };
@@ -970,7 +979,9 @@ $("rangesel").addEventListener("click", ev => {
     return;
   }
   $("custrange").classList.remove("show");
-  rangeMode = { type: "preset", hours: Number(b.dataset.h) };
+  rangeMode = b.dataset.day != null
+    ? { type: "day", offset: Number(b.dataset.day) }
+    : { type: "preset", hours: Number(b.dataset.h) };
   refetch();
 });
 $("custapply").addEventListener("click", () => {
