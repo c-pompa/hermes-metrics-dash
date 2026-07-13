@@ -114,8 +114,15 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
     }
   }
 
+  const body = element({ dataset: {} });
+  const documentListeners = new Map();
   const document = {
     activeElement: null,
+    body,
+    addEventListener(name, listener) {
+      if (!documentListeners.has(name)) documentListeners.set(name, []);
+      documentListeners.get(name).push(listener);
+    },
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, element());
       return elements.get(id);
@@ -123,6 +130,7 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
     querySelectorAll(selector) {
       if (selector === ".diagnostic") return [...diagnostics.values()];
       if (selector === "[data-focus-key]") return focusTargets;
+      if (selector === ".help-btn") return [];
       return [];
     },
   };
@@ -150,7 +158,7 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
     clearTimeout(id) {
       timers.delete(id);
     },
-    window: { addEventListener() {} },
+    window: { addEventListener() {}, innerWidth: 1200, innerHeight: 800 },
   });
 
   let source = scriptMatch[1];
@@ -887,4 +895,55 @@ test("each chart exposes one roving tab stop and arrow keys move it", () => {
   assert.equal(second.getAttribute("tabindex"), "0");
   assert.equal(second.focused, true);
   assert.equal(prevented, 1);
+});
+
+test("fmtDuration renders seconds below one minute and minutes above", () => {
+  const harness = createHarness();
+  const result = harness.run(`
+    ({
+      short: fmtDuration(12.34),
+      minute: fmtDuration(125.67),
+      nullish: fmtDuration(null)
+    })
+  `);
+  assert.equal(result.short, "12.3s");
+  assert.equal(result.minute, "2m 5.7s");
+  assert.equal(result.nullish, "–");
+});
+
+test("variance and feed rows expose contextual tooltip metadata", () => {
+  const harness = createHarness();
+  harness.run(`
+    metric = "duration_s";
+    renderVariance([
+      { id: 1, ts: 10, kind: "api", model: "gemma", duration_s: 44.1, tps: 10 }
+    ]);
+    renderFeed([{
+      id: 2, ts: 12, kind: "api", model: "gemma", host: "mini",
+      session_id: "root", duration_s: 90, tps: 8, input_tokens: 10, output_tokens: 5
+    }]);
+  `);
+  const variance = harness.run('$("variance").innerHTML');
+  const feed = harness.run('$("feed").innerHTML');
+
+  assert.match(variance, /class="vrow tip-target"/);
+  assert.match(variance, /data-tip-scope="variance"/);
+  assert.match(feed, /class="tip-target"/);
+  assert.match(feed, /data-tip-scope="feed"/);
+  assert.match(feed, /1m 30\.0s/);
+});
+
+test("waterfall rows expose contextual tooltip metadata and formatted durations", () => {
+  const harness = createHarness();
+  harness.run(`
+    renderWaterfall([
+      { id: 1, kind: "moa_turn", session_id: "root", session_title: "Deploy", model: "test", ts: 10, duration_s: 125 },
+      { id: 2, kind: "moa_ref", parent_session_id: "root", session_id: "child", model: "gemma", ts: 12, duration_s: 44.1, tps: 10, output_tokens: 20 }
+    ])
+  `);
+  const output = harness.run('$("waterfall").innerHTML');
+  assert.match(output, /data-tip-scope="waterfall-row"/);
+  assert.match(output, /data-tip-scope="waterfall-turn"/);
+  assert.match(output, /2m 5\.0s/);
+  assert.match(output, /44\.1s/);
 });

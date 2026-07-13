@@ -105,6 +105,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .tipbox .t-model { font-weight: 650; margin-bottom: 3px; }
 .tipbox .row { display: flex; justify-content: space-between; gap: 14px; color: var(--ink-2); }
 .tipbox .row b { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tipbox .tip-note { margin-top: 4px; color: var(--ink-3); font-size: 11px; line-height: 1.35; }
+.context-tip { position: fixed; pointer-events: none; z-index: 30; max-width: 300px; }
+.help-btn {
+  border: 0; background: transparent; color: var(--ink-3); cursor: help;
+  font-size: 12px; padding: 0 4px; line-height: 1; font-weight: 500;
+}
+.help-btn:focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; }
+.tip-target { cursor: default; }
 .chart-mark:focus { outline: none; stroke: var(--ink-1); stroke-width: 4px; }
 #chartwrap, #volwrap, #ctxwrap, #effwrap { touch-action: pan-y; }
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -257,16 +265,16 @@ button.vname {
 <main>
 <section id="operations-summary">
   <div class="tiles">
-    <div class="tile"><div class="k">Connection / service</div><div class="v status"><span id="conn" role="status" aria-live="polite" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="connlabel">connecting…</span></span></div><div class="sub"><button id="retryload" type="button" hidden>retry history</button></div></div>
-    <div class="tile"><div class="k">Errors</div><div class="v" id="t-err">–</div><div class="sub" id="t-err-sub">in selected range</div></div>
-    <div class="tile"><div class="k">Median latency</div><div class="v" id="t-latency">–</div><div class="sub">seconds per request</div></div>
-    <div class="tile"><div class="k">Throughput / median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div></div>
-    <div class="tile"><div class="k">Request volume</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div></div>
+    <div class="tile tip-target" id="tile-conn" data-tip-scope="tile" data-tip-key="conn"><div class="k">Connection / service</div><div class="v status"><span id="conn" role="status" aria-live="polite" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="connlabel">connecting…</span></span></div><div class="sub"><button id="retryload" type="button" hidden>retry history</button></div></div>
+    <div class="tile tip-target" id="tile-err" data-tip-scope="tile" data-tip-key="err"><div class="k">Errors</div><div class="v" id="t-err">–</div><div class="sub" id="t-err-sub">in selected range</div></div>
+    <div class="tile tip-target" id="tile-latency" data-tip-scope="tile" data-tip-key="latency"><div class="k">Median latency</div><div class="v" id="t-latency">–</div><div class="sub">seconds per request</div></div>
+    <div class="tile tip-target" id="tile-tps" data-tip-scope="tile" data-tip-key="tps"><div class="k">Throughput / median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div></div>
+    <div class="tile tip-target" id="tile-req" data-tip-scope="tile" data-tip-key="req"><div class="k">Request volume</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div></div>
   </div>
   <div class="tiles secondary">
-    <div class="tile"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div></div>
-    <div class="tile"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div></div>
-    <div class="tile"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div></div>
+    <div class="tile tip-target" id="tile-tok" data-tip-scope="tile" data-tip-key="tok"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div></div>
+    <div class="tile tip-target" id="tile-conv" data-tip-scope="tile" data-tip-key="conv"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div></div>
+    <div class="tile tip-target" id="tile-cache" data-tip-scope="tile" data-tip-key="cache"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div></div>
   </div>
 </section>
 
@@ -275,6 +283,7 @@ button.vname {
 <div class="card">
   <h2>
     <span id="charttitle">Speed over time</span>
+    <button type="button" class="help-btn" data-help="chart" aria-label="What does speed over time show?">ⓘ</button>
     <span class="seg" id="metricsel" role="group" aria-label="Chart metric">
       <button type="button" data-m="tps" class="on" aria-pressed="true">tok/s</button>
       <button type="button" data-m="duration_s" aria-pressed="false">duration</button>
@@ -291,18 +300,22 @@ button.vname {
 
 <div class="cols">
   <div class="card">
-    <h2>Recent errors <span id="errorcount" class="feed-meta"></span></h2>
+    <h2>Recent errors <span id="errorcount" class="feed-meta"></span>
+      <button type="button" class="help-btn" data-help="errors" aria-label="What does recent errors show?">ⓘ</button>
+    </h2>
     <div id="errorsfeed" class="error-list"><div class="empty">waiting for error events…</div></div>
   </div>
   <div class="card">
-    <h2>Live request feed <span id="feedcount" class="feed-meta"></span></h2>
+    <h2>Live request feed <span id="feedcount" class="feed-meta"></span>
+      <button type="button" class="help-btn" data-help="feed" aria-label="What does the live request feed show?">ⓘ</button>
+    </h2>
     <div id="feedwrap" class="scroll-x">
       <table>
         <thead><tr>
           <th aria-sort="descending"><button type="button" data-sort="ts">time</button></th><th aria-sort="none"><button type="button" data-sort="host">host</button></th>
           <th aria-sort="none"><button type="button" data-sort="kind">kind</button></th><th aria-sort="none"><button type="button" data-sort="model">model</button></th>
           <th class="num" aria-sort="none"><button type="button" data-sort="input_tokens">in</button></th><th class="num" aria-sort="none"><button type="button" data-sort="output_tokens">out</button></th>
-          <th class="num" aria-sort="none"><button type="button" data-sort="duration_s">dur s</button></th><th class="num" aria-sort="none"><button type="button" data-sort="tps">tok/s</button></th>
+          <th class="num" aria-sort="none"><button type="button" data-sort="duration_s">duration</button></th><th class="num" aria-sort="none"><button type="button" data-sort="tps">tok/s</button></th>
         </tr></thead>
         <tbody id="feed"><tr><td colspan="8" class="empty">waiting for records…</td></tr></tbody>
       </table>
@@ -313,6 +326,7 @@ button.vname {
 <div class="card">
   <h2>
     Token volume <span style="font-weight:400;color:var(--ink-3)">stacked by model</span>
+    <button type="button" class="help-btn" data-help="volume" aria-label="What does token volume show?">ⓘ</button>
     <span class="seg" id="volmode" role="group" aria-label="Token volume mode">
       <button type="button" data-v="out" class="on" aria-pressed="true">output</button>
       <button type="button" data-v="total" aria-pressed="false">in + out</button>
@@ -336,24 +350,36 @@ button.vname {
 <details class="diagnostic" data-diagnostic="moa">
   <summary>MoA execution</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>Turn waterfall <span class="meta" style="font-weight:400;color:var(--ink-3)">proposers run in parallel; the aggregator acts after the slowest</span></h2>
+    <h2>Turn waterfall
+      <button type="button" class="help-btn" data-help="waterfall" aria-label="What does the MoA turn waterfall show?">ⓘ</button>
+      <span class="meta" style="font-weight:400;color:var(--ink-3)">proposers run in parallel; the aggregator acts after the slowest</span></h2>
     <div id="waterfall"><div class="empty">no MoA turns in range</div></div>
   </div>
 </div></details>
 <details class="diagnostic" data-diagnostic="host">
   <summary>Host resources</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>CPU and memory <span id="hostlegend" style="font-weight:400"></span></h2>
+    <h2>CPU and memory <span id="hostlegend" style="font-weight:400"></span>
+      <button type="button" class="help-btn" data-help="host" aria-label="What do host resources show?">ⓘ</button>
+    </h2>
     <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px">CPU load (1 min)</div>
-    <svg id="cpuchart" role="img" aria-labelledby="cpuchart-title cpuchart-desc" style="width:100%;height:105px;display:block"><title id="cpuchart-title">CPU load by host</title><desc id="cpuchart-desc">One-minute CPU load over the selected time range, with one line per host.</desc></svg>
+    <div id="cpuwrap" style="position:relative">
+      <svg id="cpuchart" role="img" aria-labelledby="cpuchart-title cpuchart-desc" style="width:100%;height:105px;display:block"><title id="cpuchart-title">CPU load by host</title><desc id="cpuchart-desc">One-minute CPU load over the selected time range, with one line per host.</desc></svg>
+      <div id="cputip" class="tipbox"></div>
+    </div>
     <div style="font-size:11.5px;color:var(--ink-3);margin:6px 0 2px">Memory used (GB)</div>
-    <svg id="memchart" role="img" aria-labelledby="memchart-title memchart-desc" style="width:100%;height:105px;display:block"><title id="memchart-title">Memory use by host</title><desc id="memchart-desc">Memory used in gigabytes over the selected time range, with one line per host.</desc></svg>
+    <div id="memwrap" style="position:relative">
+      <svg id="memchart" role="img" aria-labelledby="memchart-title memchart-desc" style="width:100%;height:105px;display:block"><title id="memchart-title">Memory use by host</title><desc id="memchart-desc">Memory used in gigabytes over the selected time range, with one line per host.</desc></svg>
+      <div id="memtip" class="tipbox"></div>
+    </div>
   </div>
 </div></details>
 <details class="diagnostic" data-diagnostic="context">
   <summary>Context growth</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>Context growth <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation</span></h2>
+    <h2>Context growth
+      <button type="button" class="help-btn" data-help="context" aria-label="What does context growth show?">ⓘ</button>
+      <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation</span></h2>
     <div id="ctxwrap" style="position:relative">
       <svg id="ctxchart" role="group" aria-labelledby="ctxchart-title ctxchart-desc" style="width:100%;height:220px;display:block"><title id="ctxchart-title">Context growth by conversation</title><desc id="ctxchart-desc">Input tokens per call over time, with one line per recent conversation.</desc></svg>
       <div id="ctxtip" class="tipbox"></div>
@@ -363,7 +389,9 @@ button.vname {
 <details class="diagnostic" data-diagnostic="efficiency">
   <summary>Efficiency</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>Efficiency <span class="meta" style="font-weight:400;color:var(--ink-3)">duration vs output tokens — guide curves are constant tok/s</span></h2>
+    <h2>Efficiency
+      <button type="button" class="help-btn" data-help="efficiency" aria-label="What does the efficiency chart show?">ⓘ</button>
+      <span class="meta" style="font-weight:400;color:var(--ink-3)">duration vs output tokens — guide curves are constant tok/s</span></h2>
     <div id="effwrap" style="position:relative">
       <svg id="effchart" role="group" aria-labelledby="effchart-title effchart-desc" style="width:100%;height:220px;display:block"><title id="effchart-title">Request efficiency</title><desc id="effchart-desc">Request duration versus output tokens, colored by model, with constant tokens-per-second guide curves.</desc></svg>
       <div id="efftip" class="tipbox"></div>
@@ -373,7 +401,9 @@ button.vname {
 <details class="diagnostic" data-diagnostic="variance">
   <summary>Per-model variance</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>Per-model variance <span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span></h2>
+    <h2>Per-model variance <span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span>
+      <button type="button" class="help-btn" data-help="variance" aria-label="What does per-model variance show?">ⓘ</button>
+    </h2>
     <div id="variance"><div class="empty">waiting for records…</div></div>
   </div></div>
 </details>
@@ -386,6 +416,8 @@ button.vname {
 </div></details>
 </section>
 </main>
+
+<div id="contexttip" class="tipbox context-tip" role="tooltip" hidden></div>
 
 <script>
 "use strict";
@@ -429,7 +461,7 @@ function windowLabel() {
   if (rangeMode.type === "day") return rangeMode.offset === 0 ? "today" : "yesterday";
   return "custom range";
 }
-const metricLabel = { tps: "output tok/s", duration_s: "duration (s)", output_tokens: "output tokens" };
+const metricLabel = { tps: "output tok/s", duration_s: "duration", output_tokens: "output tokens" };
 
 /* ---------- model -> color slot (stable: persisted, never re-cycled) ---------- */
 let slotMap = {};
@@ -451,6 +483,35 @@ const $ = id => document.getElementById(id);
 const fmtInt = n => n == null ? "–" : Number(n).toLocaleString();
 const fmtTok = n => n == null ? "–" : n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e4 ? Math.round(n/1e3)+"k" : n >= 1e3 ? (n/1e3).toFixed(1)+"k" : String(n);
 const fmt1 = n => n == null ? "–" : Number(n).toFixed(1);
+function fmtDuration(seconds) {
+  if (seconds == null) return "–";
+  const tenths = Math.round(Number(seconds) * 10);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const minutes = Math.floor(tenths / 600);
+  const remainder = (tenths % 600) / 10;
+  return `${minutes}m ${remainder.toFixed(1)}s`;
+}
+const WIDGET_HELP = {
+  chart: "Per-request metric over time, colored by model. Failed requests appear as × marks on the baseline.",
+  volume: "Token totals in each time bucket, stacked by model. Use output or in+out to compare prompt growth versus generation.",
+  errors: "Most recent failed requests in the selected range, with host, model, and conversation context.",
+  feed: "Sortable live request table. Use focus to filter the dashboard to one conversation.",
+  waterfall: "Each MoA turn shows proposer bars in parallel, then the aggregator segment after the slowest proposer.",
+  host: "Host telemetry sampled about every 30 seconds. CPU is 1-minute load; memory is used GB on each machine.",
+  context: "Input tokens per call for recent conversations. Rising lines usually mean growing prompt context.",
+  efficiency: "Duration versus output tokens on a log-x axis. Dashed curves are constant tok/s guides.",
+  variance: "Per-model spread for the selected metric: grey band is min–max, tick is median, dot is latest call.",
+};
+const TILE_HELP = {
+  conn: "Live connection state between the dashboard, history fetch, and SSE stream.",
+  err: "Count of failed LLM requests in the active time range and filters.",
+  latency: "Median request duration across API, MoA turn, and MoA reference calls.",
+  tps: "Median output tokens per second across successful requests.",
+  req: "Number of API and MoA reference/turn requests in the active range.",
+  tok: "Total input and output tokens summed across request records.",
+  conv: "Distinct root conversations represented in the filtered records.",
+  cache: "Provider-reported cache-read tokens as a share of total prompt tokens.",
+};
 const fmtTime = ts => new Date(ts*1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit"});
 const median = a => { if (!a.length) return null; const s=[...a].sort((x,y)=>x-y); const m=s.length>>1; return s.length%2 ? s[m] : (s[m-1]+s[m])/2; };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -572,6 +633,172 @@ function fmtTick(ts) {
   return span > 36*3600
     ? d.toLocaleString([], {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"})
     : d.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+}
+
+/* ---------- unified contextual tooltips ---------- */
+let contextTipPinned = false;
+function hideContextTip(tip = $("contexttip")) {
+  if (!tip) return;
+  tip.style.display = "none";
+  tip.hidden = true;
+  tip.innerHTML = "";
+  contextTipPinned = false;
+}
+function positionFixedTip(tip, clientX, clientY) {
+  tip.hidden = false;
+  tip.style.display = "block";
+  const margin = 14;
+  const width = tip.offsetWidth || 220;
+  const height = tip.offsetHeight || 120;
+  let left = clientX + margin;
+  let top = clientY + margin;
+  if (left + width > window.innerWidth - 8) left = Math.max(8, clientX - width - margin);
+  if (top + height > window.innerHeight - 8) top = Math.max(8, clientY - height - margin);
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+function tipFromScope(el) {
+  const scope = el.dataset.tipScope;
+  if (scope === "tile") {
+    const key = el.dataset.tipKey;
+    const title = el.querySelector(".k")?.textContent || key;
+    const value = el.querySelector(".v")?.textContent || "–";
+    const sub = el.querySelector(".sub")?.textContent || "";
+    return `<div class="t-model">${esc(title)}</div>`
+      + `<div class="row"><span>current</span><b>${esc(value)}</b></div>`
+      + (sub ? `<div class="tip-note">${esc(sub)}</div>` : "")
+      + `<div class="tip-note">${esc(TILE_HELP[key] || "")}</div>`;
+  }
+  if (scope === "variance") {
+    const fmtV = el.dataset.tipMetricKind === "output_tokens" ? fmtTok : fmtDuration;
+    return `<div class="t-model"><span class="msw" style="background:${colorFor(el.dataset.tipModel)}"></span>${esc(el.dataset.tipModel || "?")}</div>`
+      + `<div class="row"><span>metric</span><b>${esc(el.dataset.tipMetric || metricLabel[metric])}</b></div>`
+      + `<div class="row"><span>latest</span><b>${fmtV(Number(el.dataset.tipLast))}</b></div>`
+      + `<div class="row"><span>median</span><b>${fmtV(Number(el.dataset.tipMed))}</b></div>`
+      + `<div class="row"><span>range</span><b>${fmtV(Number(el.dataset.tipMin))}–${fmtV(Number(el.dataset.tipMax))}</b></div>`
+      + `<div class="row"><span>calls</span><b>${esc(el.dataset.tipN || "0")}</b></div>`
+      + (el.dataset.tipLoaded ? `<div class="row"><span>loaded @</span><b>${esc(el.dataset.tipLoaded)}</b></div>`
+        : el.dataset.tipPoolActive === "1" ? `<div class="tip-note">not currently loaded in pool</div>` : "");
+  }
+  if (scope === "waterfall-row") {
+    return `<div class="t-model"><span class="msw" style="background:${colorFor(el.dataset.tipModel)}"></span>${esc(el.dataset.tipModel || "?")}</div>`
+      + `<div class="row"><span>role</span><b>${esc(el.dataset.tipRole || "proposer")}</b></div>`
+      + `<div class="row"><span>duration</span><b>${fmtDuration(Number(el.dataset.tipDuration))}</b></div>`
+      + (el.dataset.tipTps ? `<div class="row"><span>speed</span><b>${fmt1(Number(el.dataset.tipTps))} tok/s</b></div>` : "")
+      + (el.dataset.tipOut ? `<div class="row"><span>output</span><b>${fmtTok(Number(el.dataset.tipOut))}</b></div>` : "")
+      + (el.dataset.tipTurn ? `<div class="tip-note">turn ${esc(el.dataset.tipTurn)}</div>` : "");
+  }
+  if (scope === "waterfall-turn") {
+    return `<div class="t-model">${esc(el.dataset.tipTitle || "?")}</div>`
+      + `<div class="row"><span>time</span><b>${esc(el.dataset.tipTime || "")}</b></div>`
+      + `<div class="row"><span>preset</span><b>${esc(el.dataset.tipPreset || "?")}</b></div>`
+      + `<div class="row"><span>total duration</span><b>${fmtDuration(Number(el.dataset.tipDuration))}</b></div>`
+      + `<div class="tip-note">Proposers run in parallel; aggregator starts after the slowest proposer.</div>`;
+  }
+  if (scope === "feed") {
+    return `<div class="t-model"><span class="msw" style="background:${colorFor(el.dataset.tipModel)}"></span>${esc(el.dataset.tipModel || "?")}</div>`
+      + `<div class="row"><span>${esc(el.dataset.tipKind || "request")} · ${esc(el.dataset.tipHost || "")}</span><b>${esc(el.dataset.tipTime || "")}</b></div>`
+      + `<div class="row"><span>tokens in / out</span><b>${esc(el.dataset.tipIn || "–")} / ${esc(el.dataset.tipOut || "–")}</b></div>`
+      + `<div class="row"><span>duration</span><b>${fmtDuration(Number(el.dataset.tipDuration))}</b></div>`
+      + `<div class="row"><span>speed</span><b>${fmt1(Number(el.dataset.tipTps))} tok/s</b></div>`
+      + (el.dataset.tipConvo ? `<div class="row"><span>conversation</span><b>${esc(el.dataset.tipConvo)}</b></div>` : "")
+      + (el.dataset.tipError ? `<div class="row"><span style="color:var(--critical)">error</span><b>${esc(el.dataset.tipError)}</b></div>` : "");
+  }
+  if (scope === "error") {
+    return `<div class="t-model">${esc(el.dataset.tipModel || "?")}</div>`
+      + `<div class="row"><span>${esc(el.dataset.tipTime || "")}</span><b>${esc(el.dataset.tipHost || "")}</b></div>`
+      + `<div class="row"><span>conversation</span><b>${esc(el.dataset.tipConvo || "?")}</b></div>`
+      + `<div class="tip-note" style="color:var(--critical)">${esc(el.dataset.tipError || "request failed")}</div>`;
+  }
+  return null;
+}
+function shouldSkipContextTipTarget(target) {
+  return Boolean(target.closest("button:not(.help-btn), [data-sort], summary, .seg, .help-btn"));
+}
+function attachPointerTip({ container, tip, selector = ".tip-target" }) {
+  if (!container || !tip || container.dataset.tipBound) return;
+  container.dataset.tipBound = "1";
+  let pinnedTarget = null;
+  function show(target, clientX, clientY) {
+    const html = tipFromScope(target);
+    if (!html) { hideContextTip(tip); return; }
+    tip.innerHTML = html;
+    positionFixedTip(tip, clientX, clientY);
+  }
+  container.addEventListener("pointermove", ev => {
+    if (contextTipPinned && pinnedTarget && ev.pointerType === "touch") return;
+    if (shouldSkipContextTipTarget(ev.target)) {
+      if (!pinnedTarget) hideContextTip(tip);
+      return;
+    }
+    const target = ev.target.closest(selector);
+    if (!target) {
+      if (!pinnedTarget) hideContextTip(tip);
+      return;
+    }
+    if (ev.pointerType === "mouse") pinnedTarget = null;
+    show(target, ev.clientX, ev.clientY);
+  });
+  container.addEventListener("pointerdown", ev => {
+    if (shouldSkipContextTipTarget(ev.target)) return;
+    const target = ev.target.closest(selector);
+    if (!target || ev.pointerType === "mouse") return;
+    if (pinnedTarget === target) {
+      pinnedTarget = null;
+      contextTipPinned = false;
+      hideContextTip(tip);
+      return;
+    }
+    pinnedTarget = target;
+    contextTipPinned = true;
+    show(target, ev.clientX, ev.clientY);
+  });
+  container.addEventListener("pointerleave", ev => {
+    if (ev.pointerType === "mouse" && !pinnedTarget) hideContextTip(tip);
+  });
+  container.addEventListener("focusin", ev => {
+    const target = ev.target.closest(selector);
+    if (!target || shouldSkipContextTipTarget(ev.target)) return;
+    const rect = target.getBoundingClientRect();
+    show(target, rect.left + rect.width / 2, rect.top + rect.height / 2);
+  });
+  container.addEventListener("focusout", () => {
+    if (!pinnedTarget) hideContextTip(tip);
+  });
+}
+function wireHelpTips() {
+  const tip = $("contexttip");
+  for (const btn of document.querySelectorAll(".help-btn")) {
+    if (btn.dataset.helpBound) continue;
+    btn.dataset.helpBound = "1";
+    const show = ev => {
+      const text = WIDGET_HELP[btn.dataset.help];
+      if (!text) return;
+      tip.innerHTML = `<div class="t-model">${esc(btn.getAttribute("aria-label") || "Help")}</div><div class="tip-note">${esc(text)}</div>`;
+      positionFixedTip(tip, ev.clientX || 0, ev.clientY || 0);
+    };
+    btn.addEventListener("pointerenter", show);
+    btn.addEventListener("focus", ev => {
+      const rect = btn.getBoundingClientRect();
+      show({ clientX: rect.right, clientY: rect.bottom });
+    });
+    btn.addEventListener("pointerleave", () => { if (!contextTipPinned) hideContextTip(tip); });
+    btn.addEventListener("blur", () => { if (!contextTipPinned) hideContextTip(tip); });
+  }
+}
+function wireContextTips() {
+  if (document.body.dataset.contextTipsBound) return;
+  document.body.dataset.contextTipsBound = "1";
+  const tip = $("contexttip");
+  attachPointerTip({ container: $("operations-summary"), tip });
+  attachPointerTip({ container: $("variance"), tip });
+  attachPointerTip({ container: $("waterfall"), tip });
+  attachPointerTip({ container: $("feedwrap"), tip, selector: "#feed tr.tip-target" });
+  attachPointerTip({ container: $("errorsfeed"), tip });
+  document.addEventListener("keydown", ev => {
+    if (ev.key === "Escape") hideContextTip(tip);
+  });
+  wireHelpTips();
 }
 
 /* ---------- data plumbing ---------- */
@@ -703,7 +930,7 @@ function renderTiles(rs) {
   $("t-err").textContent = fmtInt(errs.length);
   $("t-err-sub").textContent = errs.length ? "requires attention" : "no errors in selected range";
   $("t-err-sub").style.color = errs.length ? "var(--critical)" : "";
-  $("t-latency").textContent = fmt1(median(reqs.map(r => r.duration_s).filter(v => v >= 0)));
+  $("t-latency").textContent = fmtDuration(median(reqs.map(r => r.duration_s).filter(v => v >= 0)));
   $("t-tps").textContent = fmt1(median(reqs.map(r => r.tps).filter(v => v > 0)));
   const inTok = reqs.reduce((a,r) => a + (r.input_tokens||0), 0);
   const outTok = reqs.reduce((a,r) => a + (r.output_tokens||0), 0);
@@ -822,7 +1049,7 @@ function attachChartInspector(wrapId, tipId, getPts, renderTip, axisOnly = false
 let chartPts = [];
 function metricValue(value, selectedMetric = metric) {
   if (selectedMetric === "output_tokens") return fmtTok(value);
-  if (selectedMetric === "duration_s") return `${fmt1(value)} seconds`;
+  if (selectedMetric === "duration_s") return fmtDuration(value);
   return `${fmt1(value)} tokens per second`;
 }
 function requestPointLabel(r) {
@@ -836,7 +1063,7 @@ function renderRequestTip(best) {
     + `<div class="row"><span>tokens in / out</span><b>${fmtTok(r.input_tokens)} / ${fmtTok(r.output_tokens)}</b></div>`
     + (r.cache_read_tokens ? `<div class="row"><span>cache read</span><b>${fmtTok(r.cache_read_tokens)}</b></div>` : "")
     + (r.reasoning_tokens ? `<div class="row"><span>reasoning</span><b>${fmtTok(r.reasoning_tokens)}</b></div>` : "")
-    + `<div class="row"><span>duration</span><b>${fmt1(r.duration_s)}s</b></div>`
+    + `<div class="row"><span>duration</span><b>${fmtDuration(r.duration_s)}</b></div>`
     + `<div class="row"><span>speed</span><b>${fmt1(r.tps)} tok/s</b></div>`
     + (r.ttft_s ? `<div class="row"><span>TTFT</span><b>${fmt1(r.ttft_s)}s</b></div>` : "")
     + (r.device ? `<div class="row"><span>served by</span><b>${esc(r.device)}</b></div>` : "")
@@ -862,8 +1089,9 @@ function renderChart(rs) {
   const yticks = 4;
   for (let i = 0; i <= yticks; i++) {
     const v = ymax * i/yticks, yy = y(v);
+    const tickLabel = metric === "duration_s" ? fmtDuration(v) : v >= 1000 ? fmtTok(v) : Math.round(v*10)/10;
     g += `<line x1="${padL}" y1="${yy}" x2="${W-padR}" y2="${yy}" stroke="var(--grid)" stroke-width="1"/>`
-       + `<text x="${padL-7}" y="${yy+4}" text-anchor="end" font-size="10.5" fill="var(--ink-3)">${v>=1000?fmtTok(v):Math.round(v*10)/10}</text>`;
+       + `<text x="${padL-7}" y="${yy+4}" text-anchor="end" font-size="10.5" fill="var(--ink-3)">${tickLabel}</text>`;
   }
   const xticks = 6;
   for (let i = 0; i <= xticks; i++) {
@@ -1068,22 +1296,26 @@ function renderWaterfall(rs) {
     const total = t.duration_s;
     const maxRef = Math.max(0, ...props.map(r => r.duration_s || 0));
     const rows = props.sort((a,b) => (b.duration_s||0) - (a.duration_s||0)).map(r => `
-      <div class="wrow">
-        <div class="wlab" title="${esc(r.model)}"><span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</div>
+      <div class="wrow tip-target" data-tip-scope="waterfall-row" data-tip-model="${esc(r.model||"?")}" data-tip-role="proposer"
+        data-tip-duration="${r.duration_s || 0}" data-tip-tps="${r.tps || ""}" data-tip-turn="${esc(shortSess(t.session_title || t.session_id))}">
+        <div class="wlab"><span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</div>
         <div class="wtrack"><div class="wbar" style="left:0;width:${Math.min((r.duration_s||0)/total*100,100).toFixed(1)}%;background:${colorFor(r.model)}"></div></div>
-        <div class="wval">${fmt1(r.duration_s)}s${r.tps ? " · " + fmt1(r.tps) + " tok/s" : r.output_tokens === 0 ? " · failed" : ""}</div>
+        <div class="wval">${fmtDuration(r.duration_s)}${r.tps ? " · " + fmt1(r.tps) + " tok/s" : r.output_tokens === 0 ? " · failed" : ""}</div>
       </div>`).join("");
     const aggDur = Math.max(total - maxRef, 0);
     const aggModel = agg ? agg.model : "aggregator";
     const aggRow = `
-      <div class="wrow">
-        <div class="wlab" title="${esc(aggModel)}"><span class="msw" style="background:${colorFor(aggModel)}"></span>${esc(aggModel)} <span class="chip">agg</span></div>
+      <div class="wrow tip-target" data-tip-scope="waterfall-row" data-tip-model="${esc(aggModel)}" data-tip-role="aggregator"
+        data-tip-duration="${aggDur}" data-tip-out="${t.output_tokens || 0}" data-tip-turn="${esc(shortSess(t.session_title || t.session_id))}">
+        <div class="wlab"><span class="msw" style="background:${colorFor(aggModel)}"></span>${esc(aggModel)} <span class="chip">agg</span></div>
         <div class="wtrack"><div class="wbar" style="left:${(maxRef/total*100).toFixed(1)}%;width:${(aggDur/total*100).toFixed(1)}%;background:${colorFor(aggModel)}"></div></div>
-        <div class="wval">~${fmt1(aggDur)}s · ${fmtTok(t.output_tokens)} out</div>
+        <div class="wval">~${fmtDuration(aggDur)} · ${fmtTok(t.output_tokens)} out</div>
       </div>`;
     return `<div class="wturn">
-      <div class="whead"><b>${esc(shortSess(t.session_title || t.session_id))}</b>
-        <span>${fmtTime(t.ts)} · preset ${esc(t.model||"?")} · total <b>${fmt1(total)}s</b></span></div>
+      <div class="whead tip-target" data-tip-scope="waterfall-turn" data-tip-title="${esc(shortSess(t.session_title || t.session_id))}"
+        data-tip-time="${esc(fmtTime(t.ts))}" data-tip-preset="${esc(t.model||"?")}" data-tip-duration="${total}">
+        <b>${esc(shortSess(t.session_title || t.session_id))}</b>
+        <span>${fmtTime(t.ts)} · preset ${esc(t.model||"?")} · total <b>${fmtDuration(total)}</b></span></div>
       ${rows}${aggRow}
     </div>`;
   }).join("");
@@ -1091,8 +1323,21 @@ function renderWaterfall(rs) {
 
 /* ---------- host resources (cpu load + memory, line per host) ---------- */
 const HOSTSLOTS = ["--s5","--s8","--s2","--s7"];
+let hostCpuPts = [];
+let hostMemPts = [];
 function hostColor(h, hosts) { return `var(${HOSTSLOTS[hosts.indexOf(h) % HOSTSLOTS.length]})`; }
-function renderHostLine(svgId, recs, field, hosts) {
+function hostPointLabel(r, field) {
+  const value = field === "cpu_load" ? `${fmt1(r.cpu_load)} load` : `${fmt1(r.mem_used_gb)} GB`;
+  return `${r.host || "unknown host"}, ${value}, ${fmtTime(r.ts)}`;
+}
+function renderHostTip(point) {
+  const r = point.r;
+  return `<div class="t-model">${esc(r.host || "?")}</div>`
+    + `<div class="row"><span>${fmtTime(r.ts)}</span><b>${point.field === "cpu_load" ? "CPU load" : "Memory"}</b></div>`
+    + `<div class="row"><span>${point.field === "cpu_load" ? "load (1 min)" : "used"}</span><b>${point.field === "cpu_load" ? fmt1(r.cpu_load) : fmt1(r.mem_used_gb) + " GB"}</b></div>`
+    + (r.mem_total_gb ? `<div class="row"><span>total memory</span><b>${fmt1(r.mem_total_gb)} GB</b></div>` : "");
+}
+function renderHostLine(svgId, recs, field, hosts, pointStore) {
   const svg = $(svgId);
   const W = svg.clientWidth || 600, H = 105, padL = 40, padR = 10, padT = 6, padB = 16;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -1107,6 +1352,16 @@ function renderHostLine(svgId, recs, field, hosts) {
        + `<text x="${padL-6}" y="${yy+4}" text-anchor="end" font-size="10" fill="var(--ink-3)">${Math.round(v*10)/10}</text>`;
   }
   g += `<line x1="${padL}" y1="${y(0)}" x2="${W-padR}" y2="${y(0)}" stroke="var(--axis)" stroke-width="1"/>`;
+  pointStore.length = 0;
+  let markCount = 0;
+  for (const h of hosts) {
+    markCount += downsampleRecords(
+      recs.filter(r => r.host === h && r[field] != null).sort((a,b) => a.ts - b.ts),
+      SERIES_POINT_LIMIT,
+      [field]
+    ).length;
+  }
+  const activeIndex = activeChartIndex(svgId, markCount);
   for (const h of hosts) {
     const list = downsampleRecords(
       recs.filter(r => r.host === h && r[field] != null).sort((a,b) => a.ts - b.ts),
@@ -1118,9 +1373,14 @@ function renderHostLine(svgId, recs, field, hosts) {
     if (list.length > 1) {
       g += `<polyline points="${list.map(r => `${x(r.ts).toFixed(1)},${y(r[field]).toFixed(1)}`).join(" ")}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>`;
     }
+    for (const r of list) {
+      const cx = x(r.ts), cy = y(r[field]);
+      const index = pointStore.length;
+      pointStore.push({ cx, cy, r, field });
+      g += `<circle ${chartMarkAttributes(svgId, index, activeIndex, hostPointLabel(r, field), `host:${svgId}:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="3.5" fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>`;
+    }
     const last = list[list.length - 1];
-    g += `<circle cx="${x(last.ts)}" cy="${y(last[field])}" r="3.5" fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>`
-       + `<text x="${Math.min(x(last.ts)+6, W-8)}" y="${Math.max(y(last[field])-6, 10)}" text-anchor="${x(last.ts) > W-90 ? "end" : "start"}" font-size="10" fill="var(--ink-2)" paint-order="stroke" stroke="var(--surface-1)" stroke-width="3">${Math.round(last[field]*10)/10}</text>`;
+    g += `<text x="${Math.min(x(last.ts)+6, W-8)}" y="${Math.max(y(last[field])-6, 10)}" text-anchor="${x(last.ts) > W-90 ? "end" : "start"}" font-size="10" fill="var(--ink-2)" paint-order="stroke" stroke="var(--surface-1)" stroke-width="3">${Math.round(last[field]*10)/10}</text>`;
   }
   if (!recs.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">no host samples yet</text>`;
   const title = field === "cpu_load" ? "CPU load by host" : "Memory use by host";
@@ -1138,9 +1398,11 @@ function renderHosts(rs) {
   const hosts = [...new Set(recs.map(r => r.host).filter(Boolean))].sort();
   $("hostlegend").innerHTML = hosts.map(h =>
     `<span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--ink-2);margin-left:10px"><span style="width:9px;height:9px;border-radius:3px;background:${hostColor(h, hosts)}"></span>${esc(h)}</span>`).join("");
-  renderHostLine("cpuchart", recs, "cpu_load", hosts);
-  renderHostLine("memchart", recs, "mem_used_gb", hosts);
+  renderHostLine("cpuchart", recs, "cpu_load", hosts, hostCpuPts);
+  renderHostLine("memchart", recs, "mem_used_gb", hosts, hostMemPts);
 }
+attachChartInspector("cpuwrap", "cputip", () => hostCpuPts, renderHostTip);
+attachChartInspector("memwrap", "memtip", () => hostMemPts, renderHostTip);
 
 /* ---------- context growth (input tokens per call, line per conversation) ---------- */
 let ctxPts = [];
@@ -1242,7 +1504,7 @@ function renderEff(rs) {
   }
   for (const t of [1, 3, 10, 30, 100, 300, 900]) {
     if (t < xmin || t > xmax) continue;
-    g += `<text x="${x(t)}" y="${H-5}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${t}s</text>`;
+    g += `<text x="${x(t)}" y="${H-5}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${fmtDuration(t)}</text>`;
   }
   g += `<line x1="${padL}" y1="${y(0)}" x2="${W-padR}" y2="${y(0)}" stroke="var(--axis)" stroke-width="1"/>`;
   // Constant-tok/s guide curves (y = tps · x)
@@ -1276,7 +1538,7 @@ attachChartInspector("effwrap", "efftip", () => effPts, best => {
   const r = best.r;
   return `<div class="t-model"><span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</div>`
     + `<div class="row"><span>${esc(KINDNAME[r.kind]||r.kind)} · ${fmtTime(r.ts)}</span><b>${fmt1(r.tps)} tok/s</b></div>`
-    + `<div class="row"><span>duration</span><b>${fmt1(r.duration_s)}s</b></div>`
+    + `<div class="row"><span>duration</span><b>${fmtDuration(r.duration_s)}</b></div>`
     + `<div class="row"><span>output</span><b>${fmtTok(r.output_tokens)}</b></div>`
     + (r.device ? `<div class="row"><span>served by</span><b>${esc(r.device)}</b></div>` : "");
 });
@@ -1326,11 +1588,14 @@ function renderVariance(rs) {
   }).sort((a,b) => b.med - a.med).slice(0, 12);
   const gmax = Math.max(...stats.map(s => s.max)) * 1.04 || 1;
   const pc = v => (v / gmax * 100).toFixed(2) + "%";
-  const fmtV = metric === "output_tokens" ? fmtTok : fmt1;
+  const fmtV = metric === "output_tokens" ? fmtTok : metric === "duration_s" ? fmtDuration : fmt1;
   const pool = loadedNow(rs);
   $("variance").innerHTML = stats.map(s => `
-    <div class="vrow"${pool.size && !pool.has(s.m) && s.m !== "test" && s.m !== "default" ? ' style="opacity:.55"' : ""}>
-      <button class="vname" type="button" data-model="${esc(s.m)}" ${focusKeyAttribute("variance-model", s.m)} aria-pressed="${s.m === modelFilter}" title="${esc(s.m)}${pool.size ? (pool.has(s.m) ? " — loaded @ " + (pool.get(s.m) || "?") : " — not currently loaded") : ""} — filter by model"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}${pool.has(s.m) ? "" : pool.size ? ' <span class="chip" style="font-size:9.5px">unloaded</span>' : ""}</button>
+    <div class="vrow tip-target"${pool.size && !pool.has(s.m) && s.m !== "test" && s.m !== "default" ? ' style="opacity:.55"' : ""}
+      data-tip-scope="variance" data-tip-model="${esc(s.m)}" data-tip-metric="${esc(metricLabel[metric])}" data-tip-metric-kind="${esc(metric)}"
+      data-tip-last="${s.last}" data-tip-med="${s.med}" data-tip-min="${s.min}" data-tip-max="${s.max}" data-tip-n="${s.n}"
+      data-tip-loaded="${pool.has(s.m) ? esc(pool.get(s.m) || "?") : ""}" data-tip-pool-active="${pool.size ? "1" : "0"}">
+      <button class="vname" type="button" data-model="${esc(s.m)}" ${focusKeyAttribute("variance-model", s.m)} aria-pressed="${s.m === modelFilter}" aria-label="Filter by model ${esc(s.m)}"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}${pool.has(s.m) ? "" : pool.size ? ' <span class="chip" style="font-size:9.5px">unloaded</span>' : ""}</button>
       <div class="vtrack">
         <div class="vband" style="left:${pc(s.min)};width:${(Math.max(s.max - s.min, 0) / gmax * 100).toFixed(2)}%"></div>
         <div class="vtick" style="left:${pc(s.med)}"></div>
@@ -1378,7 +1643,7 @@ function renderConvos(rs) {
         <td class="num">${gr.n}</td>
         <td class="num">${fmtTok(gr.inT)}</td>
         <td class="num">${fmtTok(gr.outT)}</td>
-        <td class="num">${fmt1(median(gr.durs))}</td>
+        <td class="num">${fmtDuration(median(gr.durs))}</td>
         <td class="num">${fmt1(median(gr.tpss))}</td>
       </tr>`).join("");
     // Composition strip: each model's share of this conversation's output tokens.
@@ -1403,7 +1668,7 @@ function renderConvos(rs) {
       </div>
       ${strip}
       ${open ? `<div class="scroll-x"><table>
-        <thead><tr><th>agent / model</th><th>kind</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">med dur s</th><th class="num">med tok/s</th></tr></thead>
+        <thead><tr><th>agent / model</th><th>kind</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">med duration</th><th class="num">med tok/s</th></tr></thead>
         <tbody>${rows}</tbody></table></div>` : ""}
     </div>`;
   }
@@ -1481,15 +1746,19 @@ function renderFeed(rs) {
       ? `<button class="chip feed-focus" type="button" data-root="${esc(root)}" data-label="${esc(r.session_title || "")}" ${focusKeyAttribute("feed", stableRecordKey(r))} aria-pressed="${Boolean(convoFilter && convoFilter.root === root)}" aria-label="${convoFilter && convoFilter.root === root ? "Clear" : "Focus"} conversation ${esc(r.session_title || shortSess(root))}" title="Filter by conversation ${esc(r.session_title || shortSess(root))}">focus</button>`
       : "";
     return `
-    <tr data-root="${esc(root || "")}" data-label="${esc(r.session_title || "")}">
+    <tr class="tip-target" data-tip-scope="feed" data-tip-model="${esc(r.model||"?")}" data-tip-kind="${esc(KINDNAME[r.kind]||r.kind)}"
+      data-tip-host="${esc(r.host||"?")}" data-tip-time="${esc(fmtTime(r.ts))}" data-tip-in="${esc(fmtTok(r.input_tokens))}"
+      data-tip-out="${esc(fmtTok(r.output_tokens))}" data-tip-duration="${r.duration_s || 0}" data-tip-tps="${r.tps || 0}"
+      data-tip-convo="${esc(shortSess(r.session_title || r.session_id))}"${r.error ? ` data-tip-error="${esc(String(r.error).slice(0,80))}"` : ""}
+      data-root="${esc(root || "")}" data-label="${esc(r.session_title || "")}">
       <td>${fmtTime(r.ts)}</td>
       <td><span class="chip host">${esc(r.host||"?")}</span></td>
       <td>${kindChip(r)}</td>
-      <td class="model" title="${esc(r.model)} — ${esc(r.session_title || r.session_id)}${r.error ? " — " + esc(r.error) : ""}">
+      <td class="model">
         ${focusControl} <span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</td>
       <td class="num">${fmtTok(r.input_tokens)}</td>
       <td class="num">${fmtTok(r.output_tokens)}</td>
-      <td class="num">${fmt1(r.duration_s)}</td>
+      <td class="num">${fmtDuration(r.duration_s)}</td>
       <td class="num">${fmt1(r.tps)}</td>
     </tr>`;
   }).join("");
@@ -1505,7 +1774,9 @@ function renderErrors(rs) {
     return;
   }
   $("errorsfeed").innerHTML = shown.map(r => `
-    <div class="error-item">
+    <div class="error-item tip-target" data-tip-scope="error" data-tip-model="${esc(r.model || "?")}" data-tip-host="${esc(r.host || "?")}"
+      data-tip-time="${esc(fmtTime(r.ts))}" data-tip-convo="${esc(shortSess(r.session_title || r.session_id))}"
+      data-tip-error="${esc(r.error || "request failed without an error message")}">
       <div><b>${fmtTime(r.ts)}</b> · ${esc(r.host || "?")} · ${esc(r.model || "?")} · ${esc(shortSess(r.session_title || r.session_id))}</div>
       <div class="message">${esc(r.error || "request failed without an error message")}</div>
     </div>`).join("");
@@ -1791,6 +2062,7 @@ window.addEventListener("resize", () => {
   renderOpenDiagnostics(rs);
 });
 function startDashboard() {
+  wireContextTips();
   // Prefer a history snapshot after the SSE subscription is live. If the
   // handshake is slow, show fallback history, then refresh it once subscribed
   // so events from the fallback window cannot fall through a startup gap.
