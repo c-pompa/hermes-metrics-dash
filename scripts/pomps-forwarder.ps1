@@ -1,8 +1,13 @@
 # Pomps metrics forwarder (Windows)
 # Installs/runs forwarder so Benchmark gets native CPU/mem/power from Pomps.
 #
-# Usage (PowerShell as the LM Studio user):
-#   cd C:\Users\pompa\hermes-metrics-dash   # or your checkout
+# Target machine: pomps-pc @ 10.88.1.235 (RTX 5080, LM Studio).
+# Do NOT install on homelab-pc @ 10.88.1.168 (different GPU box; no LMS).
+# SSH to .235 is not configured yet — run this on the Pomps desktop, or
+# download http://10.88.1.208:8899/static/pomps-metrics-forwarder.zip
+#
+# Usage (PowerShell as the LM Studio user on .235):
+#   cd C:\Users\<you>\hermes-metrics-dash
 #   .\scripts\pomps-forwarder.ps1 -Install
 #   .\scripts\pomps-forwarder.ps1 -Start
 
