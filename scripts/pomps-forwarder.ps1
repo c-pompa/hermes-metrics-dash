@@ -54,14 +54,8 @@ function Start-ForwarderProcess {
 }
 
 if ($Install) {
-  $action = New-ScheduledTaskAction -Execute $python -Argument "`"$forwarder`"" -WorkingDirectory $RepoRoot
-  $trigger = New-ScheduledTaskTrigger -AtLogOn
-  $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-  $envPairs = @(
-    New-ScheduledTaskEnvironmentVariable -Name "METRICS_DASH_URL" -Value $DashUrl
-    New-ScheduledTaskEnvironmentVariable -Name "METRICS_HOST_LABEL" -Value $HostLabel
-  ) 2>$null
-  # Environment variables on tasks vary by Windows version — set via a wrapper cmd.
+  # Env vars via wrapper .cmd — New-ScheduledTaskEnvironmentVariable is not
+  # available on all Windows builds.
   $wrapper = Join-Path $logDir "run-metricsfwd.cmd"
   @"
 @echo off
@@ -70,6 +64,8 @@ set METRICS_HOST_LABEL=$HostLabel
 "$python" "$forwarder"
 "@ | Set-Content -Path $wrapper -Encoding ASCII
   $action = New-ScheduledTaskAction -Execute $wrapper
+  $trigger = New-ScheduledTaskTrigger -AtLogOn
+  $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
   Write-Host "Installed scheduled task $taskName"
 }
