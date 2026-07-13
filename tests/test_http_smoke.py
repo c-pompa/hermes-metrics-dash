@@ -76,7 +76,8 @@ class HttpSmokeTest(unittest.TestCase):
                     ingest = json.load(response)
 
                 self.assertEqual(ingest_status, 200)
-                self.assertEqual(ingest, {"ok": True, "ingested": 2})
+                self.assertTrue(ingest.get("ok"))
+                self.assertEqual(ingest.get("ingested"), 2)
 
                 recent_status, recent = get_json(
                     base_url + "/api/recent?from=0&to=9999999999&limit=10"

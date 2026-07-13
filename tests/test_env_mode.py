@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Unit tests for Hermes env-mode profiles."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import yaml
+
+import env_mode
+
+
+SAMPLE = {
+    "model": {
+        "provider": "moa",
+        "default": "test",
+        "base_url": "moa://local",
+        "max_tokens": 8192,
+        "context_length": 64000,
+    },
+    "compression": {
+        "enabled": True,
+        "threshold": 0.5,
+        "protect_last_n": 20,
+        "target_ratio": 0.2,
+    },
+    "moa": {
+        "default_preset": "test",
+        "max_tokens": 2048,
+        "presets": {
+            "test": {
+                "enabled": True,
+                "max_tokens": 2048,
+                "aggregator": {"provider": "lmstudio", "model": "keep-me"},
+            }
+        },
+    },
+    "agent": {"max_turns": 30, "verbose": False},
+}
+
+
+class EnvModeUnitTests(unittest.TestCase):
+    def test_optimized_moa_changes_managed_knobs_only(self):
+        after = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_OPTIMIZED)
+        self.assertEqual(after["compression"]["threshold"], 0.4)
+        self.assertEqual(after["compression"]["protect_last_n"], 10)
+        self.assertEqual(after["moa"]["max_tokens"], 1024)
+        self.assertEqual(after["moa"]["presets"]["test"]["max_tokens"], 1024)
+        self.assertEqual(after["model"]["provider"], "moa")
+        self.assertEqual(after["moa"]["presets"]["test"]["aggregator"]["model"], "keep-me")
+        self.assertGreaterEqual(after["model"]["context_length"], 64000)
+
+    def test_single_model_keeps_moa_block(self):
+        after = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_SINGLE)
+        self.assertEqual(after["model"]["provider"], "lmstudio")
+        self.assertEqual(after["model"]["default"], env_mode.SINGLE_MODEL_ID)
+        self.assertIn("presets", after["moa"])
+        self.assertEqual(after["moa"]["presets"]["test"]["aggregator"]["model"], "keep-me")
+
+    def test_restore_uses_baseline(self):
+        baseline = env_mode.baseline_snippet_from_config(SAMPLE)
+        tuned = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_OPTIMIZED)
+        restored = env_mode.apply_mode_to_config(
+            tuned, env_mode.MODE_RESTORE, baseline=baseline
+        )
+        self.assertEqual(restored["compression"]["threshold"], 0.5)
+        self.assertEqual(restored["compression"]["protect_last_n"], 20)
+        self.assertEqual(restored["moa"]["max_tokens"], 2048)
+        self.assertEqual(restored["model"]["provider"], "moa")
+
+    def test_diff_lists_changed_paths(self):
+        after = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_OPTIMIZED)
+        diff = env_mode.diff_managed(SAMPLE, after)
+        paths = {row["path"] for row in diff}
+        self.assertIn("compression.threshold", paths)
+        self.assertIn("moa.max_tokens", paths)
+
+    def test_apply_requires_confirm_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config.yaml"
+            cfg.write_text(yaml.safe_dump(SAMPLE))
+            with self.assertRaises(ValueError):
+                env_mode.apply_mode(
+                    env_mode.MODE_OPTIMIZED,
+                    "nope",
+                    config_path=cfg,
+                    state_dir=root / "state",
+                    backup_root=root / "backups",
+                    sync_mbp=False,
+                    restart_gateway=False,
+                )
+
+    def test_apply_writes_config_and_active_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config.yaml"
+            cfg.write_text(yaml.safe_dump(SAMPLE))
+            result = env_mode.apply_mode(
+                env_mode.MODE_OPTIMIZED,
+                env_mode.MODE_OPTIMIZED,
+                config_path=cfg,
+                state_dir=root / "state",
+                backup_root=root / "backups",
+                sync_mbp=False,
+                restart_gateway=False,
+            )
+            self.assertTrue(result["ok"])
+            written = yaml.safe_load(cfg.read_text())
+            self.assertEqual(written["compression"]["threshold"], 0.4)
+            self.assertEqual(env_mode.read_active_mode(root / "state"), env_mode.MODE_OPTIMIZED)
+            self.assertTrue((root / "state" / "baseline-config.snippet.json").exists())
+
+    def test_context_length_never_below_minimum(self):
+        sample = json.loads(json.dumps(SAMPLE))
+        sample["model"]["context_length"] = 1000
+        after = env_mode.apply_mode_to_config(sample, env_mode.MODE_SINGLE)
+        self.assertGreaterEqual(after["model"]["context_length"], 64000)
+
+    def test_restart_gateway_uses_launchctl(self):
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append(cmd)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        env_mode.restart_mini_gateway(runner=runner)
+        self.assertEqual(calls[0][0], "launchctl")
+        self.assertEqual(calls[0][1], "kickstart")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,7 +27,20 @@ hermes-agent (Mac TUI / mini gateway)
    tok/s / duration / output-token charts
 ```
 
-No third-party Python dependencies anywhere — runs on the system python3.
+## Infra Benchmark
+
+Hash route: `http://10.88.1.208:8899/#/benchmark`
+
+Lean forever-retained LMS/Hermes/host samples (`benchmark_samples`) for comparing
+setups by **resource yield** (`t/s ÷ (resource_GB × parallel)`), grouped by usage
+(deriver, dialectic, aggregator, MoA ref, embeddings).
+
+- Forwarders emit `benchmark_sample` on the host-stats interval (`lms ps` + CPU/mem).
+- Optional: `~/.hermes/metrics/usage-map.json` and `active-experiment`
+- Mark via UI or `POST /api/benchmark/mark` `{"label":"…"}`
+
+See `docs/superpowers/specs/2026-07-13-infra-benchmark-design.md`.
+
 
 ## Hermes-side configuration (both machines)
 
@@ -53,7 +66,7 @@ hook events in `~/.hermes/config.yaml`:
 
 Mini (dashboard + forwarder):
 
-    rsync -a --delete app.py forwarder.py hooks/ static/ launchd/ christianpompa@10.88.1.208:hermes-metrics-dash/
+    rsync -a --delete app.py env_mode.py forwarder.py benchmark.py hooks/ static/ scripts/ launchd/ docs/ christianpompa@10.88.1.208:hermes-metrics-dash/
     ssh christianpompa@10.88.1.208 '
       mkdir -p ~/.hermes/hooks
       cp ~/hermes-metrics-dash/hooks/metrics-emit.py ~/.hermes/hooks/metrics-emit.py
@@ -99,12 +112,28 @@ through so these light up automatically on builds that fill it in).
 Subagent grouping: records carry `parent_session_id` (enriched from
 state.db), and the UI nests those sessions under their root conversation.
 
+## Environment mode toggles
+
+Overview controls include three **Env mode** buttons that patch Hermes
+`config.yaml` on Mini and MBP, then restart the Mini gateway only:
+
+| Mode | Effect |
+|---|---|
+| `optimized-moa` | MoA `test` with tighter compression (`threshold=0.4`, `protect_last_n=10`, `moa.max_tokens=1024`) |
+| `single-model` | Acting agent → MBP LM Studio 35B distill; MoA block kept for restore |
+| `restore-current` | Restore frozen baseline snapshot under `~/.hermes/metrics/env-modes/` |
+
+Apply flow: preview diff → type the exact mode id → POST `/api/env-mode`.
+This is a trusted-LAN control plane (no auth), same exposure model as
+`/ingest`. Optional env overrides: `ENV_MODE_MBP_SSH`, `ENV_MODE_MBP_CONFIG`,
+`ENV_MODE_MINI_CONFIG`, `ENV_MODE_STATE_DIR`, `ENV_MODE_BACKUP_ROOT`.
+
 ## Operational assumptions and limits
 
-- This is a trusted LAN service. `POST /ingest` is unauthenticated, the
-  dashboard binds broadly to `0.0.0.0` by default, and responses use
-  `Access-Control-Allow-Origin: *`. Do not expose it directly to untrusted
-  networks; add authentication and a restrictive reverse proxy first.
+- This is a trusted LAN service. `POST /ingest` and `POST /api/env-mode` are
+  unauthenticated, the dashboard binds broadly to `0.0.0.0` by default, and
+  responses use `Access-Control-Allow-Origin: *`. Do not expose it directly to
+  untrusted networks; add authentication and a restrictive reverse proxy first.
 - Metrics retention is unbounded: SQLite has no automatic pruning. Monitor
   `~/.hermes/metrics/metrics.db` and implement an external retention policy if
   disk growth matters.

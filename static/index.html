@@ -72,6 +72,52 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 #custrange.show { display: inline-flex !important; }
 #custerror { color: var(--critical); flex-basis: 100%; font-size: 11.5px; }
 #custerror:empty { display: none; }
+.envmode-badge {
+  font-size: 12px; color: var(--ink-2); padding: 4px 9px;
+  border: 1px solid var(--ring); border-radius: 8px; background: var(--surface-1);
+}
+.envmode-badge strong { color: var(--ink-1); font-weight: 650; }
+#envmodesel button.on {
+  background: color-mix(in srgb, var(--s1) 12%, var(--surface-1));
+  color: var(--ink-1); font-weight: 650;
+}
+#envmode-dialog {
+  border: 1px solid var(--ring); border-radius: 12px; padding: 0;
+  background: var(--surface-1); color: var(--ink-1); max-width: min(560px, 94vw);
+  box-shadow: 0 12px 40px rgba(0,0,0,.22);
+}
+#envmode-dialog::backdrop { background: rgba(0,0,0,.35); }
+#envmode-dialog .dlg-body { padding: 16px 18px 18px; }
+#envmode-dialog h2 { font-size: 15px; font-weight: 650; margin: 0 0 6px; }
+#envmode-dialog .dlg-lead { font-size: 12.5px; color: var(--ink-2); margin-bottom: 12px; }
+#envmode-diff {
+  list-style: none; padding: 0; margin: 0 0 14px; max-height: 220px; overflow: auto;
+  border: 1px solid var(--ring); border-radius: 8px; font-size: 12px;
+}
+#envmode-diff li {
+  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--grid);
+  font-variant-numeric: tabular-nums;
+}
+#envmode-diff li:last-child { border-bottom: 0; }
+#envmode-diff .path { color: var(--ink-1); font-weight: 600; word-break: break-all; }
+#envmode-diff .from { color: var(--ink-3); word-break: break-all; }
+#envmode-diff .to { color: var(--good); word-break: break-all; }
+#envmode-diff .empty { padding: 12px; color: var(--ink-3); }
+#envmode-confirm {
+  width: 100%; background: var(--page); color: var(--ink-1); border: 1px solid var(--ring);
+  border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 13px; margin-top: 6px;
+}
+#envmode-dialog .dlg-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+#envmode-dialog .dlg-actions button {
+  border: 1px solid var(--ring); background: var(--page); color: var(--ink-1);
+  border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 12.5px; cursor: pointer;
+}
+#envmode-dialog .dlg-actions #envmode-apply {
+  background: var(--ink-1); color: var(--surface-1); border-color: var(--ink-1); font-weight: 650;
+}
+#envmode-dialog .dlg-actions #envmode-apply:disabled { opacity: .4; cursor: default; }
+#envmode-error { color: var(--critical); font-size: 12px; margin-top: 10px; min-height: 1.2em; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .tiles.secondary { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
 .tile { background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; }
@@ -230,8 +276,14 @@ button.vname {
   }
 }
 </style>
+<link rel="stylesheet" href="/static/benchmark.css">
 </head>
 <body>
+<nav class="topnav" id="topnav" aria-label="Primary">
+  <a href="#/" data-nav="overview" class="on">Overview</a>
+  <a href="#/benchmark" data-nav="benchmark">Benchmark</a>
+</nav>
+<section id="page-overview">
 <section class="controls" id="operations-controls">
   <header>
     <h1>Hermes LLM Operations</h1>
@@ -259,6 +311,14 @@ button.vname {
     </span>
     <span class="spacer"></span>
     <span class="filter-actions"><span id="activefilters"></span><span id="filterstatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span><button id="clearfilters" type="button">clear all</button></span>
+  </div>
+  <div class="control-row" id="envmode-row">
+    <span class="control"><span>Env mode</span><span class="seg" id="envmodesel" role="group" aria-label="Hermes environment mode">
+      <button type="button" data-mode="optimized-moa" aria-pressed="false">Optimized MoA</button>
+      <button type="button" data-mode="single-model" aria-pressed="false">Single-model</button>
+      <button type="button" data-mode="restore-current" aria-pressed="false">Restore current</button>
+    </span></span>
+    <span id="envmode-badge" class="envmode-badge" role="status" aria-live="polite">mode: <strong id="envmode-active">…</strong></span>
   </div>
 </section>
 
@@ -418,7 +478,103 @@ button.vname {
 </main>
 
 <div id="contexttip" class="tipbox context-tip" role="tooltip" hidden></div>
+</section><!-- /page-overview -->
 
+<section id="page-benchmark" hidden>
+  <header class="bm-page-header">
+    <h1>Infra Benchmark</h1>
+    <p class="bm-blurb">
+      Highest <b>resource yield</b> per usage × host — shareable “copy this config” reference.
+      Yield = <code>tokens/sec ÷ (resource_GB × parallel)</code> (VRAM when known, else model file GB).
+      Each card shows <b>best knobs</b> and <b>current live</b> load.
+    </p>
+    <div class="bm-toolbar">
+      <span class="seg" id="bmHours" role="group" aria-label="Benchmark range">
+        <button type="button" data-h="24">24h</button>
+        <button type="button" data-h="168" class="on">7d</button>
+        <button type="button" data-h="720">30d</button>
+        <button type="button" data-h="8760">All</button>
+      </span>
+      <button type="button" class="btn" id="bmMark">+ Mark experiment…</button>
+      <button type="button" class="btn" id="bmRefresh">Refresh</button>
+    </div>
+  </header>
+
+  <div class="section-title">Best setups (reference)</div>
+  <div class="bm-cats" id="bmCats" role="tablist" aria-label="Usage categories"></div>
+  <div id="bmBest"></div>
+
+  <div class="card bm-card">
+    <h2>
+      <span>Setup samples</span>
+      <span style="font-weight:400;color:var(--ink-3);font-size:12px">lean rows · forever retained</span>
+    </h2>
+    <div class="bm-filter-toggle-row">
+      <button class="btn on" type="button" id="bmToggleFilters" aria-expanded="true" aria-controls="bmFilters">Hide filters</button>
+      <span class="bm-hint" id="bmFilterHint">Search, host, usage, experiment, min yield</span>
+    </div>
+    <div class="bm-filters" id="bmFilters">
+      <div class="bm-field"><label for="bmQ">Search</label><input id="bmQ" type="search" placeholder="model, experiment, hermes knobs…"></div>
+      <div class="bm-field"><label for="bmHost">Host</label><select id="bmHost"><option value="">All</option></select></div>
+      <div class="bm-field"><label for="bmUsage">Usage</label><select id="bmUsage"><option value="">All</option></select></div>
+      <div class="bm-field"><label for="bmExp">Experiment</label>
+        <select id="bmExp"><option value="">All</option><option value="named">Named only</option><option value="auto">Auto only</option></select>
+      </div>
+      <div class="bm-field"><label for="bmYieldMin">Min yield</label>
+        <select id="bmYieldMin"><option value="">Any</option><option value="0.5">≥ 0.50</option><option value="0.6">≥ 0.60</option><option value="0.8">≥ 0.80</option></select>
+      </div>
+      <div class="bm-filter-actions"><button class="btn" type="button" id="bmClear">Clear</button></div>
+    </div>
+    <div class="bm-meta-row">
+      <div>Showing <b id="bmShown">0</b> of <b id="bmTotal">0</b> <span id="bmChips"></span></div>
+      <div class="bm-chip" id="bmSortLabel">Sort: ts ↓</div>
+    </div>
+    <div class="bm-scroll">
+      <table id="bmTable">
+        <thead>
+          <tr>
+            <th class="sortable sorted-desc" data-key="ts">Time <span class="sort"></span><span class="th-tip">Sample timestamp. Click to sort.</span></th>
+            <th class="sortable" data-key="host">Host <span class="sort"></span><span class="th-tip">Serving machine. Click to sort.</span></th>
+            <th class="sortable" data-key="usage">Usage <span class="sort"></span><span class="th-tip">Stack role. Click to sort.</span></th>
+            <th class="sortable" data-key="model">Model <span class="sort"></span><span class="th-tip">Full LM Studio id (hover cell). Click to sort.</span></th>
+            <th class="sortable" data-key="ctx_k">Ctx <span class="sort"></span><span class="th-tip">Max context (k). Click to sort.</span></th>
+            <th class="sortable" data-key="parallel">Par <span class="sort"></span><span class="th-tip">Parallel slots. Click to sort.</span></th>
+            <th class="sortable" data-key="ttl">TTL <span class="sort"></span><span class="th-tip">Idle unload / pinned. Click to sort.</span></th>
+            <th class="sortable" data-key="offload">Offload <span class="sort"></span><span class="th-tip">Format / offload hint. Click to sort.</span></th>
+            <th class="sortable" data-key="hermes_knobs">Hermes <span class="sort"></span><span class="th-tip">Lean agent knobs. Click to sort.</span></th>
+            <th class="sortable" data-key="tps">t/s <span class="sort"></span><span class="th-tip">Rolling tokens/sec. Click to sort.</span></th>
+            <th class="sortable" data-key="p50_s">p50 <span class="sort"></span><span class="th-tip">Median latency. Click to sort.</span></th>
+            <th class="sortable" data-key="model_gb">VRAM <span class="sort"></span><span class="th-tip">VRAM or model file GB (*). Click to sort.</span></th>
+            <th class="sortable" data-key="cpu_load">CPU <span class="sort"></span><span class="th-tip">Host load average. Click to sort.</span></th>
+            <th class="sortable" data-key="mem_used_gb">Mem <span class="sort"></span><span class="th-tip">System memory used/total. Click to sort.</span></th>
+            <th class="sortable" data-key="power_w">Power <span class="sort"></span><span class="th-tip">Watts when available. Click to sort.</span></th>
+            <th class="sortable" data-key="yield">Yield <span class="sort"></span><span class="th-tip">t/s ÷ (resource_GB × parallel). Click to sort.</span></th>
+            <th class="sortable" data-key="experiment">Exp <span class="sort"></span><span class="th-tip">Named marker or auto. Click to sort.</span></th>
+          </tr>
+        </thead>
+        <tbody id="bmTbody"><tr><td colspan="17" class="bm-empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+    <p class="bm-note">Hover column headers, usage tags, and truncated model names for context. Power and VRAM stay empty when the host cannot report them.</p>
+  </div>
+</section>
+
+<dialog id="envmode-dialog" aria-labelledby="envmode-dlg-title">
+  <form method="dialog" class="dlg-body" id="envmode-form">
+    <h2 id="envmode-dlg-title">Apply environment mode</h2>
+    <p class="dlg-lead" id="envmode-dlg-lead">Review the proposed config changes, then type the mode id to confirm.</p>
+    <ul id="envmode-diff" aria-label="Proposed config diff"></ul>
+    <label for="envmode-confirm">Type <code id="envmode-confirm-hint">mode-id</code> to enable Apply</label>
+    <input id="envmode-confirm" name="confirm" type="text" autocomplete="off" spellcheck="false">
+    <div id="envmode-error" role="alert" aria-atomic="true"></div>
+    <div class="dlg-actions">
+      <button type="submit" value="cancel" id="envmode-cancel">Cancel</button>
+      <button type="button" id="envmode-apply" disabled>Apply</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/benchmark.js"></script>
 <script>
 "use strict";
 const SLOTS = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"];
@@ -463,19 +619,39 @@ function windowLabel() {
 }
 const metricLabel = { tps: "output tok/s", duration_s: "duration", output_tokens: "output tokens" };
 
-/* ---------- model -> color slot (stable: persisted, never re-cycled) ---------- */
+/* ---------- model -> color slot (stable hues; reclaim idle slots for active models) ---------- */
 let slotMap = {};
 try { slotMap = JSON.parse(localStorage.getItem("hermesMetricsSlots") || "{}"); } catch (e) {}
-function colorFor(model) {
-  if (!model) return "var(--other)";
-  if (!(model in slotMap)) {
-    const used = Object.values(slotMap);
-    const free = SLOTS.findIndex((_, i) => !used.includes(i));
-    slotMap[model] = free;   // -1 => Other (fold, never generate a 9th hue)
-    try { localStorage.setItem("hermesMetricsSlots", JSON.stringify(slotMap)); } catch (e) {}
+function persistSlotMap() {
+  try { localStorage.setItem("hermesMetricsSlots", JSON.stringify(slotMap)); } catch (e) {}
+}
+function usedColorSlots() {
+  return new Set(Object.values(slotMap).filter(s => s >= 0));
+}
+function reclaimIdleSlot(activeSet) {
+  if (!activeSet || !activeSet.size) return -1;
+  for (const [model, slot] of Object.entries(slotMap)) {
+    if (slot >= 0 && !activeSet.has(model)) {
+      delete slotMap[model];
+      return slot;
+    }
   }
-  const s = slotMap[model];
-  return s >= 0 ? `var(${SLOTS[s]})` : "var(--other)";
+  return -1;
+}
+function colorFor(model, activeSet) {
+  if (!model) return "var(--other)";
+  if (slotMap[model] >= 0) return `var(${SLOTS[slotMap[model]]})`;
+  // Assign a free slot, or reclaim one held by a model not in the current window.
+  // Also upgrades models previously stuck at -1 ("Other") when a slot frees up.
+  let free = SLOTS.findIndex((_, i) => !usedColorSlots().has(i));
+  if (free < 0) free = reclaimIdleSlot(activeSet);
+  slotMap[model] = free;   // -1 => Other (true overflow only)
+  persistSlotMap();
+  return free >= 0 ? `var(${SLOTS[free]})` : "var(--other)";
+}
+function ensureSlotsForModels(models, activeSet) {
+  // Highest-volume / priority models first so they keep named colors under pressure.
+  for (const model of models) colorFor(model, activeSet);
 }
 
 /* ---------- helpers ---------- */
@@ -1107,12 +1283,17 @@ function renderChart(rs) {
     if (!byModel.has(key)) byModel.set(key, []);
     byModel.get(key).push(r);
   }
+  const activeModels = new Set(byModel.keys());
+  ensureSlotsForModels(
+    [...byModel.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([m]) => m),
+    activeModels
+  );
   chartPts = [];
   let dots = "", labels = "";
   const labelable = [...byModel.entries()].sort((a,b) => b[1].length - a[1].length).slice(0,4).map(e => e[0]);
   for (const [m, list] of byModel) {
     list.sort((a,b) => a.ts - b.ts);
-    const col = colorFor(m);
+    const col = colorFor(m, activeModels);
     if (list.length > 1) {
       const path = list.map(r => `${x(r.ts).toFixed(1)},${y(r[metric]).toFixed(1)}`).join(" ");
       g += `<polyline points="${path}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" opacity="0.8"/>`;
@@ -1183,12 +1364,19 @@ function renderVolume(rs) {
   const binSec = Math.max(baseBinSec, Math.ceil(span / MAX_VOLUME_BINS));
   const nbins = Math.ceil(span / binSec);
   const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && tokVal(r) > 0);
+  const volumeByModel = new Map();
+  for (const r of pts) {
+    const model = r.model || "?";
+    volumeByModel.set(model, (volumeByModel.get(model) || 0) + tokVal(r));
+  }
+  const activeModels = new Set(volumeByModel.keys());
+  const ranked = [...activeModels].sort((a, b) => (volumeByModel.get(b) - volumeByModel.get(a)) || a.localeCompare(b));
+  ensureSlotsForModels(ranked, activeModels);
   const bins = Array.from({length: nbins}, () => new Map());
   for (const r of pts) {
     const i = Math.min(Math.floor((r.ts - t0) / binSec), nbins - 1);
     if (i < 0) continue;
     const model = r.model || "?";
-    colorFor(model);
     const key = slotMap[model] >= 0 ? model : "Other";
     bins[i].set(key, (bins[i].get(key) || 0) + tokVal(r));
   }
@@ -2061,8 +2249,195 @@ window.addEventListener("resize", () => {
   renderCharts(rs);
   renderOpenDiagnostics(rs);
 });
+
+/* ---- Hermes env-mode toggles ---- */
+let envModePending = null;
+
+function envModeLabel(id, modes) {
+  const hit = (modes || []).find((m) => m.id === id);
+  return hit ? hit.label : id;
+}
+
+function renderEnvModeBadge(status) {
+  const active = document.getElementById("envmode-active");
+  if (active) active.textContent = envModeLabel(status.active_mode, status.modes) || status.active_mode || "unknown";
+  const sel = document.getElementById("envmodesel");
+  if (!sel) return;
+  for (const btn of sel.querySelectorAll("button[data-mode]")) {
+    const on = btn.dataset.mode === status.active_mode;
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+async function refreshEnvModeStatus() {
+  try {
+    const resp = await fetch("api/env-mode", { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const status = await resp.json();
+    renderEnvModeBadge(status);
+    return status;
+  } catch (err) {
+    const active = document.getElementById("envmode-active");
+    if (active) active.textContent = "unavailable";
+    return null;
+  }
+}
+
+function renderEnvModeDiff(diff) {
+  const list = document.getElementById("envmode-diff");
+  if (!list) return;
+  if (!diff || !diff.length) {
+    list.innerHTML = `<li class="empty">No managed keys would change.</li>`;
+    return;
+  }
+  list.innerHTML = diff.map((row) => {
+    const from = row.from == null ? "∅" : String(row.from);
+    const to = row.to == null ? "∅" : String(row.to);
+    return `<li><span class="path">${esc(row.path)}</span><span class="from">${esc(from)}</span><span class="to">${esc(to)}</span></li>`;
+  }).join("");
+}
+
+function syncEnvModeApplyEnabled() {
+  const input = document.getElementById("envmode-confirm");
+  const apply = document.getElementById("envmode-apply");
+  if (!input || !apply || !envModePending) return;
+  apply.disabled = input.value.trim() !== envModePending.id;
+}
+
+async function openEnvModeDialog(modeId) {
+  const dialog = document.getElementById("envmode-dialog");
+  const err = document.getElementById("envmode-error");
+  const input = document.getElementById("envmode-confirm");
+  const apply = document.getElementById("envmode-apply");
+  const hint = document.getElementById("envmode-confirm-hint");
+  const lead = document.getElementById("envmode-dlg-lead");
+  if (!dialog) return;
+  if (err) err.textContent = "";
+  if (input) input.value = "";
+  if (apply) {
+    apply.disabled = true;
+    apply.textContent = "Apply";
+  }
+  try {
+    const resp = await fetch(`api/env-mode/preview?mode=${encodeURIComponent(modeId)}`, { cache: "no-store" });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    envModePending = { id: modeId, diff: data.diff || [] };
+    if (hint) hint.textContent = modeId;
+    if (lead) {
+      lead.textContent = `Apply ${modeId} on Mini + MBP configs, then restart the Mini gateway. Type the mode id to confirm.`;
+    }
+    renderEnvModeDiff(envModePending.diff);
+    syncEnvModeApplyEnabled();
+    dialog.showModal();
+    if (input) input.focus();
+  } catch (ex) {
+    if (err) err.textContent = String(ex.message || ex);
+    envModePending = { id: modeId, diff: [] };
+    if (hint) hint.textContent = modeId;
+    renderEnvModeDiff([]);
+    dialog.showModal();
+  }
+}
+
+async function applyEnvMode() {
+  if (!envModePending) return;
+  const err = document.getElementById("envmode-error");
+  const apply = document.getElementById("envmode-apply");
+  const dialog = document.getElementById("envmode-dialog");
+  const input = document.getElementById("envmode-confirm");
+  const mode = envModePending.id;
+  const confirm = (input && input.value.trim()) || "";
+  if (confirm !== mode) {
+    if (err) err.textContent = "Typed confirm must exactly match the mode id.";
+    return;
+  }
+  if (apply) {
+    apply.disabled = true;
+    apply.textContent = "Applying…";
+  }
+  if (err) err.textContent = "";
+  try {
+    const resp = await fetch("api/env-mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, confirm }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      const detail = data.error || (data.partial ? "Partial apply — check hosts / gateway." : `HTTP ${resp.status}`);
+      const hostErr = data.hosts && data.hosts.mbp && data.hosts.mbp.error;
+      throw new Error(hostErr ? `${detail} (${hostErr})` : detail);
+    }
+    await refreshEnvModeStatus();
+    if (dialog && dialog.open) dialog.close();
+  } catch (ex) {
+    if (err) err.textContent = String(ex.message || ex);
+    if (apply) {
+      apply.textContent = "Apply";
+      syncEnvModeApplyEnabled();
+    }
+  }
+}
+
+function wireEnvModeControls() {
+  const sel = document.getElementById("envmodesel");
+  const input = document.getElementById("envmode-confirm");
+  const apply = document.getElementById("envmode-apply");
+  if (sel) {
+    sel.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-mode]");
+      if (!btn) return;
+      openEnvModeDialog(btn.dataset.mode);
+    });
+  }
+  if (input) {
+    input.addEventListener("input", syncEnvModeApplyEnabled);
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        applyEnvMode();
+      }
+    });
+  }
+  if (apply) apply.addEventListener("click", applyEnvMode);
+  refreshEnvModeStatus();
+}
+
+function syncRoute() {
+  if (typeof location === "undefined") return;
+  const hash = (location.hash || "#/").replace(/^#/, "");
+  const path = hash.startsWith("/") ? hash : "/" + hash;
+  const onBenchmark = path === "/benchmark" || path.startsWith("/benchmark/");
+  const topnav = document.getElementById("topnav");
+  if (topnav) {
+    topnav.querySelectorAll("a").forEach((a) => {
+      const active = onBenchmark ? a.dataset.nav === "benchmark" : a.dataset.nav === "overview";
+      a.classList.toggle("on", active);
+      if (active) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    });
+  }
+  const overview = document.getElementById("page-overview");
+  const bench = document.getElementById("page-benchmark");
+  if (onBenchmark) {
+    if (window.HermesBenchmark) window.HermesBenchmark.show();
+    else {
+      if (overview) overview.hidden = true;
+      if (bench) bench.hidden = false;
+    }
+  } else if (window.HermesBenchmark) {
+    window.HermesBenchmark.hide();
+  } else {
+    if (overview) overview.hidden = false;
+    if (bench) bench.hidden = true;
+  }
+}
 function startDashboard() {
   wireContextTips();
+  wireEnvModeControls();
+  syncRoute();
   // Prefer a history snapshot after the SSE subscription is live. If the
   // handshake is slow, show fallback history, then refresh it once subscribed
   // so events from the fallback window cannot fall through a startup gap.
@@ -2072,6 +2447,7 @@ function startDashboard() {
     refetch();
   });
 }
+if (typeof window !== "undefined") window.addEventListener("hashchange", syncRoute);
 startDashboard();
 </script>
 </body>
