@@ -17,16 +17,26 @@ param(
   [switch]$Stop,
   [string]$DashUrl = "http://10.88.1.208:8899",
   [string]$HostLabel = "Pomps",
-  [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
+  # Flat zip layout puts this script next to forwarder.py; repo layout uses scripts/.
+  [string]$RepoRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
-$python = (Get-Command python -ErrorAction SilentlyContinue)?.Source
-if (-not $python) { $python = (Get-Command python3 -ErrorAction SilentlyContinue)?.Source }
-if (-not $python) { throw "python/python3 not found on PATH" }
+if (-not $RepoRoot) {
+  if (Test-Path (Join-Path $PSScriptRoot "forwarder.py")) {
+    $RepoRoot = $PSScriptRoot
+  } else {
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
+  }
+}
+
+$pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pythonCmd) { $pythonCmd = Get-Command python3 -ErrorAction SilentlyContinue }
+if (-not $pythonCmd) { throw "python/python3 not found on PATH" }
+$python = $pythonCmd.Source
 
 $forwarder = Join-Path $RepoRoot "forwarder.py"
-if (-not (Test-Path $forwarder)) { throw "missing $forwarder" }
+if (-not (Test-Path $forwarder)) { throw "missing $forwarder (RepoRoot=$RepoRoot)" }
 
 $logDir = Join-Path $env:USERPROFILE ".hermes\logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
