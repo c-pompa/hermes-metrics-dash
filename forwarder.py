@@ -51,12 +51,26 @@ LMS_BIN = os.path.expanduser(os.environ.get("LMS_BIN", "~/.lmstudio/bin/lms"))
 
 
 def sample_host_stats() -> dict:
-    """CPU load + memory usage for this machine (macOS, stdlib only)."""
+    """CPU load + memory usage for this machine (macOS / Windows, stdlib only)."""
     rec = {"event": "host_stats", "ts": time.time()}
     try:
         rec["cpu_load"] = round(os.getloadavg()[0], 2)
-    except OSError:
-        pass
+    except (OSError, AttributeError):
+        # Windows has no getloadavg — approximate from Win32_Processor LoadPercentage.
+        try:
+            out = subprocess.check_output(
+                [
+                    "powershell", "-NoProfile", "-Command",
+                    "(Get-CimInstance Win32_Processor |"
+                    " Measure-Object -Property LoadPercentage -Average).Average",
+                ],
+                timeout=8,
+            ).decode().strip()
+            pct = float(out)
+            cores = os.cpu_count() or 1
+            rec["cpu_load"] = round((pct / 100.0) * cores, 2)
+        except Exception:
+            pass
     try:
         total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], timeout=5))
         vm = subprocess.check_output(["vm_stat"], timeout=5).decode()
@@ -72,7 +86,21 @@ def sample_host_stats() -> dict:
         rec["mem_used_gb"] = round(used / 2**30, 2)
         rec["mem_total_gb"] = round(total / 2**30, 2)
     except Exception:
-        pass
+        try:
+            out = subprocess.check_output(
+                [
+                    "powershell", "-NoProfile", "-Command",
+                    "$o=Get-CimInstance Win32_OperatingSystem;"
+                    "[math]::Round(($o.TotalVisibleMemorySize-$o.FreePhysicalMemory)/1MB,2);"
+                    "[math]::Round($o.TotalVisibleMemorySize/1MB,2)",
+                ],
+                timeout=8,
+            ).decode().strip().splitlines()
+            if len(out) >= 2:
+                rec["mem_used_gb"] = float(out[0])
+                rec["mem_total_gb"] = float(out[1])
+        except Exception:
+            pass
     return rec
 
 
