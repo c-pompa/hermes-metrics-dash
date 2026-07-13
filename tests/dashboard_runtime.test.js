@@ -687,7 +687,7 @@ test("waterfall rendering escapes hostile session and model values", () => {
   assert.match(output, /&lt;img|&lt;script|&lt;svg/i);
 });
 
-test("aggregate Other volume legend is visually distinct and non-interactive", () => {
+test("volume legend keeps real model names instead of aggregating Other", () => {
   const harness = createHarness();
   harness.run(`
     curWin = [0, 100];
@@ -698,10 +698,10 @@ test("aggregate Other volume legend is visually distinct and non-interactive", (
   `);
   const legend = harness.run('$("vollegend").innerHTML');
 
-  assert.match(legend, /class="aggregate-chip"/);
-  assert.match(legend, /title="Aggregated overflow models"/);
-  assert.doesNotMatch(legend, /data-model="Other"/);
-  assert.match(legend, />Other</);
+  assert.doesNotMatch(legend, /class="aggregate-chip"/);
+  assert.doesNotMatch(legend, />Other</);
+  assert.match(legend, /data-model="model-8"/);
+  assert.match(legend, /title="model-8"/);
 });
 
 test("volume chart reclaims idle color slots so active models are not Other", () => {

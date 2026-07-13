@@ -642,10 +642,17 @@ function colorFor(model, activeSet) {
   if (!model) return "var(--other)";
   if (slotMap[model] >= 0) return `var(${SLOTS[slotMap[model]]})`;
   // Assign a free slot, or reclaim one held by a model not in the current window.
-  // Also upgrades models previously stuck at -1 ("Other") when a slot frees up.
+  // Also upgrades models previously stuck at -1 when a slot frees up.
   let free = SLOTS.findIndex((_, i) => !usedColorSlots().has(i));
   if (free < 0) free = reclaimIdleSlot(activeSet);
-  slotMap[model] = free;   // -1 => Other (true overflow only)
+  if (free < 0 && activeSet && activeSet.has(model)) {
+    // True overflow (>8 active models): hash into palette so labels stay real
+    // and colors remain deterministic without a permanent -1 "Other" sticky state.
+    let h = 0;
+    for (let i = 0; i < model.length; i++) h = (h * 31 + model.charCodeAt(i)) >>> 0;
+    free = h % SLOTS.length;
+  }
+  slotMap[model] = free;
   persistSlotMap();
   return free >= 0 ? `var(${SLOTS[free]})` : "var(--other)";
 }
@@ -1338,7 +1345,7 @@ attachChartInspector("chartwrap", "tooltip", () => chartPts, renderRequestTip);
 let volMode = "out";
 let volBins = [];
 function tokVal(r) { return volMode === "out" ? (r.output_tokens || 0) : (r.input_tokens || 0) + (r.output_tokens || 0); }
-function volumeColor(model) { return model === "Other" ? "var(--other)" : colorFor(model); }
+function volumeColor(model) { return colorFor(model); }
 function roundedTopRect(x, y, w, h, r) {
   r = Math.min(r, w / 2, h);
   return `M${x},${y + h} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + w - r},${y} Q${x + w},${y} ${x + w},${y + r} L${x + w},${y + h} Z`;
@@ -1377,8 +1384,9 @@ function renderVolume(rs) {
     const i = Math.min(Math.floor((r.ts - t0) / binSec), nbins - 1);
     if (i < 0) continue;
     const model = r.model || "?";
-    const key = slotMap[model] >= 0 ? model : "Other";
-    bins[i].set(key, (bins[i].get(key) || 0) + tokVal(r));
+    // Keep real model names — never fold into an opaque "Other" bucket.
+    // Overflow models may share the muted --other color via colorFor(), but stay labeled.
+    bins[i].set(model, (bins[i].get(model) || 0) + tokVal(r));
   }
   const totals = bins.map(b => [...b.values()].reduce((a,v) => a+v, 0));
   const activeIndex = activeChartIndex("volchart", bins.filter(bin => bin.size).length);
@@ -1428,10 +1436,10 @@ function renderVolume(rs) {
     svg, "volchart", "Token volume over time",
     "Token totals in time buckets, stacked and colored by model.", g
   );
-  const models = [...new Set(bins.flatMap(bin => [...bin.keys()]))].sort((a,b) => slotOf(a) - slotOf(b));
-  $("vollegend").innerHTML = models.map(m => m === "Other"
-    ? `<span class="aggregate-chip" title="Aggregated overflow models"><span class="sw" style="width:9px;height:9px;border-radius:3px;display:inline-block;background:${volumeColor(m)}"></span>Other</span>`
-    : `<button class="mchip${m === modelFilter ? " active" : ""}" type="button" data-model="${esc(m)}" ${focusKeyAttribute("volume-model", m)} aria-pressed="${m === modelFilter}" style="display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:inherit;font:inherit"><span class="sw" style="width:9px;height:9px;border-radius:3px;display:inline-block;background:${volumeColor(m)}"></span>${esc(m)}</button>`).join("");
+  const models = [...new Set(bins.flatMap(bin => [...bin.keys()]))].sort((a,b) => slotOf(a) - slotOf(b) || a.localeCompare(b));
+  $("vollegend").innerHTML = models.map(m =>
+    `<button class="mchip${m === modelFilter ? " active" : ""}" type="button" data-model="${esc(m)}" ${focusKeyAttribute("volume-model", m)} aria-pressed="${m === modelFilter}" style="display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:inherit;font:inherit" title="${esc(m)}"><span class="sw" style="width:9px;height:9px;border-radius:3px;display:inline-block;background:${volumeColor(m)}"></span>${esc(m)}</button>`
+  ).join("");
 }
 attachChartInspector("volwrap", "voltip", () => volBins, renderVolumeTip, true);
 $("volmode").addEventListener("click", ev => {

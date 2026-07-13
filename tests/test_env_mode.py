@@ -131,6 +131,46 @@ class EnvModeUnitTests(unittest.TestCase):
         self.assertEqual(calls[0][0], "launchctl")
         self.assertEqual(calls[0][1], "kickstart")
 
+    def test_sync_uses_identity_file_when_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            identity = root / "id_ed25519"
+            identity.write_text("dummy")
+            script = root / "scripts" / "env_mode_remote_apply.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("print('ok')\n")
+            calls = []
+
+            def runner(cmd, **kwargs):
+                calls.append(cmd)
+                return mock.Mock(returncode=0, stdout="OK", stderr="")
+
+            with mock.patch.object(env_mode, "REMOTE_APPLY_SCRIPT", script):
+                env_mode.sync_mode_to_mbp(
+                    env_mode.MODE_OPTIMIZED,
+                    baseline={},
+                    mbp_ssh="user@host",
+                    mbp_config="~/.hermes/config.yaml",
+                    mbp_identity=str(identity),
+                    runner=runner,
+                )
+            self.assertEqual(calls[0][0], "scp")
+            self.assertIn("-i", calls[0])
+            self.assertIn(str(identity), calls[0])
+            self.assertIn("IdentitiesOnly=yes", calls[0])
+
+    def test_status_can_seed_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config.yaml"
+            cfg.write_text(yaml.safe_dump(SAMPLE))
+            state = root / "state"
+            status = env_mode.status(
+                config_path=cfg, state_dir=state, seed_baseline=True
+            )
+            self.assertTrue(status["baseline_present"])
+            self.assertTrue((state / "baseline-config.snippet.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

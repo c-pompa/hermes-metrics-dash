@@ -36,8 +36,11 @@ setups by **resource yield** (`t/s ÷ (resource_GB × parallel)`), grouped by us
 (deriver, dialectic, aggregator, MoA ref, embeddings).
 
 - Forwarders emit `benchmark_sample` on the host-stats interval (`lms ps` + CPU/mem).
+  Federated LM Link peers (e.g. Pomps) are included even without a local forwarder.
 - Optional: `~/.hermes/metrics/usage-map.json` and `active-experiment`
 - Mark via UI or `POST /api/benchmark/mark` `{"label":"…"}`
+- Pomps-native CPU/mem/power: on the Windows host run
+  `scripts/pomps-forwarder.ps1 -Install` (then `-Start` / logon task).
 
 See `docs/superpowers/specs/2026-07-13-infra-benchmark-design.md`.
 
@@ -126,7 +129,10 @@ Overview controls include three **Env mode** buttons that patch Hermes
 Apply flow: preview diff → type the exact mode id → POST `/api/env-mode`.
 This is a trusted-LAN control plane (no auth), same exposure model as
 `/ingest`. Optional env overrides: `ENV_MODE_MBP_SSH`, `ENV_MODE_MBP_CONFIG`,
+`ENV_MODE_MBP_IDENTITY` (default `~/.ssh/homelab_ed25519` on Mini),
 `ENV_MODE_MINI_CONFIG`, `ENV_MODE_STATE_DIR`, `ENV_MODE_BACKUP_ROOT`.
+First `GET /api/env-mode` seeds the restore baseline from the live Mini config
+if missing (no gateway restart).
 
 ## Operational assumptions and limits
 

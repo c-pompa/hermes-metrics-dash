@@ -489,7 +489,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self.store.benchmark_best(since, until, limit))
         elif parsed.path == "/api/env-mode":
             try:
-                self._json(env_mode.status())
+                self._json(env_mode.status(seed_baseline=True))
             except Exception as exc:
                 self._json({"error": str(exc)}, 500)
         elif parsed.path == "/api/env-mode/preview":
