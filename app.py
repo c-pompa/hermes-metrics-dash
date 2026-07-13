@@ -16,6 +16,7 @@ No third-party dependencies — runs on any python3 via launchd.
 """
 import argparse
 import json
+import math
 import os
 import queue
 import sqlite3
@@ -78,6 +79,55 @@ COLUMNS = [
     "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
     "finish_reason", "error", "preset", "label",
 ] + list(MIGRATION_COLUMNS)
+
+MAX_RECENT_LIMIT = 20000
+DEFAULT_RECENT_LIMIT = 3000
+DEFAULT_RECENT_HOURS = 24.0
+
+
+def parse_recent_query(query: str, now: float = None) -> tuple:
+    """Return validated (since, until, limit) values for /api/recent."""
+    qs = parse_qs(query, keep_blank_values=True)
+    current_time = time.time() if now is None else now
+
+    raw_limit = qs.get("limit", [str(DEFAULT_RECENT_LIMIT)])[0]
+    try:
+        limit = int(raw_limit)
+    except (TypeError, ValueError):
+        raise ValueError("limit must be a positive integer") from None
+    if limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    limit = min(limit, MAX_RECENT_LIMIT)
+
+    def finite_float(name: str, value: str) -> float:
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} must be a finite number") from None
+        if not math.isfinite(parsed):
+            raise ValueError(f"{name} must be a finite number")
+        return parsed
+
+    if "to" in qs and "from" not in qs:
+        raise ValueError("to requires from")
+
+    if "from" in qs:
+        since = finite_float("from", qs["from"][0])
+        until = finite_float("to", qs.get("to", [str(current_time)])[0])
+        if until <= since:
+            raise ValueError("to must be greater than from")
+    else:
+        hours = finite_float(
+            "hours", qs.get("hours", [str(DEFAULT_RECENT_HOURS)])[0]
+        )
+        if hours <= 0:
+            raise ValueError("hours must be greater than zero")
+        until = current_time
+        since = until - hours * 3600
+        if not math.isfinite(since):
+            raise ValueError("hours is too large")
+
+    return since, until, limit
 
 
 def normalize(rec: dict, host: str) -> dict:
@@ -272,15 +322,11 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/health":
             self._json({"status": "ok"})
         elif parsed.path == "/api/recent":
-            qs = parse_qs(parsed.query)
-            limit = min(int(qs.get("limit", ["3000"])[0]), 20000)
-            if "from" in qs:
-                since = float(qs["from"][0])
-                until = float(qs.get("to", [str(time.time())])[0])
-            else:
-                hours = float(qs.get("hours", ["24"])[0])
-                until = time.time()
-                since = until - hours * 3600
+            try:
+                since, until, limit = parse_recent_query(parsed.query)
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
             self._json({"records": self.store.recent(since, until, limit)})
         elif parsed.path == "/events":
             self._sse()

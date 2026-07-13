@@ -6,10 +6,12 @@ Sources (all best-effort; a missing file is simply skipped):
   ~/.hermes/metrics/requests.jsonl   written by the metrics-emit.py shell hook
                                      (post_api_request / api_request_error /
                                      subagent_stop events)
-  ~/.hermes/moa-traces/*.jsonl       written by hermes-agent when
-                                     moa.save_traces is on; flattened here to
-                                     per-reference and per-aggregator records
-                                     (full message text is NOT forwarded)
+  ~/.hermes/metrics/moa-refs.jsonl   compact proposer/aggregator metrics
+                                     written every MoA turn by the Hermes fork,
+                                     independent of moa.save_traces
+
+Full ~/.hermes/moa-traces/*.jsonl files are audit-only and not tailed, avoiding
+double-counting and keeping message content out of the metrics pipeline.
 
 Each record is enriched with this machine's host label and, when available,
 the session's title + parent_session_id from ~/.hermes/state.db (read-only).
