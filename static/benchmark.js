@@ -1,0 +1,323 @@
+/* Hermes Metrics — Infra Benchmark page (#/benchmark) */
+(function () {
+  const USAGE_ORDER = ["deriver", "dialectic", "aggregator", "MoA ref", "embeddings", "loaded"];
+  const STATE = {
+    samples: [],
+    best: [],
+    current: [],
+    usageHelp: {},
+    hours: 168,
+    filtersVisible: true,
+    sortKey: "ts",
+    sortDir: "desc",
+    filters: { q: "", host: "", usage: "", exp: "", yieldMin: "" },
+    cat: "all",
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+  function fmtTime(ts) {
+    if (!ts) return "—";
+    const d = new Date(Number(ts) * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  function fmtYield(y) {
+    if (y == null || Number.isNaN(Number(y))) return "—";
+    return Number(y).toFixed(2);
+  }
+  function resourceGb(r) {
+    if (r.vram_gb != null && r.vram_gb > 0) return Number(r.vram_gb);
+    if (r.model_gb != null && r.model_gb > 0) return Number(r.model_gb);
+    return null;
+  }
+  function knobsLine(r) {
+    const bits = [];
+    if (r.ctx_k != null) bits.push(`ctx ${r.ctx_k}k`);
+    if (r.parallel != null) bits.push(`parallel ${r.parallel}`);
+    if (r.ttl) bits.push(`TTL ${r.ttl}`);
+    if (r.offload) bits.push(r.offload);
+    if (r.cpu_load != null) bits.push(`CPU ${r.cpu_load}`);
+    if (r.mem_used_gb != null) bits.push(`mem ${r.mem_used_gb}/${r.mem_total_gb || "?"}`);
+    if (r.power_w != null) bits.push(`power ${r.power_w}W`);
+    else bits.push("power —");
+    return bits.join(" · ");
+  }
+  function sameSetup(a, b) {
+    if (!a || !b) return false;
+    return a.model === b.model
+      && String(a.ctx_k) === String(b.ctx_k)
+      && String(a.parallel) === String(b.parallel)
+      && String(a.ttl || "") === String(b.ttl || "");
+  }
+
+  async function loadData() {
+    const q = `hours=${STATE.hours}&limit=5000`;
+    const [samplesRes, bestRes] = await Promise.all([
+      fetch(`/api/benchmark/samples?${q}`).then((r) => r.json()),
+      fetch(`/api/benchmark/best?${q}`).then((r) => r.json()),
+    ]);
+    STATE.samples = samplesRes.samples || [];
+    STATE.best = bestRes.best || [];
+    STATE.current = bestRes.current || [];
+    STATE.usageHelp = bestRes.usage_help || samplesRes.usage_help || {};
+    render();
+  }
+
+  function currentMap() {
+    const m = new Map();
+    for (const row of STATE.current) m.set(`${row.usage}||${row.host}`, row);
+    return m;
+  }
+
+  function renderCats() {
+    const cats = ["all", ...USAGE_ORDER.filter((u) =>
+      STATE.best.some((b) => b.usage === u) || STATE.current.some((c) => c.usage === u)
+    )];
+    // Always show known categories even if empty? Prefer only those with data + all.
+    const extra = [...new Set(STATE.best.concat(STATE.current).map((r) => r.usage).filter(Boolean))]
+      .filter((u) => !USAGE_ORDER.includes(u));
+    const allCats = ["all", ...USAGE_ORDER, ...extra].filter((u, i, arr) => arr.indexOf(u) === i);
+    const present = new Set(["all", ...STATE.best.map((b) => b.usage), ...STATE.current.map((c) => c.usage)]);
+    const shown = allCats.filter((c) => present.has(c) || c === "all");
+    $("bmCats").innerHTML = shown.map((c) =>
+      `<button type="button" data-cat="${esc(c)}" class="${STATE.cat === c ? "on" : ""}">${esc(c)}</button>`
+    ).join("");
+  }
+
+  function renderBest() {
+    const cur = currentMap();
+    const byUsage = new Map();
+    for (const row of STATE.best) {
+      const u = row.usage || "loaded";
+      if (!byUsage.has(u)) byUsage.set(u, []);
+      byUsage.get(u).push(row);
+    }
+    // Ensure usages that only have current still appear
+    for (const row of STATE.current) {
+      const u = row.usage || "loaded";
+      if (!byUsage.has(u)) byUsage.set(u, []);
+    }
+    const order = [...USAGE_ORDER, ...[...byUsage.keys()].filter((u) => !USAGE_ORDER.includes(u))];
+    let html = "";
+    for (const usage of order) {
+      if (!byUsage.has(usage)) continue;
+      if (STATE.cat !== "all" && STATE.cat !== usage) continue;
+      const rows = byUsage.get(usage);
+      const help = STATE.usageHelp[usage] || "Stack role for this sample.";
+      const bestY = rows.reduce((m, r) => Math.max(m, Number(r.yield) || 0), 0);
+      html += `<div class="bm-usage-group" data-cat="${esc(usage)}">
+        <div class="bm-usage-head">
+          <h3><span class="bm-help">${esc(usage)}<span class="bm-tip"><b>${esc(usage)}</b>${esc(help)}</span></span></h3>
+          <span class="bm-meta">${rows.length} host${rows.length === 1 ? "" : "s"}${bestY ? ` · best yield ${fmtYield(bestY)}` : ""}</span>
+        </div>
+        <div class="bm-tiles">`;
+      const hosts = new Set([...rows.map((r) => r.host), ...STATE.current.filter((c) => c.usage === usage).map((c) => c.host)]);
+      for (const host of hosts) {
+        const best = rows.find((r) => r.host === host) || null;
+        const live = cur.get(`${usage}||${host}`) || null;
+        const show = best || live;
+        if (!show) continue;
+        const y = best ? best.yield : live.yield;
+        const gb = resourceGb(best || live);
+        const par = (best || live).parallel || 1;
+        const tip = best && best.tps != null && gb
+          ? `Example: ${best.tps} ÷ (${gb} × ${par}) ≈ ${fmtYield(y)}`
+          : "Higher resource yield = more tokens per resource unit.";
+        const match = best && live && sameSetup(best, live);
+        html += `<div class="bm-tile">
+          <div class="bm-k">${esc(host)}</div>
+          <div class="bm-yield-block" tabindex="0">
+            <div class="bm-yield-label">Best resource yield</div>
+            <div class="bm-yield">${fmtYield(y)}</div>
+            <div class="bm-tip"><b>What ${fmtYield(y)} means</b>Best efficiency for ${esc(host)} in <b>${esc(usage)}</b>.<br><br>Formula: <code>t/s ÷ (resource_GB × parallel)</code><br>${esc(tip)}</div>
+          </div>
+          <div class="bm-row-label">Best knobs (copy these)</div>
+          <div class="bm-model" title="${esc((best || live).model)}">${esc((best || live).model)}</div>
+          <div class="bm-sub">${esc(knobsLine(best || live))}${(best || live).hermes_knobs ? `<br>Hermes: ${esc((best || live).hermes_knobs)}` : ""}</div>
+          <div class="bm-current">
+            <span class="bm-status ${match ? "match" : "diff"}">${match ? "Current = best" : (live ? "Current ≠ best" : "No current sample")}</span><br>
+            ${live ? `Live now: ctx <code>${esc(live.ctx_k != null ? live.ctx_k + "k" : "—")}</code> · parallel <code>${esc(live.parallel ?? "—")}</code> · yield ${fmtYield(live.yield)}` : "Waiting for live snapshot…"}
+            ${!match && best && live && best.ctx_k != live.ctx_k ? `<div class="bm-diff">Diff: ctx ${esc(live.ctx_k)}k vs best ${esc(best.ctx_k)}k</div>` : ""}
+          </div>
+        </div>`;
+      }
+      html += `</div></div>`;
+    }
+    if (!html) html = `<div class="bm-empty">No benchmark samples yet. Forwarders emit lean snapshots every ~${30}s once models are loaded.</div>`;
+    $("bmBest").innerHTML = html;
+  }
+
+  function filteredSorted() {
+    const f = STATE.filters;
+    let rows = STATE.samples.filter((r) => {
+      const search = `${r.model || ""} ${r.hermes_knobs || ""} ${r.experiment || ""} ${r.host || ""} ${r.usage || ""}`.toLowerCase();
+      if (f.q && !search.includes(f.q.toLowerCase())) return false;
+      if (f.host && r.host !== f.host) return false;
+      if (f.usage && r.usage !== f.usage) return false;
+      if (f.exp === "named" && !r.named) return false;
+      if (f.exp === "auto" && r.named) return false;
+      if (f.yieldMin && !(Number(r.yield) >= Number(f.yieldMin))) return false;
+      return true;
+    });
+    const key = STATE.sortKey;
+    const dir = STATE.sortDir === "asc" ? 1 : -1;
+    rows = rows.slice().sort((a, b) => {
+      let av = a[key]; let bv = b[key];
+      if (av == null) av = key === "ts" || typeof bv === "number" ? -Infinity : "";
+      if (bv == null) bv = key === "ts" || typeof av === "number" ? -Infinity : "";
+      if (typeof av === "number" && typeof bv === "number") return (av - bv) * dir;
+      return String(av).localeCompare(String(bv)) * dir;
+    });
+    return rows;
+  }
+
+  function renderTable() {
+    const hosts = [...new Set(STATE.samples.map((r) => r.host).filter(Boolean))].sort();
+    const usages = [...new Set(STATE.samples.map((r) => r.usage).filter(Boolean))].sort();
+    $("bmHost").innerHTML = `<option value="">All</option>` + hosts.map((h) =>
+      `<option value="${esc(h)}" ${STATE.filters.host === h ? "selected" : ""}>${esc(h)}</option>`).join("");
+    $("bmUsage").innerHTML = `<option value="">All</option>` + usages.map((u) =>
+      `<option value="${esc(u)}" ${STATE.filters.usage === u ? "selected" : ""}>${esc(u)}</option>`).join("");
+
+    const rows = filteredSorted();
+    $("bmShown").textContent = String(rows.length);
+    $("bmTotal").textContent = String(STATE.samples.length);
+    const chips = [];
+    if (STATE.filters.q) chips.push(`search “${STATE.filters.q}”`);
+    if (STATE.filters.host) chips.push(STATE.filters.host);
+    if (STATE.filters.usage) chips.push(STATE.filters.usage);
+    if (STATE.filters.exp) chips.push(STATE.filters.exp);
+    if (STATE.filters.yieldMin) chips.push(`yield ≥ ${STATE.filters.yieldMin}`);
+    $("bmChips").innerHTML = chips.map((c) => `<span class="bm-chip">${esc(c)}</span>`).join(" ");
+    $("bmSortLabel").textContent = `Sort: ${STATE.sortKey} ${STATE.sortDir === "asc" ? "↑" : "↓"}`;
+
+    document.querySelectorAll("#bmTable th.sortable").forEach((th) => {
+      th.classList.remove("sorted-asc", "sorted-desc");
+      if (th.dataset.key === STATE.sortKey) th.classList.add(STATE.sortDir === "asc" ? "sorted-asc" : "sorted-desc");
+    });
+
+    const body = rows.map((r) => {
+      const y = Number(r.yield);
+      const yClass = y >= 0.5 ? "bm-good" : "bm-bad";
+      const help = STATE.usageHelp[r.usage] || "Stack role for this sample.";
+      const res = r.vram_gb != null ? `${r.vram_gb}G` : (r.model_gb != null ? `${r.model_gb}G*` : "—");
+      return `<tr>
+        <td class="mono">${esc(fmtTime(r.ts))}</td>
+        <td>${esc(r.host)}</td>
+        <td class="bm-usage-cell"><span class="bm-tag" tabindex="0">${esc(r.usage)}</span><span class="bm-tip"><b>${esc(r.usage)}</b>${esc(help)}</span></td>
+        <td class="bm-model-cell"><span class="bm-model-id" tabindex="0">${esc(r.model)}</span><span class="bm-tip">${esc(r.model)}</span></td>
+        <td>${r.ctx_k != null ? esc(r.ctx_k) + "k" : "—"}</td>
+        <td>${r.parallel ?? "—"}</td>
+        <td>${esc(r.ttl || "—")}</td>
+        <td>${esc(r.offload || "—")}</td>
+        <td class="mono">${esc(r.hermes_knobs || "—")}</td>
+        <td>${r.tps != null ? esc(r.tps) : "—"}</td>
+        <td>${r.p50_s != null ? esc(r.p50_s) + "s" : "—"}</td>
+        <td title="VRAM if known, else model file GB (* )">${esc(res)}</td>
+        <td>${r.cpu_load ?? "—"}</td>
+        <td>${r.mem_used_gb != null ? `${esc(r.mem_used_gb)}/${esc(r.mem_total_gb ?? "?")}` : "—"}</td>
+        <td>${r.power_w != null ? esc(r.power_w) + "W" : "—"}</td>
+        <td class="${yClass}">${fmtYield(r.yield)}</td>
+        <td><span class="bm-tag ${r.named ? "exp" : ""}">${esc(r.experiment || "auto")}</span></td>
+      </tr>`;
+    }).join("");
+    $("bmTbody").innerHTML = body || `<tr><td colspan="17" class="bm-empty">No rows match these filters.</td></tr>`;
+  }
+
+  function render() {
+    renderCats();
+    renderBest();
+    renderTable();
+  }
+
+  function bind() {
+    $("bmCats").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button[data-cat]");
+      if (!b) return;
+      STATE.cat = b.dataset.cat;
+      render();
+    });
+    $("bmToggleFilters").addEventListener("click", () => {
+      STATE.filtersVisible = !STATE.filtersVisible;
+      $("bmFilters").classList.toggle("hidden", !STATE.filtersVisible);
+      $("bmToggleFilters").textContent = STATE.filtersVisible ? "Hide filters" : "Show filters";
+      $("bmToggleFilters").classList.toggle("on", STATE.filtersVisible);
+      const active = Object.values(STATE.filters).filter(Boolean).length;
+      $("bmFilterHint").textContent = STATE.filtersVisible
+        ? "Search, host, usage, experiment, min yield"
+        : (active ? `${active} filter${active === 1 ? "" : "s"} still active (hidden)` : "Filters hidden");
+    });
+    ["bmQ", "bmHost", "bmUsage", "bmExp", "bmYieldMin"].forEach((id) => {
+      $(id).addEventListener("input", syncFilters);
+      $(id).addEventListener("change", syncFilters);
+    });
+    $("bmClear").addEventListener("click", () => {
+      STATE.filters = { q: "", host: "", usage: "", exp: "", yieldMin: "" };
+      $("bmQ").value = "";
+      $("bmExp").value = "";
+      $("bmYieldMin").value = "";
+      STATE.sortKey = "ts";
+      STATE.sortDir = "desc";
+      render();
+    });
+    $("bmTable").querySelector("thead").addEventListener("click", (ev) => {
+      const th = ev.target.closest("th.sortable");
+      if (!th) return;
+      const key = th.dataset.key;
+      if (STATE.sortKey === key) {
+        STATE.sortDir = STATE.sortDir === "asc" ? "desc" : "asc";
+      } else {
+        STATE.sortKey = key;
+        STATE.sortDir = "asc";
+      }
+      renderTable();
+    });
+    $("bmHours").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button[data-h]");
+      if (!b) return;
+      STATE.hours = Number(b.dataset.h);
+      [...$("bmHours").querySelectorAll("button")].forEach((x) => x.classList.toggle("on", x === b));
+      loadData().catch(console.error);
+    });
+    $("bmMark").addEventListener("click", async () => {
+      const label = prompt("Experiment label (applied to new samples on all hosts):");
+      if (!label) return;
+      await fetch("/api/benchmark/mark", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label }),
+      });
+      alert(`Marked experiment “${label}”. New auto samples will attach this label until cleared.`);
+    });
+    $("bmRefresh").addEventListener("click", () => loadData().catch(console.error));
+  }
+
+  function syncFilters() {
+    STATE.filters.q = $("bmQ").value.trim();
+    STATE.filters.host = $("bmHost").value;
+    STATE.filters.usage = $("bmUsage").value;
+    STATE.filters.exp = $("bmExp").value;
+    STATE.filters.yieldMin = $("bmYieldMin").value;
+    renderTable();
+  }
+
+  window.HermesBenchmark = {
+    show() {
+      $("page-overview").hidden = true;
+      $("page-benchmark").hidden = false;
+      document.body.dataset.page = "benchmark";
+      if (!STATE._bound) { bind(); STATE._bound = true; }
+      loadData().catch(console.error);
+    },
+    hide() {
+      $("page-benchmark").hidden = true;
+      $("page-overview").hidden = false;
+      document.body.dataset.page = "overview";
+    },
+  };
+})();

@@ -144,6 +144,24 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
     console: { warn() {} },
     document,
     fetch(url, options = {}) {
+      const href = String(url);
+      // Env-mode status/preview/apply are orthogonal to history/SSE ordering tests.
+      if (href.includes("api/env-mode")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            active_mode: "restore-current",
+            modes: [
+              { id: "optimized-moa", label: "Optimized MoA" },
+              { id: "single-model", label: "Single-model" },
+              { id: "restore-current", label: "Restore current" },
+            ],
+            baseline_present: false,
+            diff: [],
+          }),
+        });
+      }
       operations.push("fetch");
       const pending = deferred();
       fetches.push({ options, pending, url });
@@ -684,6 +702,26 @@ test("aggregate Other volume legend is visually distinct and non-interactive", (
   assert.match(legend, /title="Aggregated overflow models"/);
   assert.doesNotMatch(legend, /data-model="Other"/);
   assert.match(legend, />Other</);
+});
+
+test("volume chart reclaims idle color slots so active models are not Other", () => {
+  const harness = createHarness();
+  const legend = harness.run(`
+    curWin = [0, 100];
+    slotMap = Object.fromEntries(Array.from({ length: 8 }, (_, i) => ["stale-" + i, i]));
+    renderVolume([
+      { id: 1, ts: 10, kind: "moa_ref", model: "qwen3.6-27b-uncensored-hauhaucs-aggressive", output_tokens: 3000 },
+      { id: 2, ts: 20, kind: "moa_ref", model: "supergemma4-26b-uncensored-mlx-v2", output_tokens: 2000 },
+      { id: 3, ts: 30, kind: "moa_turn", model: "test", output_tokens: 400 },
+      { id: 4, ts: 40, kind: "moa_ref", model: "qwen3.6-35b-a3b-claude-4.6-opus-reasoning-distilled", output_tokens: 1500 }
+    ]);
+    $("vollegend").innerHTML;
+  `);
+
+  assert.doesNotMatch(legend, />Other</);
+  assert.match(legend, /qwen3\.6-27b-uncensored-hauhaucs-aggressive/);
+  assert.match(legend, /supergemma4-26b-uncensored-mlx-v2/);
+  assert.match(legend, /qwen3\.6-35b-a3b-claude-4\.6-opus-reasoning-distilled/);
 });
 
 test("keyboard activation handles Enter and Space without double-triggering other keys", () => {

@@ -7,16 +7,24 @@ live dashboard over HTTP + Server-Sent Events.
 
 Endpoints:
   GET  /                     dashboard page (static/index.html)
+  GET  /static/<file>        static assets (benchmark.js, …)
   GET  /health               liveness probe
   POST /ingest               {"host": "...", "records": [...]}  (from forwarder)
   GET  /api/recent?hours=24&limit=3000   recent records, newest last
+  GET  /api/benchmark/samples
+  GET  /api/benchmark/best
+  POST /api/benchmark/mark
+  GET  /api/env-mode         active Hermes env mode + available modes
+  GET  /api/env-mode/preview?mode=…  proposed config diff (no write)
+  POST /api/env-mode         apply mode {mode, confirm} (Mini + MBP sync)
   GET  /events               SSE stream of records as they arrive
 
-No third-party dependencies — runs on any python3 via launchd.
+Core dashboard is stdlib-only. Env-mode apply uses PyYAML (already on Mini/MBP).
 """
 import argparse
 import json
 import math
+import mimetypes
 import os
 import queue
 import sqlite3
@@ -25,6 +33,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+import benchmark
+import env_mode
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DB = os.path.expanduser("~/.hermes/metrics/metrics.db")
@@ -58,6 +69,38 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE INDEX IF NOT EXISTS idx_records_ts ON records(ts);
 CREATE INDEX IF NOT EXISTS idx_records_session ON records(session_id);
+
+CREATE TABLE IF NOT EXISTS benchmark_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  host TEXT,
+  usage TEXT,
+  model TEXT,
+  ctx_k INTEGER,
+  parallel INTEGER,
+  ttl TEXT,
+  offload TEXT,
+  hermes_knobs TEXT,
+  tps REAL,
+  p50_s REAL,
+  vram_gb REAL,
+  model_gb REAL,
+  cpu_load REAL,
+  mem_used_gb REAL,
+  mem_total_gb REAL,
+  power_w REAL,
+  "yield" REAL,
+  experiment TEXT,
+  named INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_ts ON benchmark_samples(ts);
+CREATE INDEX IF NOT EXISTS idx_benchmark_usage_host ON benchmark_samples(usage, host);
+
+CREATE TABLE IF NOT EXISTS benchmark_marks (
+  host TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  ts REAL NOT NULL
+);
 """
 
 # Added after the initial schema shipped; applied idempotently at startup.
@@ -128,6 +171,15 @@ def parse_recent_query(query: str, now: float = None) -> tuple:
             raise ValueError("hours is too large")
 
     return since, until, limit
+
+
+def parse_benchmark_query(query: str, now: float = None) -> tuple:
+    """Return (since, until, limit, host, usage) for benchmark APIs."""
+    since, until, limit = parse_recent_query(query, now=now)
+    qs = parse_qs(query, keep_blank_values=True)
+    host = (qs.get("host", [""])[0] or "").strip() or None
+    usage = (qs.get("usage", [""])[0] or "").strip() or None
+    return since, until, limit, host, usage
 
 
 def normalize(rec: dict, host: str) -> dict:
@@ -267,6 +319,94 @@ class Store:
         keys = ["id"] + COLUMNS
         return [dict(zip(keys, r)) for r in reversed(rows)]
 
+    def set_benchmark_mark(self, label: str, host: str = None) -> dict:
+        label = (label or "").strip()
+        if not label:
+            raise ValueError("label is required")
+        key = (host or "").strip() or "*"
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO benchmark_marks(host, label, ts) VALUES(?,?,?) "
+                "ON CONFLICT(host) DO UPDATE SET label=excluded.label, ts=excluded.ts",
+                (key, label[:80], now),
+            )
+            self._conn.commit()
+        return {"host": key, "label": label[:80], "ts": now}
+
+    def clear_benchmark_mark(self, host: str = None) -> None:
+        key = (host or "").strip() or "*"
+        with self._lock:
+            self._conn.execute("DELETE FROM benchmark_marks WHERE host = ?", (key,))
+            self._conn.commit()
+
+    def insert_benchmark(self, rows: list) -> list:
+        cols = benchmark.BENCHMARK_COLUMNS
+        quoted = [(f'"{c}"' if c == "yield" else c) for c in cols]
+        placeholders = ",".join("?" for _ in cols)
+        sql = f"INSERT INTO benchmark_samples ({','.join(quoted)}) VALUES ({placeholders})"
+        out = []
+        with self._lock:
+            cur = self._conn.cursor()
+            for row in rows:
+                host = row.get("host") or ""
+                row = dict(row)
+                if not row.get("named") and (not row.get("experiment") or row.get("experiment") == "auto"):
+                    mrow = cur.execute(
+                        "SELECT label FROM benchmark_marks WHERE host IN (?, ?) "
+                        "ORDER BY CASE host WHEN ? THEN 0 ELSE 1 END LIMIT 1",
+                        (host, "*", host),
+                    ).fetchone()
+                    if mrow and mrow[0]:
+                        row["experiment"] = mrow[0]
+                        row["named"] = 1
+                cur.execute(sql, [row.get(c) for c in cols])
+                row["id"] = cur.lastrowid
+                out.append(row)
+            self._conn.commit()
+        return out
+
+    def benchmark_samples(
+        self,
+        since: float,
+        until: float,
+        limit: int,
+        host: str = None,
+        usage: str = None,
+    ) -> list:
+        clauses = ["ts >= ?", "ts <= ?"]
+        args: list = [since, until]
+        if host:
+            clauses.append("host = ?")
+            args.append(host)
+        if usage:
+            clauses.append("usage = ?")
+            args.append(usage)
+        args.append(limit)
+        cols = benchmark.BENCHMARK_COLUMNS
+        quoted = [(f'"{c}"' if c == "yield" else c) for c in cols]
+        with self._lock:
+            cur = self._conn.execute(
+                f"SELECT id, {','.join(quoted)} FROM benchmark_samples "
+                f"WHERE {' AND '.join(clauses)} ORDER BY ts DESC LIMIT ?",
+                args,
+            )
+            rows = cur.fetchall()
+        keys = ["id"] + cols
+        return [dict(zip(keys, r)) for r in reversed(rows)]
+
+    def benchmark_best(self, since: float, until: float, limit: int = 5000) -> dict:
+        rows = self.benchmark_samples(since, until, limit)
+        best = benchmark.best_by_usage_host(rows)
+        current_map = benchmark.current_by_usage_host(rows)
+        current = list(current_map.values())
+        current.sort(key=lambda r: (r.get("usage") or "", r.get("host") or ""))
+        return {
+            "best": best,
+            "current": current,
+            "usage_help": benchmark.USAGE_HELP,
+        }
+
 
 class Broadcaster:
     def __init__(self):
@@ -319,6 +459,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(page)))
             self.end_headers()
             self.wfile.write(page)
+        elif parsed.path.startswith("/static/"):
+            self._static(parsed.path[len("/static/"):])
         elif parsed.path == "/health":
             self._json({"status": "ok"})
         elif parsed.path == "/api/recent":
@@ -328,6 +470,39 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc)}, 400)
                 return
             self._json({"records": self.store.recent(since, until, limit)})
+        elif parsed.path == "/api/benchmark/samples":
+            try:
+                since, until, limit, host, usage = parse_benchmark_query(parsed.query)
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json({
+                "samples": self.store.benchmark_samples(since, until, limit, host=host, usage=usage),
+                "usage_help": benchmark.USAGE_HELP,
+            })
+        elif parsed.path == "/api/benchmark/best":
+            try:
+                since, until, limit, _, _ = parse_benchmark_query(parsed.query)
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json(self.store.benchmark_best(since, until, limit))
+        elif parsed.path == "/api/env-mode":
+            try:
+                self._json(env_mode.status())
+            except Exception as exc:
+                self._json({"error": str(exc)}, 500)
+        elif parsed.path == "/api/env-mode/preview":
+            qs = parse_qs(parsed.query)
+            mode = (qs.get("mode") or [""])[0]
+            try:
+                self._json(env_mode.preview(mode))
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+            except FileNotFoundError as exc:
+                self._json({"error": str(exc)}, 404)
+            except Exception as exc:
+                self._json({"error": str(exc)}, 500)
         elif parsed.path == "/events":
             self._sse()
         else:
@@ -335,6 +510,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/benchmark/mark":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                if payload.get("clear"):
+                    self.store.clear_benchmark_mark(payload.get("host"))
+                    self._json({"ok": True, "cleared": True})
+                    return
+                mark = self.store.set_benchmark_mark(payload.get("label") or "", payload.get("host"))
+                self._json({"ok": True, "mark": mark})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+        if parsed.path == "/api/env-mode":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                mode = payload.get("mode") or ""
+                confirm = payload.get("confirm") or ""
+                result = env_mode.apply_mode(mode, confirm)
+                code = 200 if result.get("ok") else 500
+                self._json(result, code)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except FileNotFoundError as exc:
+                self._json({"ok": False, "error": str(exc)}, 404)
+            except Exception as exc:
+                self._json({"ok": False, "error": str(exc)}, 500)
+            return
         if parsed.path != "/ingest":
             self._json({"error": "not found"}, 404)
             return
@@ -343,13 +549,48 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             host = payload.get("host") or "unknown"
             raw = payload.get("records") or []
-            rows = [normalize(r, host) for r in raw if isinstance(r, dict)]
-            rows = self.store.insert(rows)
-            for row in rows:
+            metric_rows = []
+            bench_rows = []
+            for rec in raw:
+                if not isinstance(rec, dict):
+                    continue
+                if rec.get("event") == "benchmark_sample":
+                    bench_rows.append(benchmark.normalize_benchmark_sample(rec, host))
+                else:
+                    metric_rows.append(normalize(rec, host))
+            inserted = self.store.insert(metric_rows) if metric_rows else []
+            bench_inserted = self.store.insert_benchmark(bench_rows) if bench_rows else []
+            for row in inserted:
                 self.bus.publish(row)
-            self._json({"ok": True, "ingested": len(rows)})
+            self._json({
+                "ok": True,
+                "ingested": len(inserted),
+                "benchmark_ingested": len(bench_inserted),
+            })
         except Exception as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
+
+    def _static(self, rel: str):
+        # Only allow simple filenames under static/.
+        name = Path(rel).name
+        if not name or "/" in rel or "\\" in rel or name != Path(rel).name:
+            self._json({"error": "not found"}, 404)
+            return
+        path = BASE_DIR / "static" / name
+        if not path.is_file():
+            self._json({"error": "not found"}, 404)
+            return
+        data = path.read_bytes()
+        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        if name.endswith(".css"):
+            ctype = "text/css; charset=utf-8"
+        elif name.endswith(".js"):
+            ctype = "application/javascript; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _sse(self):
         self.send_response(200)

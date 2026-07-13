@@ -30,17 +30,23 @@ import time
 import urllib.request
 from pathlib import Path
 
+import benchmark
+
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
 REQUESTS_FILE = HERMES_HOME / "metrics" / "requests.jsonl"
 MOA_REFS_FILE = HERMES_HOME / "metrics" / "moa-refs.jsonl"
 STATE_FILE = HERMES_HOME / "metrics" / ".forwarder-state.json"
 STATE_DB = HERMES_HOME / "state.db"
+USAGE_MAP_FILE = HERMES_HOME / "metrics" / "usage-map.json"
+EXPERIMENT_FILE = HERMES_HOME / "metrics" / "active-experiment"
+CONFIG_FILE = HERMES_HOME / "config.yaml"
 
 DASH_URL = os.environ.get("METRICS_DASH_URL", "http://10.88.1.208:8899").rstrip("/")
 HOST_LABEL = os.environ.get("METRICS_HOST_LABEL", socket.gethostname().split(".")[0])
 POLL_SECONDS = float(os.environ.get("METRICS_POLL_SECONDS", "2"))
 BATCH_MAX = 500
 HOST_STATS_SECONDS = float(os.environ.get("METRICS_HOST_STATS_SECONDS", "30"))
+BENCHMARK_SECONDS = float(os.environ.get("METRICS_BENCHMARK_SECONDS", str(HOST_STATS_SECONDS)))
 LMS_BIN = os.path.expanduser(os.environ.get("LMS_BIN", "~/.lmstudio/bin/lms"))
 
 
@@ -68,6 +74,199 @@ def sample_host_stats() -> dict:
     except Exception:
         pass
     return rec
+
+
+def sample_power_w():
+    """Best-effort GPU package power in watts (NVIDIA). Returns None if unavailable."""
+    try:
+        out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=power.draw",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=5,
+        ).decode().strip()
+        if not out:
+            return None
+        vals = []
+        for line in out.splitlines():
+            try:
+                vals.append(float(line.strip()))
+            except ValueError:
+                pass
+        if not vals:
+            return None
+        return round(sum(vals), 1)
+    except Exception:
+        return None
+
+
+def _rolling_model_stats(window_s: float = 900.0) -> dict:
+    """model -> {tps, p50_s} from recent local requests.jsonl (best-effort)."""
+    by_model = {}
+    try:
+        if not REQUESTS_FILE.exists():
+            return {}
+        cutoff = time.time() - window_s
+        # Read trailing chunk only.
+        data = REQUESTS_FILE.read_bytes()
+        if len(data) > 2_000_000:
+            data = data[-2_000_000:]
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = rec.get("ts") or 0
+            if ts < cutoff:
+                continue
+            model = rec.get("model")
+            if not model:
+                continue
+            usage = rec.get("usage") or {}
+            duration = rec.get("api_duration")
+            if duration is None and rec.get("duration_ms") is not None:
+                try:
+                    duration = float(rec["duration_ms"]) / 1000.0
+                except (TypeError, ValueError):
+                    duration = None
+            out_tok = usage.get("output_tokens") if isinstance(usage, dict) else None
+            tps = rec.get("tps")
+            if tps is None and duration and out_tok:
+                try:
+                    tps = float(out_tok) / float(duration)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    tps = None
+            bucket = by_model.setdefault(model, {"tps": [], "dur": []})
+            if tps:
+                bucket["tps"].append(float(tps))
+            if duration:
+                bucket["dur"].append(float(duration))
+    except Exception:
+        return {}
+    out = {}
+    for model, bucket in by_model.items():
+        tps_vals = sorted(bucket["tps"])
+        dur_vals = sorted(bucket["dur"])
+        stats = {}
+        if tps_vals:
+            stats["tps"] = round(sum(tps_vals) / len(tps_vals), 2)
+        if dur_vals:
+            stats["p50_s"] = round(dur_vals[len(dur_vals) // 2], 2)
+        if stats:
+            out[model] = stats
+    return out
+
+
+def _link_device_names() -> tuple:
+    """Return (local_name, {deviceIdentifier: deviceName}) from lms link status."""
+    names, local_name = {}, HOST_LABEL
+    try:
+        link = json.loads(subprocess.check_output(
+            [LMS_BIN, "link", "status", "--json"], timeout=10))
+        for p in link.get("peers") or []:
+            if p.get("deviceIdentifier"):
+                names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
+        local_name = link.get("deviceName") or HOST_LABEL
+    except Exception:
+        pass
+    return local_name, names
+
+
+def short_host_label(name: str) -> str:
+    """Normalize LM Link device names to metrics host labels (mini/mbp/Pomps)."""
+    n = (name or "").strip()
+    low = n.lower()
+    if "pomp" in low:
+        return "Pomps"
+    if "mini" in low:
+        return "mini"
+    if "mbp" in low or "macbook" in low:
+        return "mbp"
+    return n or HOST_LABEL
+
+
+def sample_benchmark_records() -> list:
+    """Lean benchmark_sample per loaded LMS model across the LM Link pool.
+
+    Local models get this machine's CPU/mem/power + Hermes knobs.
+    Remote peers (e.g. Pomps seen from Mini/MBP) are included with host set to
+    the serving device name so the Benchmark page covers all machines even when
+    a peer has no metrics forwarder installed.
+    """
+    host_stats = sample_host_stats()
+    power_w = sample_power_w()
+    hermes_knobs = benchmark.read_hermes_knobs(CONFIG_FILE)
+    experiment = benchmark.read_active_experiment(EXPERIMENT_FILE)
+    usage_map = benchmark.load_usage_map(USAGE_MAP_FILE)
+    rolling = _rolling_model_stats()
+    local_name, peer_names = _link_device_names()
+    try:
+        loaded = json.loads(subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10))
+    except Exception:
+        return []
+    if not isinstance(loaded, list):
+        return []
+    now = time.time()
+    out = []
+    seen = set()
+    for entry in loaded:
+        if not isinstance(entry, dict):
+            continue
+        model = entry.get("identifier") or entry.get("modelKey") or ""
+        if not model:
+            continue
+        dev = entry.get("deviceIdentifier")
+        if dev:
+            serving = short_host_label(peer_names.get(dev, dev))
+            is_local = False
+        else:
+            # Prefer METRICS_HOST_LABEL, still normalize hostname fallbacks.
+            serving = short_host_label(HOST_LABEL or local_name)
+            is_local = True
+        key = (serving, model)
+        if key in seen:
+            continue
+        seen.add(key)
+        parallel = entry.get("parallel")
+        try:
+            parallel = int(parallel) if parallel is not None else 1
+        except (TypeError, ValueError):
+            parallel = 1
+        model_gb = benchmark.model_gb_from_bytes(entry.get("sizeBytes"))
+        ctx_k = benchmark.ctx_k_from_tokens(entry.get("contextLength") or entry.get("maxContextLength"))
+        roll = rolling.get(model) or {} if is_local else {}
+        rec = {
+            "event": "benchmark_sample",
+            "ts": now,
+            "host": serving,
+            "usage": benchmark.infer_usage(model, serving, usage_map),
+            "model": model,
+            "ctx_k": ctx_k,
+            "parallel": parallel,
+            "ttl": benchmark.ttl_label(entry.get("ttlMs")),
+            "offload": entry.get("format") or "",
+            "hermes_knobs": hermes_knobs if is_local else "",
+            "tps": roll.get("tps"),
+            "p50_s": roll.get("p50_s"),
+            "vram_gb": None,
+            "model_gb": model_gb,
+            "cpu_load": host_stats.get("cpu_load") if is_local else None,
+            "mem_used_gb": host_stats.get("mem_used_gb") if is_local else None,
+            "mem_total_gb": host_stats.get("mem_total_gb") if is_local else None,
+            "power_w": power_w if is_local else None,
+            "experiment": experiment or "auto",
+            "named": bool(experiment),
+        }
+        rec["yield"] = benchmark.compute_yield(
+            rec["tps"], vram_gb=None, model_gb=model_gb, parallel=parallel
+        )
+        out.append(rec)
+    return out
 
 
 class DeviceMap:
@@ -270,20 +469,25 @@ def main() -> None:
     pending_state: dict = None
     committed = load_state()
     last_host_stats = 0.0
+    last_benchmark = 0.0
     print(f"forwarder up host={HOST_LABEL} -> {DASH_URL}", flush=True)
     while True:
         if not pending:
             trial_state = dict(committed)
             pending = collect(trial_state, sessions, devices)
             pending_state = trial_state
-        if time.time() - last_host_stats >= HOST_STATS_SECONDS:
-            last_host_stats = time.time()
+        now = time.time()
+        if now - last_host_stats >= HOST_STATS_SECONDS:
+            last_host_stats = now
             pending.append(sample_host_stats())
             # Live pool snapshot: which models are loaded, and where. Lets the
             # dashboard distinguish "loaded right now" from historical records.
             for model, dev in devices.snapshot().items():
                 pending.append({"event": "pool_status", "ts": time.time(),
                                 "model": model, "device": dev})
+        if now - last_benchmark >= BENCHMARK_SECONDS:
+            last_benchmark = now
+            pending.extend(sample_benchmark_records())
         if pending:
             batch = pending[:BATCH_MAX]
             if ship(batch):
