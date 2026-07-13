@@ -1,0 +1,71 @@
+# Pomps metrics forwarder (Windows)
+# Installs/runs forwarder so Benchmark gets native CPU/mem/power from Pomps.
+#
+# Usage (PowerShell as the LM Studio user):
+#   cd C:\Users\pompa\hermes-metrics-dash   # or your checkout
+#   .\scripts\pomps-forwarder.ps1 -Install
+#   .\scripts\pomps-forwarder.ps1 -Start
+
+param(
+  [switch]$Install,
+  [switch]$Start,
+  [switch]$Stop,
+  [string]$DashUrl = "http://10.88.1.208:8899",
+  [string]$HostLabel = "Pomps",
+  [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
+)
+
+$ErrorActionPreference = "Stop"
+$python = (Get-Command python -ErrorAction SilentlyContinue)?.Source
+if (-not $python) { $python = (Get-Command python3 -ErrorAction SilentlyContinue)?.Source }
+if (-not $python) { throw "python/python3 not found on PATH" }
+
+$forwarder = Join-Path $RepoRoot "forwarder.py"
+if (-not (Test-Path $forwarder)) { throw "missing $forwarder" }
+
+$logDir = Join-Path $env:USERPROFILE ".hermes\logs"
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$taskName = "HermesMetricsForwarder"
+
+function Start-ForwarderProcess {
+  $env:METRICS_DASH_URL = $DashUrl
+  $env:METRICS_HOST_LABEL = $HostLabel
+  $outLog = Join-Path $logDir "metricsfwd.log"
+  $errLog = Join-Path $logDir "metricsfwd.err.log"
+  Start-Process -FilePath $python -ArgumentList "`"$forwarder`"" `
+    -WorkingDirectory $RepoRoot -WindowStyle Hidden `
+    -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+  Write-Host "Started forwarder host=$HostLabel -> $DashUrl"
+}
+
+if ($Install) {
+  $action = New-ScheduledTaskAction -Execute $python -Argument "`"$forwarder`"" -WorkingDirectory $RepoRoot
+  $trigger = New-ScheduledTaskTrigger -AtLogOn
+  $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  $envPairs = @(
+    New-ScheduledTaskEnvironmentVariable -Name "METRICS_DASH_URL" -Value $DashUrl
+    New-ScheduledTaskEnvironmentVariable -Name "METRICS_HOST_LABEL" -Value $HostLabel
+  ) 2>$null
+  # Environment variables on tasks vary by Windows version — set via a wrapper cmd.
+  $wrapper = Join-Path $logDir "run-metricsfwd.cmd"
+  @"
+@echo off
+set METRICS_DASH_URL=$DashUrl
+set METRICS_HOST_LABEL=$HostLabel
+"$python" "$forwarder"
+"@ | Set-Content -Path $wrapper -Encoding ASCII
+  $action = New-ScheduledTaskAction -Execute $wrapper
+  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+  Write-Host "Installed scheduled task $taskName"
+}
+
+if ($Stop) {
+  Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='python3.exe'" |
+    Where-Object { $_.CommandLine -and $_.CommandLine -like "*forwarder.py*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  Write-Host "Stopped forwarder processes"
+}
+
+if ($Start -or (-not $Install -and -not $Stop -and -not $Start)) {
+  Start-ForwarderProcess
+}

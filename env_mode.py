@@ -35,6 +35,10 @@ MIN_CONTEXT_LENGTH = 64000
 
 DEFAULT_MBP_SSH = os.environ.get("ENV_MODE_MBP_SSH", "cpompa-mac@10.88.5.87")
 DEFAULT_MBP_CONFIG = os.environ.get("ENV_MODE_MBP_CONFIG", "~/.hermes/config.yaml")
+DEFAULT_MBP_IDENTITY = os.environ.get(
+    "ENV_MODE_MBP_IDENTITY",
+    os.path.expanduser("~/.ssh/homelab_ed25519"),
+)
 DEFAULT_MINI_CONFIG = os.environ.get(
     "ENV_MODE_MINI_CONFIG", os.path.expanduser("~/.hermes/config.yaml")
 )
@@ -256,9 +260,14 @@ def diff_managed(before_cfg: dict, after_cfg: dict) -> List[Dict[str, Any]]:
 def status(
     config_path: str | Path = None,
     state_dir: str | Path = None,
+    *,
+    seed_baseline: bool = False,
 ) -> dict:
     path = Path(config_path or DEFAULT_MINI_CONFIG)
     paths = state_paths(state_dir)
+    if seed_baseline and path.exists() and not paths["baseline"].exists():
+        seed_baseline_if_missing(load_yaml(path), state_dir=state_dir)
+        paths = state_paths(state_dir)
     return {
         "active_mode": read_active_mode(state_dir),
         "modes": list(MODES),
@@ -372,6 +381,7 @@ def sync_mode_to_mbp(
     baseline: dict,
     mbp_ssh: str,
     mbp_config: str,
+    mbp_identity: str = None,
     runner: Callable = None,
 ) -> dict:
     """SSH to MBP and run scripts/env_mode_remote_apply.py against its config."""
@@ -381,10 +391,13 @@ def sync_mode_to_mbp(
 
     remote_path = "/tmp/hermes-env-mode-remote-apply.py"
     payload = json.dumps({"mode": mode, "baseline": baseline, "config": mbp_config})
+    identity = mbp_identity or DEFAULT_MBP_IDENTITY
+    ssh_base = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
+    if identity and Path(identity).is_file():
+        ssh_base = ["-i", identity, "-o", "IdentitiesOnly=yes", *ssh_base]
 
     scp = run(
-        ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-         str(REMOTE_APPLY_SCRIPT), f"{mbp_ssh}:{remote_path}"],
+        ["scp", *ssh_base, str(REMOTE_APPLY_SCRIPT), f"{mbp_ssh}:{remote_path}"],
         capture_output=True,
         text=True,
         timeout=30,
@@ -397,10 +410,7 @@ def sync_mode_to_mbp(
     completed = run(
         [
             "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=8",
+            *ssh_base,
             mbp_ssh,
             "python3",
             remote_path,
@@ -414,7 +424,7 @@ def sync_mode_to_mbp(
     if completed.returncode != 0:
         err = (completed.stderr or completed.stdout or "").strip()
         raise RuntimeError(f"MBP sync failed: {err or completed.returncode}")
-    return {"ok": True, "ssh": mbp_ssh, "path": mbp_config}
+    return {"ok": True, "ssh": mbp_ssh, "path": mbp_config, "identity": identity}
 
 
 def restart_mini_gateway(runner: Callable = None) -> None:
