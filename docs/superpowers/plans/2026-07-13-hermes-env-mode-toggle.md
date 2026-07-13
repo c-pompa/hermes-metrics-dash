@@ -26,4 +26,6 @@
 ### Task 4: README note + deploy checklist verify
 - [x] README env-mode section + LAN risk + rsync includes
 - [x] Deploy to Mini + `launchctl kickstart` metricsdash
-- [ ] Manual: open dash, preview, apply once in maintenance window
+- [x] Seed restore baseline on Mini (`baseline_present=true`)
+- [x] Mini→MBP SSH for env-mode sync (homelab key + known_hosts)
+- [ ] Manual: apply `single-model` once after current MoA run finishes
