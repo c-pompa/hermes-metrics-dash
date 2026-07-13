@@ -12,12 +12,14 @@ including subagents (delegate_task) and MoA proposer/aggregator calls.
 hermes-agent (Mac TUI / mini gateway)
   ├─ post_api_request / api_request_error / subagent_stop shell hooks
   │    → ~/.hermes/hooks/metrics-emit.py → ~/.hermes/metrics/requests.jsonl
-  └─ moa.save_traces → ~/.hermes/moa-traces/<session>.jsonl  (per-proposer
-       usage + duration_s — duration via small fork patch, see below)
+  ├─ every MoA turn → ~/.hermes/metrics/moa-refs.jsonl (always-on compact
+  │    proposer/aggregator metrics from the Hermes fork)
+  └─ moa.save_traces → ~/.hermes/moa-traces/<session>.jsonl (optional,
+       audit-only full traces; not tailed by this dashboard)
             │
-   forwarder.py (launchd, per machine) — tails both sources, strips MoA
-   message bodies, enriches with session title/parent from state.db,
-   POSTs batches to the dashboard
+   forwarder.py (launchd, per machine) — tails requests.jsonl and
+   moa-refs.jsonl, enriches with session title/parent from state.db,
+   and POSTs batches to the dashboard
             │
    app.py on mini :8899 — sqlite (~/.hermes/metrics/metrics.db) + SSE
             │
@@ -32,19 +34,30 @@ No third-party Python dependencies anywhere — runs on the system python3.
 - `~/.hermes/config.yaml`:
   - `hooks:` → `post_api_request` / `api_request_error` / `subagent_stop`
     all run `~/.hermes/hooks/metrics-emit.py`; `hooks_auto_accept: true`
-  - `moa.save_traces: true`
+  - `moa.save_traces: true` is optional and produces audit-only traces; MoA
+    metrics do not depend on it.
   - `dashboard.show_token_analytics: true` (unlocks Hermes' own token/cost
     analytics pages — separate from this dashboard)
 - Fork patch (in FORK_CHANGELOG.md of `cpompa/hermes-agent`): MoA
-  per-reference `duration_s` in `agent/moa_loop.py` + `agent/moa_trace.py`.
-  Everything else is config-only and survives upstream snapshots untouched.
+  writes an always-on compact record to `~/.hermes/metrics/moa-refs.jsonl`
+  every MoA turn, including per-reference `duration_s`.
 
 ## Deploy
 
+Install the hook on every machine that runs Hermes before enabling the three
+hook events in `~/.hermes/config.yaml`:
+
+    mkdir -p ~/.hermes/hooks
+    cp hooks/metrics-emit.py ~/.hermes/hooks/metrics-emit.py
+    chmod +x ~/.hermes/hooks/metrics-emit.py
+
 Mini (dashboard + forwarder):
 
-    rsync -a --delete app.py forwarder.py static/ launchd/ christianpompa@10.88.1.208:hermes-metrics-dash/
+    rsync -a --delete app.py forwarder.py hooks/ static/ launchd/ christianpompa@10.88.1.208:hermes-metrics-dash/
     ssh christianpompa@10.88.1.208 '
+      mkdir -p ~/.hermes/hooks
+      cp ~/hermes-metrics-dash/hooks/metrics-emit.py ~/.hermes/hooks/metrics-emit.py
+      chmod +x ~/.hermes/hooks/metrics-emit.py
       cp ~/hermes-metrics-dash/launchd/ai.hermes.metricsdash.mini.plist ~/Library/LaunchAgents/ai.hermes.metricsdash.plist
       cp ~/hermes-metrics-dash/launchd/ai.hermes.metricsfwd.mini.plist ~/Library/LaunchAgents/ai.hermes.metricsfwd.plist
       launchctl bootstrap gui/501 ~/Library/LaunchAgents/ai.hermes.metricsdash.plist
@@ -58,14 +71,20 @@ Mac (forwarder only):
 Restart after code changes: `launchctl kickstart -k gui/501/ai.hermes.metricsdash`
 (and `.metricsfwd` respectively).
 
+## Operations filters
+
+Use the Host, Search, Event, and Range controls together to narrow the live and
+historical views. Click a model legend or a conversation's focus chip for a
+focused view; click it again or use **clear all** to reset filters.
+
 ## Record kinds
 
 | kind | source | meaning |
 |---|---|---|
 | `api` | post_api_request hook | one LLM request (main agent or subagent session) |
 | `moa_turn` | post_api_request hook (provider `moa`) | a full MoA facade turn; usage = aggregator's, duration = fan-out + aggregation |
-| `moa_ref` | moa-traces | one MoA proposer call: its own model, tokens, duration_s, tok/s |
-| `moa_agg` | moa-traces | which real model acted as aggregator that turn |
+| `moa_ref` | moa-refs.jsonl | one MoA proposer call: its own model, tokens, duration_s, tok/s |
+| `moa_agg` | moa-refs.jsonl | which real model acted as aggregator that turn |
 | `error` | api_request_error hook | failed request with duration + error text |
 | `subagent_stop` | subagent_stop hook | child-session completion, links child → parent |
 | `host_stats` | forwarder sampling (~30s) | per-machine CPU load + memory used/total |
@@ -79,3 +98,16 @@ through so these light up automatically on builds that fill it in).
 
 Subagent grouping: records carry `parent_session_id` (enriched from
 state.db), and the UI nests those sessions under their root conversation.
+
+## Operational assumptions and limits
+
+- This is a trusted LAN service. `POST /ingest` is unauthenticated, the
+  dashboard binds broadly to `0.0.0.0` by default, and responses use
+  `Access-Control-Allow-Origin: *`. Do not expose it directly to untrusted
+  networks; add authentication and a restrictive reverse proxy first.
+- Metrics retention is unbounded: SQLite has no automatic pruning. Monitor
+  `~/.hermes/metrics/metrics.db` and implement an external retention policy if
+  disk growth matters.
+- The launchd plists contain hard-coded interpreter, checkout, user, and log
+  paths for the current hosts. Review and edit those paths before deployment
+  under another account or checkout location.

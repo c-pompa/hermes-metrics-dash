@@ -25,39 +25,73 @@
   }
 }
 * { box-sizing: border-box; margin: 0; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
 body {
   background: var(--page); color: var(--ink-1);
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-  padding: 16px; max-width: 1500px; margin: 0 auto;
+  padding: 0 16px 24px; max-width: 1500px; margin: 0 auto;
 }
-header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-header h1 { font-size: 17px; font-weight: 650; }
+header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+header h1 { font-size: 17px; font-weight: 650; white-space: nowrap; }
 #conn { font-size: 12px; color: var(--ink-3); display: inline-flex; align-items: center; gap: 5px; }
 #conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--critical); display: inline-block; }
 #conn.live .dot { background: var(--good); }
 .spacer { flex: 1; }
+.controls {
+  position: sticky; top: 0; z-index: 20; padding: 10px 0;
+  background: color-mix(in srgb, var(--page) 94%, transparent);
+  backdrop-filter: blur(10px); border-bottom: 1px solid var(--grid); margin-bottom: 14px;
+}
+.control-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.control-row + .control-row { margin-top: 8px; }
+.control { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-3); font-size: 11.5px; }
+.control > span { white-space: nowrap; }
+.control input[type="search"] { width: min(280px, 34vw); }
+.toggle { cursor: pointer; color: var(--ink-2); }
+.filter-actions { display: flex; align-items: center; gap: 6px; min-height: 24px; flex-wrap: wrap; }
 .seg { display: inline-flex; border: 1px solid var(--ring); border-radius: 8px; overflow: hidden; }
 .seg button {
   border: 0; background: transparent; color: var(--ink-2); padding: 5px 11px;
   font: inherit; font-size: 12.5px; cursor: pointer;
 }
 .seg button.on { background: var(--surface-1); color: var(--ink-1); font-weight: 600; }
-#hostsel, #custrange input, #custapply {
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible,
+[role="button"]:focus-visible {
+  outline: 3px solid var(--s1); outline-offset: 2px;
+}
+#hostsel, #kindfilter, #searchfilter, #custrange input, #custapply, #retryload, #clearfilters {
   background: var(--surface-1); color: var(--ink-1); border: 1px solid var(--ring);
   border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 12.5px;
 }
-#custapply { cursor: pointer; }
-#custrange { display: none; }
+#custapply, #retryload, #clearfilters { cursor: pointer; }
+#clearfilters:disabled { opacity: .45; cursor: default; }
+#custrange { display: none; flex-wrap: wrap; }
 #custrange.show { display: inline-flex !important; }
+#custerror { color: var(--critical); flex-basis: 100%; font-size: 11.5px; }
+#custerror:empty { display: none; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.tiles.secondary { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
 .tile { background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; }
 .tile .k { font-size: 12px; color: var(--ink-3); }
 .tile .v { font-size: 24px; font-weight: 650; margin-top: 2px; }
 .tile .sub { font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
-.card { background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+.tile .v.status { font-size: 17px; margin-top: 7px; }
+.card { min-width: 0; max-width: 100%; background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
 .card h2 { font-size: 13px; font-weight: 650; color: var(--ink-2); margin-bottom: 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cols { display: grid; grid-template-columns: minmax(380px, 5fr) minmax(420px, 7fr); gap: 14px; align-items: start; }
-@media (max-width: 1050px) { .cols { grid-template-columns: 1fr; } }
+.cols > * { min-width: 0; max-width: 100%; }
+@media (max-width: 1050px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+.section-title { margin: 18px 0 8px; font-size: 11px; color: var(--ink-3); letter-spacing: .08em; text-transform: uppercase; }
+.diagnostic {
+  background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px;
+  margin-bottom: 10px; overflow: clip;
+}
+.diagnostic > summary { cursor: pointer; padding: 11px 14px; font-weight: 650; color: var(--ink-2); }
+.diagnostic > .diagnostic-body { padding: 2px 14px 14px; }
+.diagnostic .card { border: 0; padding: 0; margin: 0; border-radius: 0; }
 #legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); font-weight: 400; }
 #legend .chip { display: inline-flex; align-items: center; gap: 5px; }
 #legend .sw { width: 9px; height: 9px; border-radius: 3px; }
@@ -71,9 +105,17 @@ header h1 { font-size: 17px; font-weight: 650; }
 .tipbox .t-model { font-weight: 650; margin-bottom: 3px; }
 .tipbox .row { display: flex; justify-content: space-between; gap: 14px; color: var(--ink-2); }
 .tipbox .row b { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+.chart-mark:focus { outline: none; stroke: var(--ink-1); stroke-width: 4px; }
+#chartwrap, #volwrap, #ctxwrap, #effwrap { touch-action: pan-y; }
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 th { text-align: left; color: var(--ink-3); font-weight: 500; font-size: 11.5px; padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 td { padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
+thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-1); }
+th button {
+  border: 0; padding: 0; background: transparent; color: inherit; font: inherit;
+  cursor: pointer; white-space: nowrap;
+}
+th button.active { color: var(--ink-1); font-weight: 650; }
 td.model { max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
 .num { text-align: right; }
 th.num { text-align: right; }
@@ -81,18 +123,24 @@ th.num { text-align: right; }
   display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px;
   border: 1px solid var(--ring); color: var(--ink-2); background: transparent;
 }
+button.chip { font-family: inherit; line-height: inherit; }
 .chip.err { color: var(--critical); border-color: var(--critical); }
 .chip.host { color: var(--ink-3); }
 .fchip { cursor: pointer; color: var(--s1); border-color: var(--s1); font-size: 11.5px; margin-left: 6px; }
 .mchip { cursor: pointer; }
 .mchip.active { font-weight: 650; text-decoration: underline; color: var(--ink-1); }
+.aggregate-chip { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-3); font-style: italic; cursor: default; }
 .focusbtn { cursor: pointer; }
 .focusbtn.active, .convo.focused { border-color: var(--s1); }
 .convo.focused { box-shadow: 0 0 0 1px var(--s1) inset; }
-.vname[data-model], #feed tr[data-root] { cursor: pointer; }
+.vname[data-model] { cursor: pointer; }
 .msw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: baseline; }
 .convo { border: 1px solid var(--ring); border-radius: 9px; padding: 9px 11px; margin-bottom: 9px; }
-.convo .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; cursor: pointer; }
+.convo-controls { display: flex; gap: 8px; align-items: baseline; }
+.convo .head {
+  display: flex; flex: 1; gap: 8px; align-items: baseline; flex-wrap: wrap; cursor: pointer;
+  border: 0; padding: 0; background: transparent; color: inherit; text-align: left; font: inherit;
+}
 .convo .title { font-weight: 600; font-size: 13px; }
 .convo .meta { color: var(--ink-3); font-size: 11.5px; }
 .convo table { margin-top: 7px; }
@@ -111,132 +159,150 @@ th.num { text-align: right; }
 .vrow { display: grid; grid-template-columns: minmax(150px, 300px) 1fr minmax(210px, auto); gap: 12px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--grid); }
 .vrow:last-child { border-bottom: 0; }
 .vname { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.vname {
+  width: 100%; border: 0; padding: 0; background: transparent; color: inherit;
+  font-family: inherit; text-align: left;
+}
 .vtrack { position: relative; height: 16px; }
 .vband { position: absolute; top: 5px; height: 6px; border-radius: 3px; background: var(--axis); min-width: 2px; }
 .vtick { position: absolute; top: 2px; width: 2px; height: 12px; border-radius: 1px; background: var(--ink-3); }
 .vdot { position: absolute; top: 3px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--surface-1); transform: translateX(-5px); }
 .vstats { font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .vstats b { color: var(--ink-1); font-weight: 600; }
-.scroll-x { overflow-x: auto; }
+.scroll-x { width: 100%; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch; }
+.scroll-x table { min-width: 720px; }
 #feedwrap { max-height: 560px; overflow-y: auto; }
 #convos { max-height: 560px; overflow-y: auto; }
+.feed-meta { color: var(--ink-3); font-size: 11.5px; font-weight: 400; }
+.error-list { max-height: 300px; overflow: auto; }
+.error-item { padding: 8px 0; border-bottom: 1px solid var(--grid); }
+.error-item:last-child { border-bottom: 0; }
+.error-item .message { color: var(--critical); margin-top: 2px; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  body { padding-inline: 12px; }
+  .controls { max-height: min(48vh, 360px); overflow-y: auto; }
+  .control-row, header { align-items: stretch; }
+  .tiles, .tiles.secondary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .diagnostic > .diagnostic-body { padding-inline: 10px; }
+  .cols { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  body { padding-inline: 8px; }
+  .controls { padding-block: 8px; }
+  header .spacer, .control-row > .spacer { display: none; }
+  header h1 { flex-basis: 100%; }
+  .control { flex: 1 1 145px; }
+  .control input[type="search"], #hostsel, #kindfilter { width: 100%; min-width: 0; }
+  #hostsel { min-height: 44px; }
+  #kindfilter { min-height: 44px; }
+  #searchfilter { min-height: 44px; }
+  .toggle { min-height: 44px; padding-inline: 8px; }
+  button.vname { min-height: 44px; padding-block: 8px; }
+  .seg { max-width: 100%; overflow-x: auto; }
+  .seg button, #custapply, #retryload, #clearfilters, .mchip,
+  .fchip, .focusbtn, .feed-focus, th button, .convo .head {
+    min-height: 44px;
+  }
+  #custrange.show { display: grid !important; width: 100%; grid-template-columns: 1fr; }
+  #custrange input { width: 100%; min-height: 44px; }
+  .tiles, .tiles.secondary { grid-template-columns: 1fr; }
+  .tile { padding: 10px 12px; }
+  .diagnostic > summary { min-height: 44px; padding: 12px; }
+  .wrow { grid-template-columns: 1fr; gap: 4px; padding-block: 6px; }
+  .wtrack { min-height: 14px; }
+  .wval { text-align: left; }
+  .vrow { grid-template-columns: 1fr; gap: 5px; padding-block: 9px; }
+  .vstats { text-align: left; white-space: normal; }
+  .convo-controls { align-items: stretch; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important; transition-duration: .01ms !important;
+  }
+}
 </style>
 </head>
 <body>
-<header>
-  <h1>Hermes LLM Metrics</h1>
-  <span id="conn"><span class="dot"></span><span id="connlabel">connecting…</span></span>
-  <span id="activefilters"></span>
-  <span class="spacer"></span>
-  <select id="hostsel" title="Filter by host"><option value="">all hosts</option></select>
-  <span class="seg" id="rangesel">
-    <button data-h="1">1h</button>
-    <button data-h="6" class="on">6h</button>
-    <button data-h="12">12h</button>
-    <button data-h="24">24h</button>
-    <button data-day="0">today</button>
-    <button data-day="1">yesterday</button>
-    <button data-h="168">7d</button>
-    <button data-h="custom" id="custbtn">custom</button>
-  </span>
-  <span id="custrange" style="display:none;align-items:center;gap:6px;font-size:12px;color:var(--ink-2)">
-    <input type="datetime-local" id="custfrom"> →
-    <input type="datetime-local" id="custto">
-    <button id="custapply">apply</button>
-  </span>
-</header>
+<section class="controls" id="operations-controls">
+  <header>
+    <h1>Hermes LLM Operations</h1>
+    <span class="spacer"></span>
+    <label class="control"><span>Host</span><select id="hostsel"><option value="">all hosts</option></select></label>
+    <label class="control"><span>Search</span><input id="searchfilter" type="search" placeholder="model, session, error, host"></label>
+    <label class="control"><span>Event</span><select id="kindfilter">
+      <option value="">all events</option><option value="api">api</option><option value="moa_turn">moa turn</option>
+      <option value="moa_ref">moa ref</option><option value="moa_agg">moa agg</option><option value="error">error</option>
+      <option value="subagent_stop">subagent</option><option value="host_stats">host stats</option><option value="pool_status">pool status</option>
+    </select></label>
+    <label class="control toggle"><input id="errorsonly" type="checkbox"> errors only</label>
+  </header>
+  <div class="control-row">
+    <span class="control"><span>Range</span><span class="seg" id="rangesel" role="group" aria-label="Time range">
+      <button type="button" data-h="1" aria-pressed="false">1h</button><button type="button" data-h="6" class="on" aria-pressed="true">6h</button><button type="button" data-h="12" aria-pressed="false">12h</button>
+      <button type="button" data-h="24" aria-pressed="false">24h</button><button type="button" data-day="0" aria-pressed="false">today</button><button type="button" data-day="1" aria-pressed="false">yesterday</button>
+      <button type="button" data-h="168" aria-pressed="false">7d</button><button type="button" data-h="custom" id="custbtn" aria-pressed="false" aria-expanded="false" aria-controls="custrange">custom</button>
+    </span></span>
+    <span id="custrange" style="display:none;align-items:center;gap:6px;font-size:12px;color:var(--ink-2)">
+      <label for="custfrom">From</label><input type="datetime-local" id="custfrom" aria-describedby="custerror" aria-invalid="false">
+      <label for="custto">To</label><input type="datetime-local" id="custto" aria-describedby="custerror" aria-invalid="false">
+      <button id="custapply" type="button">apply</button>
+      <span id="custerror" role="alert" aria-atomic="true"></span>
+    </span>
+    <span class="spacer"></span>
+    <span class="filter-actions"><span id="activefilters"></span><span id="filterstatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span><button id="clearfilters" type="button">clear all</button></span>
+  </div>
+</section>
 
-<div id="poolnow" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:12px;color:var(--ink-3)"></div>
+<main>
+<section id="operations-summary">
+  <div class="tiles">
+    <div class="tile"><div class="k">Connection / service</div><div class="v status"><span id="conn" role="status" aria-live="polite" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="connlabel">connecting…</span></span></div><div class="sub"><button id="retryload" type="button" hidden>retry history</button></div></div>
+    <div class="tile"><div class="k">Errors</div><div class="v" id="t-err">–</div><div class="sub" id="t-err-sub">in selected range</div></div>
+    <div class="tile"><div class="k">Median latency</div><div class="v" id="t-latency">–</div><div class="sub">seconds per request</div></div>
+    <div class="tile"><div class="k">Throughput / median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div></div>
+    <div class="tile"><div class="k">Request volume</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div></div>
+  </div>
+  <div class="tiles secondary">
+    <div class="tile"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div></div>
+    <div class="tile"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div></div>
+    <div class="tile"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div></div>
+  </div>
+</section>
 
-<div class="tiles">
-  <div class="tile"><div class="k">Requests</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div></div>
-  <div class="tile"><div class="k">Median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div></div>
-  <div class="tile"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div></div>
-  <div class="tile"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div></div>
-  <div class="tile"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div></div>
-</div>
-
+<section id="primary-activity">
+<h2 class="section-title">Live operations</h2>
 <div class="card">
   <h2>
     <span id="charttitle">Speed over time</span>
-    <span class="seg" id="metricsel">
-      <button data-m="tps" class="on">tok/s</button>
-      <button data-m="duration_s">duration</button>
-      <button data-m="output_tokens">output tokens</button>
+    <span class="seg" id="metricsel" role="group" aria-label="Chart metric">
+      <button type="button" data-m="tps" class="on" aria-pressed="true">tok/s</button>
+      <button type="button" data-m="duration_s" aria-pressed="false">duration</button>
+      <button type="button" data-m="output_tokens" aria-pressed="false">output tokens</button>
     </span>
     <span class="spacer"></span>
     <span id="legend"></span>
   </h2>
   <div id="chartwrap">
-    <svg id="chart" role="img" aria-label="Per-request metric over time, colored by model"></svg>
+    <svg id="chart" role="group" aria-labelledby="chart-title chart-desc"><title id="chart-title">Request performance over time</title><desc id="chart-desc">Per-request metric over time, colored by model, with failed requests marked at the baseline.</desc></svg>
     <div id="tooltip" class="tipbox"></div>
   </div>
 </div>
 
-<div class="card">
-  <h2>
-    Token volume <span style="font-weight:400;color:var(--ink-3)">stacked by model</span>
-    <span class="seg" id="volmode">
-      <button data-v="out" class="on">output</button>
-      <button data-v="total">in + out</button>
-    </span>
-    <span class="spacer"></span>
-    <span id="vollegend" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--ink-2);font-weight:400"></span>
-  </h2>
-  <div id="volwrap" style="position:relative">
-    <svg id="volchart" role="img" aria-label="Token volume over time, stacked by model" style="width:100%;height:190px;display:block"></svg>
-    <div id="voltip" class="tipbox"></div>
-  </div>
-</div>
-
-<div class="card">
-  <h2>Per-model variance <span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span></h2>
-  <div id="variance"><div class="empty">waiting for records…</div></div>
-</div>
-
 <div class="cols">
   <div class="card">
-    <h2>MoA turn waterfall <span class="meta" style="font-weight:400;color:var(--ink-3)">proposers run in parallel; the aggregator acts after the slowest</span></h2>
-    <div id="waterfall"><div class="empty">no MoA turns in range</div></div>
+    <h2>Recent errors <span id="errorcount" class="feed-meta"></span></h2>
+    <div id="errorsfeed" class="error-list"><div class="empty">waiting for error events…</div></div>
   </div>
   <div class="card">
-    <h2>Host resources <span id="hostlegend" style="font-weight:400"></span></h2>
-    <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px">CPU load (1 min)</div>
-    <svg id="cpuchart" style="width:100%;height:105px;display:block"></svg>
-    <div style="font-size:11.5px;color:var(--ink-3);margin:6px 0 2px">Memory used (GB)</div>
-    <svg id="memchart" style="width:100%;height:105px;display:block"></svg>
-  </div>
-</div>
-
-<div class="cols">
-  <div class="card">
-    <h2>Context growth <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation</span></h2>
-    <div id="ctxwrap" style="position:relative">
-      <svg id="ctxchart" style="width:100%;height:220px;display:block"></svg>
-      <div id="ctxtip" class="tipbox"></div>
-    </div>
-  </div>
-  <div class="card">
-    <h2>Efficiency <span class="meta" style="font-weight:400;color:var(--ink-3)">duration vs output tokens — guide curves are constant tok/s</span></h2>
-    <div id="effwrap" style="position:relative">
-      <svg id="effchart" style="width:100%;height:220px;display:block"></svg>
-      <div id="efftip" class="tipbox"></div>
-    </div>
-  </div>
-</div>
-
-<div class="cols">
-  <div class="card">
-    <h2>Conversations <span class="meta" style="font-weight:400;color:var(--ink-3)">grouped per agent/model — MoA references, aggregator and subagents included</span></h2>
-    <div id="convos"><div class="empty">waiting for records…</div></div>
-  </div>
-  <div class="card">
-    <h2>Live request feed</h2>
+    <h2>Live request feed <span id="feedcount" class="feed-meta"></span></h2>
     <div id="feedwrap" class="scroll-x">
       <table>
         <thead><tr>
-          <th>time</th><th>host</th><th>kind</th><th>model</th>
-          <th class="num">in</th><th class="num">out</th><th class="num">dur s</th><th class="num">tok/s</th>
+          <th aria-sort="descending"><button type="button" data-sort="ts">time</button></th><th aria-sort="none"><button type="button" data-sort="host">host</button></th>
+          <th aria-sort="none"><button type="button" data-sort="kind">kind</button></th><th aria-sort="none"><button type="button" data-sort="model">model</button></th>
+          <th class="num" aria-sort="none"><button type="button" data-sort="input_tokens">in</button></th><th class="num" aria-sort="none"><button type="button" data-sort="output_tokens">out</button></th>
+          <th class="num" aria-sort="none"><button type="button" data-sort="duration_s">dur s</button></th><th class="num" aria-sort="none"><button type="button" data-sort="tps">tok/s</button></th>
         </tr></thead>
         <tbody id="feed"><tr><td colspan="8" class="empty">waiting for records…</td></tr></tbody>
       </table>
@@ -244,18 +310,107 @@ th.num { text-align: right; }
   </div>
 </div>
 
+<div class="card">
+  <h2>
+    Token volume <span style="font-weight:400;color:var(--ink-3)">stacked by model</span>
+    <span class="seg" id="volmode" role="group" aria-label="Token volume mode">
+      <button type="button" data-v="out" class="on" aria-pressed="true">output</button>
+      <button type="button" data-v="total" aria-pressed="false">in + out</button>
+    </span>
+    <span class="spacer"></span>
+    <span id="vollegend" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--ink-2);font-weight:400"></span>
+  </h2>
+  <div id="volwrap" style="position:relative">
+    <svg id="volchart" role="group" aria-labelledby="volchart-title volchart-desc" style="width:100%;height:190px;display:block"><title id="volchart-title">Token volume over time</title><desc id="volchart-desc">Token totals in time buckets, stacked and colored by model.</desc></svg>
+    <div id="voltip" class="tipbox"></div>
+  </div>
+</div>
+</section>
+
+<section id="diagnostics">
+<h2 class="section-title">Diagnostics</h2>
+<details class="diagnostic" data-diagnostic="pool" open>
+  <summary>Model pool</summary>
+  <div class="diagnostic-body"><div id="poolnow" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--ink-3)"></div></div>
+</details>
+<details class="diagnostic" data-diagnostic="moa">
+  <summary>MoA execution</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>Turn waterfall <span class="meta" style="font-weight:400;color:var(--ink-3)">proposers run in parallel; the aggregator acts after the slowest</span></h2>
+    <div id="waterfall"><div class="empty">no MoA turns in range</div></div>
+  </div>
+</div></details>
+<details class="diagnostic" data-diagnostic="host">
+  <summary>Host resources</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>CPU and memory <span id="hostlegend" style="font-weight:400"></span></h2>
+    <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px">CPU load (1 min)</div>
+    <svg id="cpuchart" role="img" aria-labelledby="cpuchart-title cpuchart-desc" style="width:100%;height:105px;display:block"><title id="cpuchart-title">CPU load by host</title><desc id="cpuchart-desc">One-minute CPU load over the selected time range, with one line per host.</desc></svg>
+    <div style="font-size:11.5px;color:var(--ink-3);margin:6px 0 2px">Memory used (GB)</div>
+    <svg id="memchart" role="img" aria-labelledby="memchart-title memchart-desc" style="width:100%;height:105px;display:block"><title id="memchart-title">Memory use by host</title><desc id="memchart-desc">Memory used in gigabytes over the selected time range, with one line per host.</desc></svg>
+  </div>
+</div></details>
+<details class="diagnostic" data-diagnostic="context">
+  <summary>Context growth</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>Context growth <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation</span></h2>
+    <div id="ctxwrap" style="position:relative">
+      <svg id="ctxchart" role="group" aria-labelledby="ctxchart-title ctxchart-desc" style="width:100%;height:220px;display:block"><title id="ctxchart-title">Context growth by conversation</title><desc id="ctxchart-desc">Input tokens per call over time, with one line per recent conversation.</desc></svg>
+      <div id="ctxtip" class="tipbox"></div>
+    </div>
+  </div>
+</div></details>
+<details class="diagnostic" data-diagnostic="efficiency">
+  <summary>Efficiency</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>Efficiency <span class="meta" style="font-weight:400;color:var(--ink-3)">duration vs output tokens — guide curves are constant tok/s</span></h2>
+    <div id="effwrap" style="position:relative">
+      <svg id="effchart" role="group" aria-labelledby="effchart-title effchart-desc" style="width:100%;height:220px;display:block"><title id="effchart-title">Request efficiency</title><desc id="effchart-desc">Request duration versus output tokens, colored by model, with constant tokens-per-second guide curves.</desc></svg>
+      <div id="efftip" class="tipbox"></div>
+    </div>
+  </div>
+</div></details>
+<details class="diagnostic" data-diagnostic="variance">
+  <summary>Per-model variance</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>Per-model variance <span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span></h2>
+    <div id="variance"><div class="empty">waiting for records…</div></div>
+  </div></div>
+</details>
+<details class="diagnostic" data-diagnostic="conversations">
+  <summary>Conversations</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>Conversations <span class="meta" style="font-weight:400;color:var(--ink-3)">grouped per agent/model — MoA references, aggregator and subagents included</span></h2>
+    <div id="convos"><div class="empty">waiting for records…</div></div>
+  </div>
+</div></details>
+</section>
+</main>
+
 <script>
 "use strict";
 const SLOTS = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"];
 const MAXRECS = 20000;
+const SVG_POINT_LIMIT = 1200;
+const SERIES_POINT_LIMIT = 400;
+const MAX_VOLUME_BINS = 240;
 let records = [];
 let seenIds = new Set();
+let liveSequence = 0;
+let liveBuffer = [];
+let refetchGeneration = 0;
+let activeHistoryRequest = null;
 let rangeMode = { type: "preset", hours: 6 };
 let hostFilter = "";
+let textFilter = "";
+let kindFilter = "";
+let errorsOnly = false;
+let textFilterTimer = null;
 let convoFilter = null;   // { root, label } — click a conversation's "focus" chip
 let modelFilter = null;   // model id — click a legend chip or variance row
 let curWin = [0, 0];
 let metric = "tps";
+let feedSort = { key: "ts", direction: "desc" };
 const rootOf = r => r.parent_session_id || r.session_id;
 function getWindow() {
   if (rangeMode.type === "preset") {
@@ -299,7 +454,112 @@ const fmt1 = n => n == null ? "–" : Number(n).toFixed(1);
 const fmtTime = ts => new Date(ts*1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit"});
 const median = a => { if (!a.length) return null; const s=[...a].sort((x,y)=>x-y); const m=s.length>>1; return s.length%2 ? s[m] : (s[m-1]+s[m])/2; };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function setPressedState(control, pressed) {
+  control.classList.toggle("on", pressed);
+  control.setAttribute("aria-pressed", String(pressed));
+}
+function syncPressedGroup(group, activeControl) {
+  for (const control of group.children) setPressedState(control, control === activeControl);
+}
+function activateOnKeyboard(event, action) {
+  if (event.key !== "Enter" && event.key !== " ") return false;
+  event.preventDefault();
+  action();
+  return true;
+}
+function focusKeyAttribute(scope, value) {
+  return `data-focus-key="${esc(`${scope}:${value}`)}"`;
+}
+function captureFocusKey() {
+  return document.activeElement?.dataset?.focusKey || null;
+}
+function restoreFocusKey(key) {
+  if (!key) return false;
+  const replacement = [...document.querySelectorAll("[data-focus-key]")]
+    .find(control => control.dataset.focusKey === key);
+  if (!replacement) return false;
+  if (replacement.dataset.chartId) {
+    const chartId = replacement.dataset.chartId;
+    const marks = [...document.querySelectorAll(".chart-mark")]
+      .filter(mark => mark.dataset.chartId === chartId);
+    marks.forEach(mark => mark.setAttribute("tabindex", mark === replacement ? "0" : "-1"));
+    chartRovingIndex.set(chartId, Number(replacement.dataset.pointIndex) || 0);
+  }
+  replacement.focus({ preventScroll: true });
+  return true;
+}
+function setSvgContent(svg, id, title, description, content) {
+  svg.innerHTML = `<title id="${id}-title">${esc(title)}</title><desc id="${id}-desc">${esc(description)}</desc>${content}`;
+}
 const KINDNAME = { api:"api", moa_turn:"moa turn", moa_ref:"moa ref", moa_agg:"moa agg", error:"error", subagent_stop:"subagent" };
+function evenlySpaced(indices, count) {
+  if (count <= 0 || !indices.length) return [];
+  if (indices.length <= count) return indices;
+  if (count === 1) return [indices[Math.floor(indices.length / 2)]];
+  return Array.from({ length: count }, (_, i) =>
+    indices[Math.round(i * (indices.length - 1) / (count - 1))]
+  );
+}
+function downsampleRecords(source, limit, valueKeys = []) {
+  if (source.length <= limit) return source.slice();
+  const selected = new Set([0, source.length - 1]);
+  const errors = [];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i].kind === "error") errors.push(i);
+  }
+  const extremaReserve = Math.min(valueKeys.length * 2, Math.max(0, limit - selected.size));
+  const errorBudget = Math.max(0, limit - selected.size - extremaReserve);
+  for (const index of evenlySpaced(errors, errorBudget)) selected.add(index);
+  for (const key of valueKeys) {
+    let minIndex = -1, maxIndex = -1, minValue = Infinity, maxValue = -Infinity;
+    for (let i = 0; i < source.length; i++) {
+      const value = Number(source[i][key]);
+      if (!Number.isFinite(value)) continue;
+      if (value < minValue) { minValue = value; minIndex = i; }
+      if (value > maxValue) { maxValue = value; maxIndex = i; }
+    }
+    if (minIndex >= 0 && selected.size < limit) selected.add(minIndex);
+    if (maxIndex >= 0 && selected.size < limit) selected.add(maxIndex);
+  }
+  const allIndices = Array.from({ length: source.length }, (_, i) => i);
+  for (const index of evenlySpaced(allIndices, limit)) {
+    if (selected.size >= limit) break;
+    selected.add(index);
+  }
+  if (selected.size < limit) {
+    for (let i = 0; i < source.length && selected.size < limit; i++) selected.add(i);
+  }
+  return [...selected].sort((a, b) => a - b).map(index => source[index]);
+}
+let lastConnectionStatus = "";
+function setConnectionStatus(label, live = false, retry = false) {
+  const statusKey = `${label}\u0000${live}\u0000${retry}`;
+  if (statusKey === lastConnectionStatus) return false;
+  lastConnectionStatus = statusKey;
+  $("conn").classList.toggle("live", live);
+  $("conn").setAttribute("aria-busy", String(label.includes("loading") || label.includes("connecting")));
+  $("connlabel").textContent = label;
+  $("retryload").hidden = !retry;
+  return true;
+}
+let historyState = "loading";
+let streamState = "connecting";
+function updateConnectionStatus() {
+  if (historyState === "loading") {
+    setConnectionStatus("loading history…");
+  } else if (historyState === "stale") {
+    const label = streamState === "live"
+      ? "live · stale data — retry history"
+      : "stale data — retry history";
+    setConnectionStatus(label, streamState === "live", true);
+  } else if (streamState === "live") {
+    setConnectionStatus("live", true);
+  } else if (streamState === "reconnecting") {
+    setConnectionStatus("reconnecting…");
+  } else {
+    setConnectionStatus("history loaded — connecting…");
+  }
+}
 function kindChip(r) {
   const cls = r.kind === "error" ? "chip err" : "chip";
   return `<span class="${cls}">${esc(KINDNAME[r.kind] || r.kind)}</span>`;
@@ -315,28 +575,118 @@ function fmtTick(ts) {
 }
 
 /* ---------- data plumbing ---------- */
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function replaceRecords(nextRecords) {
+  const nextSeen = new Set();
+  const valid = [];
+  for (const record of nextRecords) {
+    if (!isRecord(record)) continue;
+    if (record.id != null) {
+      if (nextSeen.has(record.id)) continue;
+      nextSeen.add(record.id);
+    }
+    valid.push(record);
+  }
+  records = valid.slice(-MAXRECS);
+  seenIds = new Set(records.map(r => r.id).filter(id => id != null));
+}
+function appendLiveRecord(record) {
+  if (!isRecord(record)) return false;
+  liveSequence++;
+  liveBuffer.push({ sequence: liveSequence, record });
+  if (liveBuffer.length > MAXRECS) liveBuffer = liveBuffer.slice(-MAXRECS);
+  if (record.id != null) {
+    if (seenIds.has(record.id)) return false;
+    seenIds.add(record.id);
+  }
+  records.push(record);
+  if (records.length > MAXRECS) {
+    const evicted = records.splice(0, records.length - MAXRECS);
+    for (const old of evicted) {
+      if (old.id != null) seenIds.delete(old.id);
+    }
+  }
+  return true;
+}
 async function refetch() {
   const [a, b] = getWindow();
-  const resp = await fetch(`api/recent?from=${a}&to=${b}&limit=${MAXRECS}`);
-  records = (await resp.json()).records || [];
-  seenIds = new Set(records.map(r => r.id).filter(id => id != null));
-  renderAll();
-}
-function connectSSE() {
-  const es = new EventSource("events");
-  es.addEventListener("hello", () => { $("conn").classList.add("live"); $("connlabel").textContent = "live"; });
-  es.addEventListener("rec", ev => {
-    const r = JSON.parse(ev.data);
-    if (r.id != null) {
-      if (seenIds.has(r.id)) return;
-      seenIds.add(r.id);
+  const generation = ++refetchGeneration;
+  const liveStart = liveSequence;
+  if (activeHistoryRequest) activeHistoryRequest.abort();
+  const controller = new AbortController();
+  activeHistoryRequest = controller;
+  historyState = "loading";
+  updateConnectionStatus();
+  try {
+    const resp = await fetch(
+      `api/recent?from=${a}&to=${b}&limit=${MAXRECS}`,
+      { signal: controller.signal }
+    );
+    if (generation !== refetchGeneration) return;
+    if (!resp.ok) {
+      let message = `history request failed (${resp.status})`;
+      try {
+        const detail = await resp.json();
+        if (detail.error) message = detail.error;
+      } catch (e) {}
+      throw new Error(message);
     }
-    records.push(r);
-    if (records.length > MAXRECS) records = records.slice(-MAXRECS);
+    const payload = await resp.json();
+    if (generation !== refetchGeneration) return;
+    if (!Array.isArray(payload.records)) throw new Error("history response did not contain records");
+    const liveDuringFetch = liveBuffer
+      .filter(entry => entry.sequence > liveStart)
+      .map(entry => entry.record);
+    replaceRecords([...payload.records, ...liveDuringFetch]);
+    renderAll();
+    historyState = "ok";
+    updateConnectionStatus();
+  } catch (error) {
+    if (generation !== refetchGeneration || error.name === "AbortError") return;
+    console.warn("Unable to load dashboard history", error);
+    renderAll();
+    historyState = "stale";
+    updateConnectionStatus();
+  } finally {
+    if (generation === refetchGeneration) activeHistoryRequest = null;
+  }
+}
+function connectSSE(onReady) {
+  const es = new EventSource("events");
+  es.addEventListener("hello", () => {
+    streamState = "live";
+    updateConnectionStatus();
+    if (onReady) {
+      const ready = onReady;
+      onReady = null;
+      ready();
+    }
+  });
+  es.addEventListener("rec", ev => {
+    let r;
+    try {
+      r = JSON.parse(ev.data);
+      if (!isRecord(r)) throw new Error("record must be an object");
+    } catch (error) {
+      console.warn("Skipped invalid SSE record", error);
+      const label = historyState === "stale"
+        ? "live · invalid event skipped · stale history"
+        : "live · invalid event skipped";
+      setConnectionStatus(label, true, historyState === "stale");
+      return;
+    }
+    if (!appendLiveRecord(r)) return;
+    updateConnectionStatus();
     scheduleRender();
   });
-  es.onerror = () => { $("conn").classList.remove("live"); $("connlabel").textContent = "reconnecting…"; };
+  es.onerror = () => {
+    streamState = "reconnecting";
+    updateConnectionStatus();
+  };
 }
+$("retryload").addEventListener("click", refetch);
 let renderQueued = false;
 function scheduleRender() {
   if (renderQueued) return;
@@ -349,8 +699,11 @@ function renderTiles(rs) {
   const reqs = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind));
   const errs = rs.filter(r => r.kind === "error");
   $("t-req").textContent = fmtInt(reqs.length);
-  $("t-req-sub").textContent = errs.length ? `${errs.length} errors` : windowLabel();
-  $("t-req-sub").style.color = errs.length ? "var(--critical)" : "";
+  $("t-req-sub").textContent = windowLabel();
+  $("t-err").textContent = fmtInt(errs.length);
+  $("t-err-sub").textContent = errs.length ? "requires attention" : "no errors in selected range";
+  $("t-err-sub").style.color = errs.length ? "var(--critical)" : "";
+  $("t-latency").textContent = fmt1(median(reqs.map(r => r.duration_s).filter(v => v >= 0)));
   $("t-tps").textContent = fmt1(median(reqs.map(r => r.tps).filter(v => v > 0)));
   const inTok = reqs.reduce((a,r) => a + (r.input_tokens||0), 0);
   const outTok = reqs.reduce((a,r) => a + (r.output_tokens||0), 0);
@@ -365,39 +718,143 @@ function renderTiles(rs) {
   $("t-cache-sub").textContent = cacheT > 0 ? `${fmtTok(cacheT)} cached of ${fmtTok(promptT)} prompt` : "share of prompt tokens (provider-reported)";
 }
 
-/* ---------- generic nearest-point hover ---------- */
-function attachHover(wrapId, tipId, getPts, renderTip) {
+/* ---------- accessible chart inspection ---------- */
+const chartRovingIndex = new Map();
+function activeChartIndex(chartId, count) {
+  const activeIndex = Math.max(0, Math.min(chartRovingIndex.get(chartId) || 0, Math.max(count - 1, 0)));
+  chartRovingIndex.set(chartId, activeIndex);
+  return activeIndex;
+}
+function chartMarkAttributes(chartId, index, activeIndex, label, focusKey) {
+  return `class="chart-mark" role="img" tabindex="${index === activeIndex ? "0" : "-1"}" data-chart-id="${chartId}" data-point-index="${index}" ${focusKeyAttribute("chart-point", focusKey)} aria-label="${esc(label)}"`;
+}
+function attachChartInspector(wrapId, tipId, getPts, renderTip, axisOnly = false) {
   const wrap = $(wrapId);
-  wrap.addEventListener("mousemove", ev => {
+  const tip = $(tipId);
+  let pointerPinned = false;
+  let pinnedPoint = null;
+  function show(point, clientX, clientY) {
+    if (!point) { tip.style.display = "none"; return; }
+    tip.innerHTML = renderTip(point);
+    tip.style.display = "block";
+    const svg = wrap.querySelector("svg");
+    const svgRect = svg.getBoundingClientRect();
+    const vb = svg.viewBox.baseVal;
+    const wrapRect = wrap.getBoundingClientRect();
+    const px = clientX ?? svgRect.left + point.cx / vb.width * svgRect.width;
+    const py = clientY ?? svgRect.top + point.cy / vb.height * svgRect.height;
+    let left = px - wrapRect.left + 14;
+    const top = py - wrapRect.top + 10;
+    if (left + 240 > wrapRect.width) left -= 260;
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
+  function nearest(ev) {
     const svg = wrap.querySelector("svg"), rect = svg.getBoundingClientRect();
     const vb = svg.viewBox.baseVal;
     const sx = (ev.clientX - rect.left) * (vb.width / rect.width);
     const sy = (ev.clientY - rect.top) * (vb.height / rect.height);
-    let best = null, bd = 144;
+    let best = null, bestDistance = 576; // 24px radius gives touch a roughly 48px target.
     for (const p of getPts()) {
-      const d = (p.cx-sx)**2 + (p.cy-sy)**2;
-      if (d < bd) { bd = d; best = p; }
+      const distance = (p.cx-sx)**2 + (axisOnly ? 0 : (p.cy-sy)**2);
+      if (distance < bestDistance) { bestDistance = distance; best = p; }
     }
-    const tip = $(tipId);
-    if (!best) { tip.style.display = "none"; return; }
-    tip.innerHTML = renderTip(best);
-    tip.style.display = "block";
-    const wrapRect = wrap.getBoundingClientRect();
-    let lx = ev.clientX - wrapRect.left + 14, ly = ev.clientY - wrapRect.top + 10;
-    if (lx + 220 > wrapRect.width) lx -= 240;
-    tip.style.left = lx + "px"; tip.style.top = ly + "px";
+    return best;
+  }
+  wrap.addEventListener("pointermove", ev => {
+    if (ev.pointerType === "touch" && pointerPinned) return;
+    if (ev.pointerType === "mouse") { pointerPinned = false; pinnedPoint = null; }
+    show(nearest(ev), ev.clientX, ev.clientY);
   });
-  wrap.addEventListener("mouseleave", () => $(tipId).style.display = "none");
+  wrap.addEventListener("pointerdown", ev => {
+    const point = nearest(ev);
+    if (!point) {
+      pointerPinned = false;
+      pinnedPoint = null;
+      tip.style.display = "none";
+      return;
+    }
+    if (ev.pointerType !== "mouse" && pointerPinned && point === pinnedPoint) {
+      pointerPinned = false;
+      pinnedPoint = null;
+      tip.style.display = "none";
+      return;
+    }
+    pointerPinned = ev.pointerType !== "mouse";
+    pinnedPoint = pointerPinned ? point : null;
+    show(point, ev.clientX, ev.clientY);
+  });
+  wrap.addEventListener("focusin", ev => {
+    const index = Number(ev.target.dataset?.pointIndex);
+    if (Number.isInteger(index)) show(getPts()[index]);
+  });
+  wrap.addEventListener("focusout", () => {
+    if (!pointerPinned) tip.style.display = "none";
+  });
+  wrap.addEventListener("keydown", ev => {
+    if (ev.key === "Escape") {
+      pointerPinned = false;
+      pinnedPoint = null;
+      tip.style.display = "none";
+      return;
+    }
+    const direction = {
+      ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1
+    }[ev.key];
+    const marks = [...wrap.querySelectorAll(".chart-mark")];
+    if (!marks.length || (direction == null && ev.key !== "Home" && ev.key !== "End")) return;
+    const current = marks.indexOf(ev.target);
+    if (current < 0) return;
+    const next = ev.key === "Home" ? 0 : ev.key === "End" ? marks.length - 1
+      : Math.max(0, Math.min(current + direction, marks.length - 1));
+    ev.preventDefault();
+    marks.forEach((mark, index) => mark.setAttribute("tabindex", index === next ? "0" : "-1"));
+    const chartId = marks[next].dataset.chartId;
+    if (chartId) chartRovingIndex.set(chartId, next);
+    marks[next].focus({ preventScroll: true });
+  });
+  wrap.addEventListener("pointerleave", ev => {
+    if (!pointerPinned || ev.pointerType === "mouse") tip.style.display = "none";
+  });
 }
 
 /* ---------- chart (scatter over time, one y axis, per-mark tooltip) ---------- */
 let chartPts = [];
+function metricValue(value, selectedMetric = metric) {
+  if (selectedMetric === "output_tokens") return fmtTok(value);
+  if (selectedMetric === "duration_s") return `${fmt1(value)} seconds`;
+  return `${fmt1(value)} tokens per second`;
+}
+function requestPointLabel(r) {
+  if (r.kind === "error") return `${r.model || "unknown model"}, failed request at ${fmtTime(r.ts)}: ${r.error || "no error message"}`;
+  return `${r.model || "unknown model"}, ${metricLabel[metric]} ${metricValue(r[metric])}, ${fmtTime(r.ts)}, ${r.host || "unknown host"}`;
+}
+function renderRequestTip(best) {
+  const r = best.r;
+  return `<div class="t-model"><span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</div>`
+    + `<div class="row"><span>${esc(KINDNAME[r.kind]||r.kind)} · ${esc(r.host||"")}</span><b>${fmtTime(r.ts)}</b></div>`
+    + `<div class="row"><span>tokens in / out</span><b>${fmtTok(r.input_tokens)} / ${fmtTok(r.output_tokens)}</b></div>`
+    + (r.cache_read_tokens ? `<div class="row"><span>cache read</span><b>${fmtTok(r.cache_read_tokens)}</b></div>` : "")
+    + (r.reasoning_tokens ? `<div class="row"><span>reasoning</span><b>${fmtTok(r.reasoning_tokens)}</b></div>` : "")
+    + `<div class="row"><span>duration</span><b>${fmt1(r.duration_s)}s</b></div>`
+    + `<div class="row"><span>speed</span><b>${fmt1(r.tps)} tok/s</b></div>`
+    + (r.ttft_s ? `<div class="row"><span>TTFT</span><b>${fmt1(r.ttft_s)}s</b></div>` : "")
+    + (r.device ? `<div class="row"><span>served by</span><b>${esc(r.device)}</b></div>` : "")
+    + `<div class="row"><span>conversation</span><b>${esc(shortSess(r.session_title || r.session_id))}</b></div>`
+    + (r.error ? `<div class="row"><span style="color:var(--critical)">error</span><b>${esc(String(r.error).slice(0,60))}</b></div>` : "");
+}
 function renderChart(rs) {
   const svg = $("chart");
   const W = svg.clientWidth || 900, H = 260, padL = 46, padR = 12, padT = 10, padB = 22;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const [t0, t1] = curWin;
-  const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0);
+  const candidates = rs.filter(r =>
+    r.kind === "error" || (["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0)
+  );
+  const sampled = downsampleRecords(candidates, SVG_POINT_LIMIT, [metric]);
+  const pts = sampled.filter(r => r.kind !== "error");
+  const errors = sampled.filter(r => r.kind === "error");
+  const activeIndex = activeChartIndex("chart", sampled.length);
   const ymax = Math.max(1, ...pts.map(r => r[metric])) * 1.08;
   const x = ts => padL + (ts - t0) / (t1 - t0) * (W - padL - padR);
   const y = v => padT + (1 - v/ymax) * (H - padT - padB);
@@ -434,8 +891,9 @@ function renderChart(rs) {
     }
     for (const r of list) {
       const cx = x(r.ts), cy = y(r[metric]);
+      const index = chartPts.length;
       chartPts.push({ cx, cy, r });
-      dots += `<circle cx="${cx}" cy="${cy}" r="4" fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>`;
+      dots += `<circle ${chartMarkAttributes("chart", index, activeIndex, requestPointLabel(r), `request:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="4" fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>`;
     }
     if (labelable.includes(m)) {
       const last = list[list.length - 1];
@@ -448,57 +906,43 @@ function renderChart(rs) {
   }
   // Failed requests: × marks along the baseline in the critical status color,
   // hoverable like any point (never colored as a series).
-  for (const r of rs.filter(r => r.kind === "error")) {
+  for (const r of errors) {
     const cx = x(r.ts), cy = y(0) - 7;
+    const index = chartPts.length;
     chartPts.push({ cx, cy, r });
-    g += `<path d="M${cx-4},${cy-4} L${cx+4},${cy+4} M${cx-4},${cy+4} L${cx+4},${cy-4}" stroke="var(--critical)" stroke-width="2" stroke-linecap="round"/>`;
+    g += `<path ${chartMarkAttributes("chart", index, activeIndex, requestPointLabel(r), `request:${stableRecordKey(r)}`)} d="M${cx-4},${cy-4} L${cx+4},${cy+4} M${cx-4},${cy+4} L${cx+4},${cy-4}" stroke="var(--critical)" stroke-width="2" stroke-linecap="round"/>`;
   }
   g += dots + labels;
   if (!pts.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no requests in range</text>`;
-  svg.innerHTML = g;
   $("charttitle").textContent = metricLabel[metric] + " per request";
+  setSvgContent(
+    svg, "chart", $("charttitle").textContent,
+    "Per-request metric over time, colored by model, with failed requests marked at the baseline.", g
+  );
   const models = [...new Set(pts.map(p => p.model).filter(Boolean))];
   $("legend").innerHTML = models.map(m =>
-    `<span class="chip mchip${m === modelFilter ? " active" : ""}" data-model="${esc(m)}" style="border:0;padding:0"><span class="sw" style="background:${colorFor(m)}"></span>${esc(m)}</span>`).join("");
+    `<button class="chip mchip${m === modelFilter ? " active" : ""}" type="button" data-model="${esc(m)}" ${focusKeyAttribute("chart-model", m)} aria-pressed="${m === modelFilter}" style="border:0;padding:0"><span class="sw" style="background:${colorFor(m)}"></span>${esc(m)}</button>`).join("");
 }
-$("chartwrap").addEventListener("mousemove", ev => {
-  const svg = $("chart"), rect = svg.getBoundingClientRect();
-  const sx = (ev.clientX - rect.left) * (svg.viewBox.baseVal.width / rect.width);
-  const sy = (ev.clientY - rect.top) * (260 / rect.height);
-  let best = null, bd = 144; /* 12px hit radius */
-  for (const p of chartPts) {
-    const d = (p.cx-sx)**2 + (p.cy-sy)**2;
-    if (d < bd) { bd = d; best = p; }
-  }
-  const tip = $("tooltip");
-  if (!best) { tip.style.display = "none"; return; }
-  const r = best.r;
-  tip.innerHTML = `<div class="t-model"><span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</div>`
-    + `<div class="row"><span>${esc(KINDNAME[r.kind]||r.kind)} · ${esc(r.host||"")}</span><b>${fmtTime(r.ts)}</b></div>`
-    + `<div class="row"><span>tokens in / out</span><b>${fmtTok(r.input_tokens)} / ${fmtTok(r.output_tokens)}</b></div>`
-    + (r.cache_read_tokens ? `<div class="row"><span>cache read</span><b>${fmtTok(r.cache_read_tokens)}</b></div>` : "")
-    + (r.reasoning_tokens ? `<div class="row"><span>reasoning</span><b>${fmtTok(r.reasoning_tokens)}</b></div>` : "")
-    + `<div class="row"><span>duration</span><b>${fmt1(r.duration_s)}s</b></div>`
-    + `<div class="row"><span>speed</span><b>${fmt1(r.tps)} tok/s</b></div>`
-    + (r.ttft_s ? `<div class="row"><span>TTFT</span><b>${fmt1(r.ttft_s)}s</b></div>` : "")
-    + (r.device ? `<div class="row"><span>served by</span><b>${esc(r.device)}</b></div>` : "")
-    + `<div class="row"><span>conversation</span><b>${esc(shortSess(r.session_title || r.session_id))}</b></div>`
-    + (r.error ? `<div class="row"><span style="color:var(--critical)">error</span><b>${esc(String(r.error).slice(0,60))}</b></div>` : "");
-  tip.style.display = "block";
-  const wrapRect = $("chartwrap").getBoundingClientRect();
-  let lx = ev.clientX - wrapRect.left + 14, ly = ev.clientY - wrapRect.top + 10;
-  if (lx + 200 > wrapRect.width) lx -= 220;
-  tip.style.left = lx + "px"; tip.style.top = ly + "px";
-});
-$("chartwrap").addEventListener("mouseleave", () => $("tooltip").style.display = "none");
+attachChartInspector("chartwrap", "tooltip", () => chartPts, renderRequestTip);
 
 /* ---------- token volume (time bins stacked by model) ---------- */
 let volMode = "out";
 let volBins = [];
 function tokVal(r) { return volMode === "out" ? (r.output_tokens || 0) : (r.input_tokens || 0) + (r.output_tokens || 0); }
+function volumeColor(model) { return model === "Other" ? "var(--other)" : colorFor(model); }
 function roundedTopRect(x, y, w, h, r) {
   r = Math.min(r, w / 2, h);
   return `M${x},${y + h} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + w - r},${y} Q${x + w},${y} ${x + w},${y + r} L${x + w},${y + h} Z`;
+}
+function volumeBinLabel(bin) {
+  const models = [...bin.parts].reverse().map(([model, value]) => `${model} ${fmtTok(value)}`).join(", ");
+  return `${fmtTime(bin.t)} to ${fmtTime(bin.t + bin.binSec)}, total ${fmtTok(bin.total)} tokens: ${models}`;
+}
+function renderVolumeTip(bin) {
+  const rows = [...bin.parts].reverse().map(([m, v]) =>
+    `<div class="row"><span><span class="msw" style="background:${volumeColor(m)}"></span>${esc(m.length > 30 ? m.slice(0,29) + "…" : m)}</span><b>${fmtTok(v)}</b></div>`).join("");
+  return `<div class="t-model">${fmtTime(bin.t)} – ${fmtTime(bin.t + bin.binSec)}</div>`
+    + rows + `<div class="row" style="margin-top:3px"><span>total</span><b>${fmtTok(bin.total)}</b></div>`;
 }
 function renderVolume(rs) {
   const svg = $("volchart");
@@ -506,18 +950,22 @@ function renderVolume(rs) {
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const [t0, t1] = curWin;
   const span = t1 - t0;
-  const binSec = span <= 2*3600 ? 120 : span <= 8*3600 ? 600 : span <= 36*3600 ? 1800
-               : span <= 8*86400 ? 7200 : 86400;
+  const baseBinSec = span <= 2*3600 ? 120 : span <= 8*3600 ? 600 : span <= 36*3600 ? 1800
+                   : span <= 8*86400 ? 7200 : 86400;
+  const binSec = Math.max(baseBinSec, Math.ceil(span / MAX_VOLUME_BINS));
   const nbins = Math.ceil(span / binSec);
   const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && tokVal(r) > 0);
   const bins = Array.from({length: nbins}, () => new Map());
   for (const r of pts) {
     const i = Math.min(Math.floor((r.ts - t0) / binSec), nbins - 1);
     if (i < 0) continue;
-    const key = r.model || "?";
+    const model = r.model || "?";
+    colorFor(model);
+    const key = slotMap[model] >= 0 ? model : "Other";
     bins[i].set(key, (bins[i].get(key) || 0) + tokVal(r));
   }
   const totals = bins.map(b => [...b.values()].reduce((a,v) => a+v, 0));
+  const activeIndex = activeChartIndex("volchart", bins.filter(bin => bin.size).length);
   const ymax = Math.max(1, ...totals) * 1.08;
   const y = v => padT + (1 - v/ymax) * (H - padT - padB);
   const plotW = W - padL - padR, barSlot = plotW / nbins;
@@ -540,6 +988,12 @@ function renderVolume(rs) {
     if (!bins[i].size) continue;
     const bx = padL + i * barSlot + (barSlot - barW) / 2;
     const parts = [...bins[i].entries()].sort((a,b) => slotOf(a[0]) - slotOf(b[0]) || a[0].localeCompare(b[0]));
+    const total = [...parts].reduce((sum, [, value]) => sum + value, 0);
+    const bin = {
+      x0: bx - 1, x1: bx + barW + 1, cx: bx + barW / 2, cy: y(total),
+      t: t0 + i * binSec, binSec, parts, total
+    };
+    const pointIndex = volBins.length;
     let cum = 0;
     parts.forEach(([m, v], idx) => {
       const yTop = y(cum + v), yBot = y(cum);
@@ -547,59 +1001,65 @@ function renderVolume(rs) {
       const gap = top ? 0 : 2;                      /* 2px surface gap between segments */
       const h = Math.max(yBot - yTop - gap, 1);
       g += top
-        ? `<path d="${roundedTopRect(bx, yTop, barW, h, 3)}" fill="${colorFor(m)}"/>`
-        : `<rect x="${bx}" y="${yTop + gap}" width="${barW}" height="${h}" fill="${colorFor(m)}"/>`;
+        ? `<path ${chartMarkAttributes("volchart", pointIndex, activeIndex, volumeBinLabel(bin), `volume:${bin.t}`)} d="${roundedTopRect(bx, yTop, barW, h, 3)}" fill="${volumeColor(m)}"/>`
+        : `<rect x="${bx}" y="${yTop + gap}" width="${barW}" height="${h}" fill="${volumeColor(m)}"/>`;
       cum += v;
     });
-    volBins.push({ x0: bx - 1, x1: bx + barW + 1, t: t0 + i * binSec, binSec, parts, total: cum });
+    volBins.push(bin);
   }
   if (!volBins.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no tokens in range</text>`;
-  svg.innerHTML = g;
-  const models = [...new Set(pts.map(p => p.model).filter(Boolean))].sort((a,b) => slotOf(a) - slotOf(b));
-  $("vollegend").innerHTML = models.map(m =>
-    `<span class="mchip${m === modelFilter ? " active" : ""}" data-model="${esc(m)}" style="display:inline-flex;align-items:center;gap:5px"><span class="sw" style="width:9px;height:9px;border-radius:3px;display:inline-block;background:${colorFor(m)}"></span>${esc(m)}</span>`).join("");
+  setSvgContent(
+    svg, "volchart", "Token volume over time",
+    "Token totals in time buckets, stacked and colored by model.", g
+  );
+  const models = [...new Set(bins.flatMap(bin => [...bin.keys()]))].sort((a,b) => slotOf(a) - slotOf(b));
+  $("vollegend").innerHTML = models.map(m => m === "Other"
+    ? `<span class="aggregate-chip" title="Aggregated overflow models"><span class="sw" style="width:9px;height:9px;border-radius:3px;display:inline-block;background:${volumeColor(m)}"></span>Other</span>`
+    : `<button class="mchip${m === modelFilter ? " active" : ""}" type="button" data-model="${esc(m)}" ${focusKeyAttribute("volume-model", m)} aria-pressed="${m === modelFilter}" style="display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:inherit;font:inherit"><span class="sw" style="width:9px;height:9px;border-radius:3px;display:inline-block;background:${volumeColor(m)}"></span>${esc(m)}</button>`).join("");
 }
-$("volwrap").addEventListener("mousemove", ev => {
-  const svg = $("volchart"), rect = svg.getBoundingClientRect();
-  const sx = (ev.clientX - rect.left) * (svg.viewBox.baseVal.width / rect.width);
-  const bin = volBins.find(b => sx >= b.x0 && sx <= b.x1);
-  const tip = $("voltip");
-  if (!bin) { tip.style.display = "none"; return; }
-  const rows = [...bin.parts].reverse().map(([m, v]) =>
-    `<div class="row"><span><span class="msw" style="background:${colorFor(m)}"></span>${esc(m.length > 30 ? m.slice(0,29) + "…" : m)}</span><b>${fmtTok(v)}</b></div>`).join("");
-  tip.innerHTML = `<div class="t-model">${fmtTime(bin.t)} – ${fmtTime(bin.t + bin.binSec)}</div>`
-    + rows + `<div class="row" style="margin-top:3px"><span>total</span><b>${fmtTok(bin.total)}</b></div>`;
-  tip.style.display = "block";
-  const wrapRect = $("volwrap").getBoundingClientRect();
-  let lx = ev.clientX - wrapRect.left + 14, ly = ev.clientY - wrapRect.top + 10;
-  if (lx + 240 > wrapRect.width) lx -= 260;
-  tip.style.left = lx + "px"; tip.style.top = ly + "px";
-});
-$("volwrap").addEventListener("mouseleave", () => $("voltip").style.display = "none");
+attachChartInspector("volwrap", "voltip", () => volBins, renderVolumeTip, true);
 $("volmode").addEventListener("click", ev => {
   const b = ev.target.closest("button"); if (!b) return;
   volMode = b.dataset.v;
-  for (const x of $("volmode").children) x.classList.toggle("on", x === b);
+  syncPressedGroup($("volmode"), b);
   renderAll();
 });
 
 /* ---------- MoA turn waterfall ---------- */
+function associateMoARecords(turns, refs) {
+  const byRoot = new Map();
+  const associations = new Map(turns.map(turn => [turn, []]));
+  for (const turn of turns) {
+    const root = rootOf(turn);
+    if (!byRoot.has(root)) byRoot.set(root, []);
+    byRoot.get(root).push(turn);
+  }
+  for (const candidates of byRoot.values()) candidates.sort((a, b) => a.ts - b.ts);
+  for (const record of refs) {
+    const candidates = byRoot.get(rootOf(record)) || byRoot.get(record.session_id);
+    if (!candidates?.length) continue;
+    let low = 0, high = candidates.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (candidates[middle].ts < record.ts) low = middle + 1;
+      else high = middle;
+    }
+    const before = low > 0 ? candidates[low - 1] : null;
+    const after = low < candidates.length ? candidates[low] : null;
+    const turn = !before ? after : !after ? before
+      : Math.abs(before.ts - record.ts) <= Math.abs(after.ts - record.ts) ? before : after;
+    if (turn && Math.abs(turn.ts - record.ts) < (turn.duration_s || 0) + 120) {
+      associations.get(turn).push(record);
+    }
+  }
+  return associations;
+}
 function renderWaterfall(rs) {
   const turns = rs.filter(r => r.kind === "moa_turn" && r.duration_s > 0);
   if (!turns.length) { $("waterfall").innerHTML = '<div class="empty">no MoA turns in range</div>'; return; }
   const refs = rs.filter(r => (r.kind === "moa_ref" || r.kind === "moa_agg"));
-  // Assign each ref/agg record to the nearest turn in its session (trace and
-  // hook records are written within seconds of each other at turn end).
-  const byTurn = new Map(turns.map(t => [t, []]));
-  for (const r of refs) {
-    let best = null, bd = Infinity;
-    for (const t of turns) {
-      if (t.session_id !== r.session_id) continue;
-      const d = Math.abs(t.ts - r.ts);
-      if (d < bd && d < (t.duration_s || 0) + 120) { bd = d; best = t; }
-    }
-    if (best) byTurn.get(best).push(r);
-  }
+  // Index candidates by conversation root and binary-search nearest time.
+  const byTurn = associateMoARecords(turns, refs);
   const shown = turns.slice(-6).reverse();
   $("waterfall").innerHTML = shown.map(t => {
     const mine = byTurn.get(t) || [];
@@ -648,7 +1108,11 @@ function renderHostLine(svgId, recs, field, hosts) {
   }
   g += `<line x1="${padL}" y1="${y(0)}" x2="${W-padR}" y2="${y(0)}" stroke="var(--axis)" stroke-width="1"/>`;
   for (const h of hosts) {
-    const list = recs.filter(r => r.host === h && r[field] != null).sort((a,b) => a.ts - b.ts);
+    const list = downsampleRecords(
+      recs.filter(r => r.host === h && r[field] != null).sort((a,b) => a.ts - b.ts),
+      SERIES_POINT_LIMIT,
+      [field]
+    );
     if (!list.length) continue;
     const col = hostColor(h, hosts);
     if (list.length > 1) {
@@ -659,10 +1123,18 @@ function renderHostLine(svgId, recs, field, hosts) {
        + `<text x="${Math.min(x(last.ts)+6, W-8)}" y="${Math.max(y(last[field])-6, 10)}" text-anchor="${x(last.ts) > W-90 ? "end" : "start"}" font-size="10" fill="var(--ink-2)" paint-order="stroke" stroke="var(--surface-1)" stroke-width="3">${Math.round(last[field]*10)/10}</text>`;
   }
   if (!recs.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">no host samples yet</text>`;
-  svg.innerHTML = g;
+  const title = field === "cpu_load" ? "CPU load by host" : "Memory use by host";
+  const description = field === "cpu_load"
+    ? "One-minute CPU load over the selected time range, with one line per host."
+    : "Memory used in gigabytes over the selected time range, with one line per host.";
+  setSvgContent(svg, svgId, title, description, g);
 }
 function renderHosts(rs) {
-  const recs = rs.filter(r => r.kind === "host_stats");
+  const recs = downsampleRecords(
+    rs.filter(r => r.kind === "host_stats"),
+    SVG_POINT_LIMIT,
+    ["cpu_load", "mem_used_gb"]
+  );
   const hosts = [...new Set(recs.map(r => r.host).filter(Boolean))].sort();
   $("hostlegend").innerHTML = hosts.map(h =>
     `<span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--ink-2);margin-left:10px"><span style="width:9px;height:9px;border-radius:3px;background:${hostColor(h, hosts)}"></span>${esc(h)}</span>`).join("");
@@ -685,6 +1157,14 @@ function renderCtx(rs) {
     byConvo.get(root).push(r);
   }
   const convos = [...byConvo.entries()].sort((a,b) => Math.max(...b[1].map(r=>r.ts)) - Math.max(...a[1].map(r=>r.ts))).slice(0, 8);
+  const perConversationLimit = Math.floor(SVG_POINT_LIMIT / Math.max(convos.length, 1));
+  const renderedConvos = convos.map(([root, source], ci) => [
+    root,
+    downsampleRecords([...source].sort((a,b) => a.ts - b.ts), perConversationLimit, ["input_tokens"]),
+    ci
+  ]);
+  const renderedCount = renderedConvos.reduce((total, [, list]) => total + list.length, 0);
+  const activeIndex = activeChartIndex("ctxchart", renderedCount);
   const ymax = Math.max(1, ...pts.map(r => r.input_tokens)) * 1.08;
   const x = ts => padL + (ts - t0) / (t1 - t0) * (W - padL - padR);
   const y = v => padT + (1 - v/ymax) * (H - padT - padB);
@@ -700,22 +1180,26 @@ function renderCtx(rs) {
   }
   g += `<line x1="${padL}" y1="${y(0)}" x2="${W-padR}" y2="${y(0)}" stroke="var(--axis)" stroke-width="1"/>`;
   ctxPts = [];
-  convos.forEach(([root, list], ci) => {
-    list.sort((a,b) => a.ts - b.ts);
+  renderedConvos.forEach(([root, list, ci]) => {
     const op = ci === 0 ? 0.95 : 0.45;  // newest conversation highlighted
     if (list.length > 1) {
       g += `<polyline points="${list.map(r => `${x(r.ts).toFixed(1)},${y(r.input_tokens).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--s1)" stroke-width="2" opacity="${op}" stroke-linejoin="round"/>`;
     }
     for (const r of list) {
       const cx = x(r.ts), cy = y(r.input_tokens);
+      const index = ctxPts.length;
       ctxPts.push({ cx, cy, r });
-      g += `<circle cx="${cx}" cy="${cy}" r="3.5" fill="var(--s1)" opacity="${op}" stroke="var(--surface-1)" stroke-width="2"/>`;
+      const label = `${shortSess(r.session_title || r.session_id)}, ${fmtTok(r.input_tokens)} input tokens, ${fmtTime(r.ts)}, ${r.model || "unknown model"}`;
+      g += `<circle ${chartMarkAttributes("ctxchart", index, activeIndex, label, `context:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="3.5" fill="var(--s1)" opacity="${op}" stroke="var(--surface-1)" stroke-width="2"/>`;
     }
   });
   if (!pts.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no requests in range</text>`;
-  svg.innerHTML = g;
+  setSvgContent(
+    svg, "ctxchart", "Context growth by conversation",
+    "Input tokens per call over time, with one line per recent conversation.", g
+  );
 }
-attachHover("ctxwrap", "ctxtip", () => ctxPts, best => {
+attachChartInspector("ctxwrap", "ctxtip", () => ctxPts, best => {
   const r = best.r;
   return `<div class="t-model">${esc(shortSess(r.session_title || r.session_id))}</div>`
     + `<div class="row"><span>${fmtTime(r.ts)}</span><b>${esc((r.model||"?").slice(0,26))}</b></div>`
@@ -729,8 +1213,21 @@ function renderEff(rs) {
   const svg = $("effchart");
   const W = svg.clientWidth || 600, H = 220, padL = 48, padR = 12, padT = 10, padB = 20;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r.duration_s > 0 && r.output_tokens > 0);
-  if (!pts.length) { svg.innerHTML = `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no requests in range</text>`; effPts = []; return; }
+  const pts = downsampleRecords(
+    rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r.duration_s > 0 && r.output_tokens > 0),
+    SVG_POINT_LIMIT,
+    ["duration_s", "output_tokens", "tps"]
+  );
+  const activeIndex = activeChartIndex("effchart", pts.length);
+  if (!pts.length) {
+    setSvgContent(
+      svg, "effchart", "Request efficiency",
+      "Request duration versus output tokens, colored by model, with constant tokens-per-second guide curves.",
+      `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no requests in range</text>`
+    );
+    effPts = [];
+    return;
+  }
   const xmin = Math.max(0.3, Math.min(...pts.map(r => r.duration_s)) * 0.8);
   const xmax = Math.max(...pts.map(r => r.duration_s)) * 1.3;
   const ymax = Math.max(...pts.map(r => r.output_tokens)) * 1.1;
@@ -765,12 +1262,17 @@ function renderEff(rs) {
   effPts = [];
   for (const r of pts) {
     const cx = x(r.duration_s), cy = y(r.output_tokens);
+    const index = effPts.length;
     effPts.push({ cx, cy, r });
-    g += `<circle cx="${cx}" cy="${cy}" r="4" fill="${colorFor(r.model)}" stroke="var(--surface-1)" stroke-width="2"/>`;
+    const label = `${r.model || "unknown model"}, ${fmt1(r.duration_s)} seconds, ${fmtTok(r.output_tokens)} output tokens, ${fmt1(r.tps)} tokens per second`;
+    g += `<circle ${chartMarkAttributes("effchart", index, activeIndex, label, `efficiency:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="4" fill="${colorFor(r.model)}" stroke="var(--surface-1)" stroke-width="2"/>`;
   }
-  svg.innerHTML = g;
+  setSvgContent(
+    svg, "effchart", "Request efficiency",
+    "Request duration versus output tokens, colored by model, with constant tokens-per-second guide curves.", g
+  );
 }
-attachHover("effwrap", "efftip", () => effPts, best => {
+attachChartInspector("effwrap", "efftip", () => effPts, best => {
   const r = best.r;
   return `<div class="t-model"><span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</div>`
     + `<div class="row"><span>${esc(KINDNAME[r.kind]||r.kind)} · ${fmtTime(r.ts)}</span><b>${fmt1(r.tps)} tok/s</b></div>`
@@ -780,21 +1282,29 @@ attachHover("effwrap", "efftip", () => effPts, best => {
 });
 
 /* ---------- live pool strip (which models are loaded right now, and where) ---------- */
-function loadedNow() {
+function loadedNow(rs) {
   // pool_status snapshots arrive every ~30s; anything older than 3 min is stale.
   const cutoff = Date.now()/1000 - 180;
   const map = new Map();
-  for (const r of records) {
+  for (const r of rs) {
     if (r.kind === "pool_status" && r.ts >= cutoff && r.model) map.set(r.model, r.device);
   }
   return map;
 }
-function renderPool() {
-  const pool = loadedNow();
-  if (!pool.size) { $("poolnow").innerHTML = ""; return; }
+function renderPool(rs) {
+  const pool = loadedNow(rs);
+  if (!pool.size) {
+    const guidance = hostFilter
+      ? "No current pool data for the selected host. Try all hosts or widen the time range."
+      : textFilter || kindFilter || errorsOnly
+        ? "No current pool data matches active filters. Clear filters or widen the time range."
+        : "No current pool data. Widen the time range to load a recent pool snapshot.";
+    $("poolnow").innerHTML = `<div class="empty">${guidance}</div>`;
+    return;
+  }
   $("poolnow").innerHTML = `<span style="font-weight:600;color:var(--ink-2)">pool now:</span>` +
     [...pool.entries()].sort().map(([m, d]) =>
-      `<span class="chip mchip${m === modelFilter ? " active" : ""}" data-model="${esc(m)}"><span class="msw" style="background:${colorFor(m)}"></span>${esc(m)}${d ? ` <span style="color:var(--ink-3)">@ ${esc(d)}</span>` : ""}</span>`).join("");
+      `<button class="chip mchip${m === modelFilter ? " active" : ""}" type="button" data-model="${esc(m)}" ${focusKeyAttribute("pool-model", m)} aria-pressed="${m === modelFilter}"><span class="msw" style="background:${colorFor(m)}"></span>${esc(m)}${d ? ` <span style="color:var(--ink-3)">@ ${esc(d)}</span>` : ""}</button>`).join("");
 }
 
 /* ---------- per-model variance (range band · median tick · latest dot) ---------- */
@@ -817,10 +1327,10 @@ function renderVariance(rs) {
   const gmax = Math.max(...stats.map(s => s.max)) * 1.04 || 1;
   const pc = v => (v / gmax * 100).toFixed(2) + "%";
   const fmtV = metric === "output_tokens" ? fmtTok : fmt1;
-  const pool = loadedNow();
+  const pool = loadedNow(rs);
   $("variance").innerHTML = stats.map(s => `
     <div class="vrow"${pool.size && !pool.has(s.m) && s.m !== "test" && s.m !== "default" ? ' style="opacity:.55"' : ""}>
-      <div class="vname" data-model="${esc(s.m)}" title="${esc(s.m)}${pool.size ? (pool.has(s.m) ? " — loaded @ " + (pool.get(s.m) || "?") : " — not currently loaded") : ""} — click to filter"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}${pool.has(s.m) ? "" : pool.size ? ' <span class="chip" style="font-size:9.5px">unloaded</span>' : ""}</div>
+      <button class="vname" type="button" data-model="${esc(s.m)}" ${focusKeyAttribute("variance-model", s.m)} aria-pressed="${s.m === modelFilter}" title="${esc(s.m)}${pool.size ? (pool.has(s.m) ? " — loaded @ " + (pool.get(s.m) || "?") : " — not currently loaded") : ""} — filter by model"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}${pool.has(s.m) ? "" : pool.size ? ' <span class="chip" style="font-size:9.5px">unloaded</span>' : ""}</button>
       <div class="vtrack">
         <div class="vband" style="left:${pc(s.min)};width:${(Math.max(s.max - s.min, 0) / gmax * 100).toFixed(2)}%"></div>
         <div class="vtick" style="left:${pc(s.med)}"></div>
@@ -883,11 +1393,13 @@ function renderConvos(rs) {
       `<span style="width:${(v/outSum*100).toFixed(2)}%;background:${colorFor(m)}" title="${esc(m)}: ${fmtTok(v)} out (${Math.round(v/outSum*100)}%)"></span>`).join("") + `</div>` : "";
     const focused = convoFilter && convoFilter.root === root;
     html += `<div class="convo${focused ? " focused" : ""}">
-      <div class="head" data-root="${esc(root)}">
-        <span class="title">${esc(title)}</span>
-        <span class="chip focusbtn${focused ? " active" : ""}" data-root="${esc(root)}" data-label="${esc(title)}">${focused ? "focused ✕" : "focus"}</span>
-        <span class="chip host">${esc(host)}</span>
-        <span class="meta">${nCalls} calls · ${fmtTok(inT)} in · ${fmtTok(outT)} out${(c => c > 0 ? ` · $${c.toFixed(4)}` : "")(Math.max(0, ...rl.map(r => r.cost_usd || 0)))} · ${fmtTime(Math.max(...rl.map(r=>r.ts)))}</span>
+      <div class="convo-controls">
+        <button type="button" class="head" data-root="${esc(root)}" ${focusKeyAttribute("convo-toggle", root)} aria-expanded="${open}">
+          <span class="title">${esc(title)}</span>
+          <span class="chip host">${esc(host)}</span>
+          <span class="meta">${nCalls} calls · ${fmtTok(inT)} in · ${fmtTok(outT)} out${(c => c > 0 ? ` · $${c.toFixed(4)}` : "")(Math.max(0, ...rl.map(r => r.cost_usd || 0)))} · ${fmtTime(Math.max(...rl.map(r=>r.ts)))}</span>
+        </button>
+        <button class="chip focusbtn${focused ? " active" : ""}" type="button" data-root="${esc(root)}" data-label="${esc(title)}" ${focusKeyAttribute("convo-focus", root)} aria-pressed="${focused}">${focused ? "focused ✕" : "focus"}</button>
       </div>
       ${strip}
       ${open ? `<div class="scroll-x"><table>
@@ -914,21 +1426,89 @@ function renderConvos(rs) {
 }
 
 /* ---------- live feed ---------- */
+const FEED_LIMIT = 300;
+const ERROR_LIMIT = 20;
+const NUMERIC_SORTS = new Set(["ts", "input_tokens", "output_tokens", "duration_s", "tps"]);
+function stableRecordKey(r) {
+  if (r.id != null) return String(r.id);
+  return [r.ts || 0, r.host || "", r.kind || "", r.model || "", r.session_id || "", r.error || ""].join("\u0000");
+}
+function compareFeedRecords(a, b) {
+  const { key, direction } = feedSort;
+  let cmp;
+  if (NUMERIC_SORTS.has(key)) {
+    cmp = (Number(a[key]) || 0) - (Number(b[key]) || 0);
+  } else {
+    cmp = String(a[key] || "").localeCompare(String(b[key] || ""));
+  }
+  if (cmp) return direction === "asc" ? cmp : -cmp;
+  if (key !== "ts" && a.ts !== b.ts) return (Number(b.ts) || 0) - (Number(a.ts) || 0);
+  return stableRecordKey(a).localeCompare(stableRecordKey(b));
+}
+function sortedFeedRows(rs) {
+  return rs
+    .filter(r => !["subagent_stop", "host_stats", "pool_status"].includes(r.kind))
+    .slice()
+    .sort(compareFeedRecords);
+}
+function filtersAreActive() {
+  return Boolean(hostFilter || textFilter || kindFilter || errorsOnly || convoFilter || modelFilter);
+}
+function emptyMessage(subject) {
+  return filtersAreActive() ? `no ${subject} match active filters` : `no ${subject} in selected range`;
+}
 function renderFeed(rs) {
-  const rows = rs.filter(r => !["subagent_stop", "host_stats", "pool_status"].includes(r.kind)).slice(-300).reverse();
-  if (!rows.length) { $("feed").innerHTML = '<tr><td colspan="8" class="empty">no records in range</td></tr>'; return; }
-  $("feed").innerHTML = rows.map(r => `
-    <tr data-root="${esc(rootOf(r) || "")}" data-label="${esc(r.session_title || "")}">
+  const allRows = sortedFeedRows(rs);
+  const rows = allRows.slice(0, FEED_LIMIT);
+  $("feedcount").textContent = `showing ${fmtInt(rows.length)} of ${fmtInt(allRows.length)}${allRows.length > FEED_LIMIT ? ` · limited to ${FEED_LIMIT}` : ""}`;
+  for (const button of document.querySelectorAll("#feedwrap [data-sort]")) {
+    const active = button.dataset.sort === feedSort.key;
+    button.classList.toggle("active", active);
+    button.closest("th").setAttribute(
+      "aria-sort",
+      active ? (feedSort.direction === "asc" ? "ascending" : "descending") : "none"
+    );
+    const label = button.textContent.replace(/\s[↑↓]$/, "");
+    button.textContent = active ? `${label} ${feedSort.direction === "asc" ? "↑" : "↓"}` : label;
+  }
+  if (!rows.length) {
+    $("feed").innerHTML = `<tr><td colspan="8" class="empty">${emptyMessage("records")}</td></tr>`;
+    return;
+  }
+  $("feed").innerHTML = rows.map(r => {
+    const root = rootOf(r);
+    const focusControl = root
+      ? `<button class="chip feed-focus" type="button" data-root="${esc(root)}" data-label="${esc(r.session_title || "")}" ${focusKeyAttribute("feed", stableRecordKey(r))} aria-pressed="${Boolean(convoFilter && convoFilter.root === root)}" aria-label="${convoFilter && convoFilter.root === root ? "Clear" : "Focus"} conversation ${esc(r.session_title || shortSess(root))}" title="Filter by conversation ${esc(r.session_title || shortSess(root))}">focus</button>`
+      : "";
+    return `
+    <tr data-root="${esc(root || "")}" data-label="${esc(r.session_title || "")}">
       <td>${fmtTime(r.ts)}</td>
       <td><span class="chip host">${esc(r.host||"?")}</span></td>
       <td>${kindChip(r)}</td>
       <td class="model" title="${esc(r.model)} — ${esc(r.session_title || r.session_id)}${r.error ? " — " + esc(r.error) : ""}">
-        <span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</td>
+        ${focusControl} <span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</td>
       <td class="num">${fmtTok(r.input_tokens)}</td>
       <td class="num">${fmtTok(r.output_tokens)}</td>
       <td class="num">${fmt1(r.duration_s)}</td>
       <td class="num">${fmt1(r.tps)}</td>
-    </tr>`).join("");
+    </tr>`;
+  }).join("");
+}
+function renderErrors(rs) {
+  const allErrors = rs.filter(r => r.kind === "error").slice().sort((a, b) =>
+    (Number(b.ts) || 0) - (Number(a.ts) || 0) || stableRecordKey(a).localeCompare(stableRecordKey(b))
+  );
+  const shown = allErrors.slice(0, ERROR_LIMIT);
+  $("errorcount").textContent = `showing ${fmtInt(shown.length)} of ${fmtInt(allErrors.length)}${allErrors.length > ERROR_LIMIT ? ` · limited to ${ERROR_LIMIT}` : ""}`;
+  if (!shown.length) {
+    $("errorsfeed").innerHTML = `<div class="empty">${emptyMessage("errors")}</div>`;
+    return;
+  }
+  $("errorsfeed").innerHTML = shown.map(r => `
+    <div class="error-item">
+      <div><b>${fmtTime(r.ts)}</b> · ${esc(r.host || "?")} · ${esc(r.model || "?")} · ${esc(shortSess(r.session_title || r.session_id))}</div>
+      <div class="message">${esc(r.error || "request failed without an error message")}</div>
+    </div>`).join("");
 }
 
 /* ---------- top-level ---------- */
@@ -942,38 +1522,141 @@ function refreshHostOptions() {
   }
   sel.value = hostFilter;
 }
+let lastFilterStatusKey = null;
 function renderFilterChips() {
   const parts = [];
-  if (convoFilter) parts.push(`<span class="chip fchip" data-clear="convo" title="click to clear">convo: ${esc(convoFilter.label || shortSess(convoFilter.root))} ✕</span>`);
-  if (modelFilter) parts.push(`<span class="chip fchip" data-clear="model" title="click to clear">model: ${esc(modelFilter.length > 34 ? modelFilter.slice(0,33) + "…" : modelFilter)} ✕</span>`);
-  $("activefilters").innerHTML = parts.join("");
+  const summaries = [];
+  if (hostFilter) { summaries.push(`host ${hostFilter}`); parts.push(`<button class="chip fchip" type="button" data-clear="host" ${focusKeyAttribute("filter", "host")} title="Clear host filter">host: ${esc(hostFilter)} ✕</button>`); }
+  if (textFilter) { summaries.push(`search ${textFilter.slice(0, 32)}`); parts.push(`<button class="chip fchip" type="button" data-clear="text" ${focusKeyAttribute("filter", "text")} title="Clear search filter">search: ${esc(textFilter)} ✕</button>`); }
+  if (kindFilter) { summaries.push(`event ${KINDNAME[kindFilter] || kindFilter}`); parts.push(`<button class="chip fchip" type="button" data-clear="kind" ${focusKeyAttribute("filter", "kind")} title="Clear event filter">event: ${esc(KINDNAME[kindFilter] || kindFilter)} ✕</button>`); }
+  if (errorsOnly) { summaries.push("errors only"); parts.push(`<button class="chip fchip" type="button" data-clear="errors" ${focusKeyAttribute("filter", "errors")} title="Clear errors-only filter">errors only ✕</button>`); }
+  if (convoFilter) { summaries.push(`conversation ${(convoFilter.label || shortSess(convoFilter.root)).slice(0, 32)}`); parts.push(`<button class="chip fchip" type="button" data-clear="convo" ${focusKeyAttribute("filter", "convo")} title="Clear conversation filter">convo: ${esc(convoFilter.label || shortSess(convoFilter.root))} ✕</button>`); }
+  if (modelFilter) { summaries.push(`model ${modelFilter.slice(0, 32)}`); parts.push(`<button class="chip fchip" type="button" data-clear="model" ${focusKeyAttribute("filter", "model")} title="Clear model filter">model: ${esc(modelFilter.length > 34 ? modelFilter.slice(0,33) + "…" : modelFilter)} ✕</button>`); }
+  const markup = parts.join("");
+  if ($("activefilters").innerHTML !== markup) $("activefilters").innerHTML = markup;
+  const statusKey = JSON.stringify([hostFilter, textFilter, kindFilter, errorsOnly, convoFilter?.root || "", modelFilter || ""]);
+  if (statusKey !== lastFilterStatusKey) {
+    lastFilterStatusKey = statusKey;
+    $("filterstatus").textContent = summaries.length ? `Filters: ${summaries.join("; ")}.` : "Filters cleared.";
+  }
+  $("clearfilters").disabled = !parts.length;
 }
 $("activefilters").addEventListener("click", ev => {
   const c = ev.target.closest("[data-clear]"); if (!c) return;
-  if (c.dataset.clear === "convo") convoFilter = null; else modelFilter = null;
-  renderAll();
+  clearFilterFromControl(c.dataset.clear);
 });
-function renderAll() {
+function cancelPendingTextFilter() {
+  if (textFilterTimer != null) {
+    clearTimeout(textFilterTimer);
+    textFilterTimer = null;
+  }
+}
+function clearFilter(filter) {
+  if (filter === "host") { hostFilter = ""; $("hostsel").value = ""; }
+  else if (filter === "text") {
+    cancelPendingTextFilter();
+    textFilter = "";
+    $("searchfilter").value = "";
+  } else if (filter === "kind") { kindFilter = ""; $("kindfilter").value = ""; }
+  else if (filter === "errors") { errorsOnly = false; $("errorsonly").checked = false; }
+  else if (filter === "convo") convoFilter = null;
+  else if (filter === "model") modelFilter = null;
+}
+function clearFilterFromControl(filter) {
+  clearFilter(filter);
+  renderAll();
+  const targetId = {
+    host: "hostsel", text: "searchfilter", kind: "kindfilter", errors: "errorsonly",
+    convo: "searchfilter", model: "searchfilter"
+  }[filter] || "searchfilter";
+  $(targetId).focus({ preventScroll: true });
+}
+function clearAllFilters() {
+  cancelPendingTextFilter();
+  hostFilter = "";
+  textFilter = "";
+  kindFilter = "";
+  errorsOnly = false;
+  convoFilter = null;
+  modelFilter = null;
+  $("hostsel").value = "";
+  $("searchfilter").value = "";
+  $("kindfilter").value = "";
+  $("errorsonly").checked = false;
+  renderAll();
+}
+function textMatches(r) {
+  if (!textFilter) return true;
+  const searchable = [
+    r.model, r.session_id, r.parent_session_id, r.session_title, r.error, r.host
+  ].filter(value => value != null).join(" ").toLocaleLowerCase();
+  return searchable.includes(textFilter.toLocaleLowerCase());
+}
+function queueTextFilter(value) {
+  if (textFilterTimer != null) clearTimeout(textFilterTimer);
+  textFilterTimer = setTimeout(() => {
+    textFilterTimer = null;
+    textFilter = value.trim();
+    renderAll();
+  }, 250);
+}
+function filteredRecords() {
   curWin = getWindow();
-  refreshHostOptions();
-  renderFilterChips();
-  renderPool();
-  let rs = records.filter(inRange);
-  // host_stats / pool_status are machine-level — they bypass convo/model focus.
-  if (convoFilter) rs = rs.filter(r => ["host_stats","pool_status"].includes(r.kind) || rootOf(r) === convoFilter.root);
-  if (modelFilter) rs = rs.filter(r => ["host_stats","pool_status"].includes(r.kind) || r.model === modelFilter);
-  renderTiles(rs);
+  return records.filter(r => {
+    if (!inRange(r)) return false;
+    if (!textMatches(r)) return false;
+    if (kindFilter && r.kind !== kindFilter) return false;
+    if (errorsOnly && r.kind !== "error") return false;
+    // Machine telemetry follows host/time filters but intentionally bypasses
+    // conversation/model focus so host and pool diagnostics remain available.
+    if (["host_stats","pool_status"].includes(r.kind)) return true;
+    if (convoFilter && rootOf(r) !== convoFilter.root) return false;
+    if (modelFilter && r.model !== modelFilter) return false;
+    return true;
+  });
+}
+function renderCharts(rs) {
   renderChart(rs);
   renderVolume(rs);
-  renderVariance(rs);
-  renderWaterfall(rs);
-  renderHosts(rs);
-  renderCtx(rs);
-  renderEff(rs);
-  renderConvos(rs);
+}
+const diagnosticElements = [...document.querySelectorAll(".diagnostic")];
+function renderDiagnostic(detail, rs) {
+  const name = detail.dataset.diagnostic;
+  if (name === "pool") renderPool(rs);
+  else if (name === "moa") renderWaterfall(rs);
+  else if (name === "host") renderHosts(rs);
+  else if (name === "context") renderCtx(rs);
+  else if (name === "efficiency") renderEff(rs);
+  else if (name === "variance") renderVariance(rs);
+  else if (name === "conversations") renderConvos(rs);
+}
+function renderOpenDiagnostics(rs) {
+  for (const detail of diagnosticElements) {
+    if (detail.open) renderDiagnostic(detail, rs);
+  }
+}
+for (const detail of diagnosticElements) {
+  detail.addEventListener("toggle", () => {
+    if (detail.open) renderDiagnostic(detail, filteredRecords());
+  });
+}
+function renderAll() {
+  const focusKey = captureFocusKey();
+  const rs = filteredRecords();
+  refreshHostOptions();
+  renderFilterChips();
+  renderTiles(rs);
+  renderCharts(rs);
+  renderErrors(rs);
   renderFeed(rs);
+  renderOpenDiagnostics(rs);
+  restoreFocusKey(focusKey);
 }
 $("hostsel").addEventListener("change", () => { hostFilter = $("hostsel").value; renderAll(); });
+$("searchfilter").addEventListener("input", () => queueTextFilter($("searchfilter").value));
+$("kindfilter").addEventListener("change", () => { kindFilter = $("kindfilter").value; renderAll(); });
+$("errorsonly").addEventListener("change", () => { errorsOnly = $("errorsonly").checked; renderAll(); });
+$("clearfilters").addEventListener("click", clearAllFilters);
 for (const id of ["legend", "vollegend", "variance", "poolnow"]) {
   $(id).addEventListener("click", ev => {
     const c = ev.target.closest("[data-model]"); if (!c) return;
@@ -981,16 +1664,26 @@ for (const id of ["legend", "vollegend", "variance", "poolnow"]) {
     renderAll();
   });
 }
-$("feed").addEventListener("click", ev => {
-  const tr = ev.target.closest("tr[data-root]");
-  if (!tr || !tr.dataset.root) return;
-  convoFilter = convoFilter && convoFilter.root === tr.dataset.root ? null
-    : { root: tr.dataset.root, label: tr.dataset.label || null };
+function toggleConversationFilter(control) {
+  if (!control || !control.dataset.root) return;
+  convoFilter = convoFilter && convoFilter.root === control.dataset.root ? null
+    : { root: control.dataset.root, label: control.dataset.label || null };
   renderAll();
+}
+$("feed").addEventListener("click", ev => {
+  toggleConversationFilter(ev.target.closest(".feed-focus"));
+});
+$("feedwrap").addEventListener("click", ev => {
+  const button = ev.target.closest("[data-sort]");
+  if (!button) return;
+  const key = button.dataset.sort;
+  feedSort = feedSort.key === key
+    ? { key, direction: feedSort.direction === "asc" ? "desc" : "asc" }
+    : { key, direction: NUMERIC_SORTS.has(key) ? "desc" : "asc" };
+  renderFeed(filteredRecords());
 });
 $("rangesel").addEventListener("click", ev => {
   const b = ev.target.closest("button"); if (!b) return;
-  for (const x of $("rangesel").children) x.classList.toggle("on", x === b);
   if (b.dataset.h === "custom") {
     // Prefill with the current window, then wait for apply.
     const [a, z] = getWindow();
@@ -998,29 +1691,116 @@ $("rangesel").addEventListener("click", ev => {
     if (!$("custfrom").value) $("custfrom").value = toLocal(a);
     if (!$("custto").value) $("custto").value = toLocal(z);
     $("custrange").classList.add("show");
+    $("custbtn").setAttribute("aria-expanded", "true");
     return;
   }
+  syncPressedGroup($("rangesel"), b);
   $("custrange").classList.remove("show");
+  $("custbtn").setAttribute("aria-expanded", "false");
   rangeMode = b.dataset.day != null
     ? { type: "day", offset: Number(b.dataset.day) }
     : { type: "preset", hours: Number(b.dataset.h) };
+  setCustomRangeFeedback("");
   refetch();
 });
+function setCustomRangeFeedback(message, invalidFrom = false, invalidTo = false) {
+  const fromState = String(invalidFrom);
+  const toState = String(invalidTo);
+  if ($("custfrom").getAttribute("aria-invalid") !== fromState) {
+    $("custfrom").setAttribute("aria-invalid", fromState);
+  }
+  if ($("custto").getAttribute("aria-invalid") !== toState) {
+    $("custto").setAttribute("aria-invalid", toState);
+  }
+  if ($("custerror").textContent !== message) $("custerror").textContent = message;
+}
+function parseExactLocalDateTime(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!match) return null;
+  const [year, month, day, hour, minute, second] = [
+    match[1], match[2], match[3], match[4], match[5], match[6] || "0"
+  ].map(Number);
+  const date = new Date(0);
+  date.setFullYear(year, month - 1, day);
+  date.setHours(hour, minute, second, 0);
+  if (
+    date.getFullYear() !== year
+    || date.getMonth() !== month - 1
+    || date.getDate() !== day
+    || date.getHours() !== hour
+    || date.getMinutes() !== minute
+    || date.getSeconds() !== second
+  ) return null;
+  return date.getTime() / 1000;
+}
+function readCustomRange() {
+  const fromValue = $("custfrom").value;
+  const toValue = $("custto").value;
+  if (!fromValue && !toValue) {
+    setCustomRangeFeedback("Choose a start and end time.", true, true);
+    return null;
+  }
+  if (!fromValue) {
+    setCustomRangeFeedback("Choose a start time.", true, false);
+    return null;
+  }
+  if (!toValue) {
+    setCustomRangeFeedback("Choose an end time.", false, true);
+    return null;
+  }
+  const from = parseExactLocalDateTime(fromValue);
+  const to = parseExactLocalDateTime(toValue);
+  if (from === null && to === null) {
+    setCustomRangeFeedback("Enter valid start and end times.", true, true);
+    return null;
+  }
+  if (from === null) {
+    setCustomRangeFeedback("Enter a valid start time.", true, false);
+    return null;
+  }
+  if (to === null) {
+    setCustomRangeFeedback("Enter a valid end time.", false, true);
+    return null;
+  }
+  if (to <= from) {
+    setCustomRangeFeedback("End time must be after start time.", false, true);
+    return null;
+  }
+  setCustomRangeFeedback("");
+  return { from, to };
+}
+for (const id of ["custfrom", "custto"]) {
+  $(id).addEventListener("input", readCustomRange);
+}
 $("custapply").addEventListener("click", () => {
-  const from = new Date($("custfrom").value).getTime() / 1000;
-  const to = new Date($("custto").value).getTime() / 1000;
-  if (!isFinite(from) || !isFinite(to) || to <= from) return;
-  rangeMode = { type: "custom", from, to };
+  const range = readCustomRange();
+  if (!range) return;
+  rangeMode = { type: "custom", from: range.from, to: range.to };
+  syncPressedGroup($("rangesel"), $("custbtn"));
   refetch();
 });
 $("metricsel").addEventListener("click", ev => {
   const b = ev.target.closest("button"); if (!b) return;
   metric = b.dataset.m;
-  for (const x of $("metricsel").children) x.classList.toggle("on", x === b);
+  syncPressedGroup($("metricsel"), b);
   renderAll();
 });
-window.addEventListener("resize", () => { const rs = records.filter(inRange); renderChart(rs); renderVolume(rs); renderHosts(rs); renderCtx(rs); renderEff(rs); });
-refetch().then(connectSSE);
+window.addEventListener("resize", () => {
+  const rs = filteredRecords();
+  renderCharts(rs);
+  renderOpenDiagnostics(rs);
+});
+function startDashboard() {
+  // Prefer a history snapshot after the SSE subscription is live. If the
+  // handshake is slow, show fallback history, then refresh it once subscribed
+  // so events from the fallback window cannot fall through a startup gap.
+  const fallback = setTimeout(refetch, 1000);
+  connectSSE(() => {
+    clearTimeout(fallback);
+    refetch();
+  });
+}
+startDashboard();
 </script>
 </body>
 </html>
