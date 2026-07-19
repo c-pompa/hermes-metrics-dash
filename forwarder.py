@@ -19,6 +19,7 @@ Byte offsets are persisted so restarts neither drop nor duplicate records.
 
 Stdlib only. Run via launchd; see launchd/ plists.
 """
+import contextlib
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from collections import deque
 from pathlib import Path
 
 import benchmark
@@ -45,6 +47,9 @@ DASH_URL = os.environ.get("METRICS_DASH_URL", "http://10.88.1.208:8899").rstrip(
 HOST_LABEL = os.environ.get("METRICS_HOST_LABEL", socket.gethostname().split(".")[0])
 POLL_SECONDS = float(os.environ.get("METRICS_POLL_SECONDS", "2"))
 BATCH_MAX = 500
+# Cap on the retry backlog: while the dashboard is down, collected records and
+# periodic samples accumulate in `pending`; bound it (see trim_pending).
+PENDING_MAX = 5000
 HOST_STATS_SECONDS = float(os.environ.get("METRICS_HOST_STATS_SECONDS", "30"))
 BENCHMARK_SECONDS = float(os.environ.get("METRICS_BENCHMARK_SECONDS", str(HOST_STATS_SECONDS)))
 LMS_BIN = os.path.expanduser(os.environ.get("LMS_BIN", "~/.lmstudio/bin/lms"))
@@ -130,45 +135,71 @@ def sample_power_w():
         return None
 
 
+_ROLLING = None  # lazily-initialized {"offset": int, "samples": deque}
+
+
 def _rolling_model_stats(window_s: float = 900.0) -> dict:
-    """model -> {tps, p50_s} from recent local requests.jsonl (best-effort)."""
-    by_model = {}
+    """model -> {tps, p50_s} from recent local requests.jsonl (best-effort).
+
+    Incremental: keeps its own byte offset into requests.jsonl and parses only
+    new lines per tick, instead of re-reading the trailing 2 MB every 30 s.
+    """
+    global _ROLLING
     try:
         if not REQUESTS_FILE.exists():
             return {}
+        if _ROLLING is None:
+            _ROLLING = {"offset": None, "samples": deque()}
+        state = _ROLLING
+        size = REQUESTS_FILE.stat().st_size
+        if state["offset"] is None:
+            # First call: seed from the trailing 2 MB only (as before).
+            state["offset"] = max(0, size - 2_000_000)
+        elif size < state["offset"]:  # rotated/truncated
+            state["offset"] = 0
+            state["samples"].clear()
+        if size > state["offset"]:
+            with REQUESTS_FILE.open("rb") as f:
+                f.seek(state["offset"])
+                chunk = f.read(size - state["offset"])
+            # Consume complete lines only; a trailing partial line (or the
+            # partial first line after a mid-file seed) is left/skipped.
+            nl = chunk.rfind(b"\n")
+            if nl != -1:
+                for rawline in chunk[:nl].split(b"\n"):
+                    rawline = rawline.strip()
+                    if not rawline:
+                        continue
+                    try:
+                        rec = json.loads(rawline.decode("utf-8", errors="replace"))
+                    except json.JSONDecodeError:
+                        continue
+                    ts = rec.get("ts") or 0
+                    model = rec.get("model")
+                    if not model:
+                        continue
+                    usage = rec.get("usage") or {}
+                    duration = rec.get("api_duration")
+                    if duration is None and rec.get("duration_ms") is not None:
+                        try:
+                            duration = float(rec["duration_ms"]) / 1000.0
+                        except (TypeError, ValueError):
+                            duration = None
+                    out_tok = usage.get("output_tokens") if isinstance(usage, dict) else None
+                    tps = rec.get("tps")
+                    if tps is None and duration and out_tok:
+                        try:
+                            tps = float(out_tok) / float(duration)
+                        except (TypeError, ValueError, ZeroDivisionError):
+                            tps = None
+                    state["samples"].append((ts, model, tps, duration))
+                state["offset"] += nl + 1
         cutoff = time.time() - window_s
-        # Read trailing chunk only.
-        data = REQUESTS_FILE.read_bytes()
-        if len(data) > 2_000_000:
-            data = data[-2_000_000:]
-        for line in data.decode("utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            ts = rec.get("ts") or 0
-            if ts < cutoff:
-                continue
-            model = rec.get("model")
-            if not model:
-                continue
-            usage = rec.get("usage") or {}
-            duration = rec.get("api_duration")
-            if duration is None and rec.get("duration_ms") is not None:
-                try:
-                    duration = float(rec["duration_ms"]) / 1000.0
-                except (TypeError, ValueError):
-                    duration = None
-            out_tok = usage.get("output_tokens") if isinstance(usage, dict) else None
-            tps = rec.get("tps")
-            if tps is None and duration and out_tok:
-                try:
-                    tps = float(out_tok) / float(duration)
-                except (TypeError, ValueError, ZeroDivisionError):
-                    tps = None
+        samples = state["samples"]
+        while samples and samples[0][0] < cutoff:
+            samples.popleft()
+        by_model = {}
+        for ts, model, tps, duration in samples:
             bucket = by_model.setdefault(model, {"tps": [], "dur": []})
             if tps:
                 bucket["tps"].append(float(tps))
@@ -369,7 +400,9 @@ class SessionInfo:
         info = dict(cached) if cached else {}
         try:
             uri = f"file:{STATE_DB}?mode=ro"
-            with sqlite3.connect(uri, uri=True, timeout=1.5) as conn:
+            # `with` on sqlite3 is only a transaction context — closing keeps
+            # the connection from leaking until refcount GC.
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=1.5)) as conn:
                 if not cached:
                     row = conn.execute(
                         "SELECT title, parent_session_id FROM sessions WHERE id = ?",
@@ -490,6 +523,33 @@ def ship(records: list) -> bool:
         return False
 
 
+def trim_pending(pending: list) -> list:
+    """Bound the retry backlog during a dashboard outage.
+
+    Periodic samples (host_stats / pool_status / benchmark_sample) go stale
+    anyway, so they are shed oldest-first before any request/error records.
+    Dropped records are lost for good once offsets commit — logged on stderr.
+    """
+    if len(pending) <= PENDING_MAX:
+        return pending
+    overflow = len(pending) - PENDING_MAX
+    periodic = {"host_stats", "pool_status", "benchmark_sample"}
+    out = []
+    dropped = 0
+    for rec in pending:
+        if dropped < overflow and rec.get("event") in periodic:
+            dropped += 1
+            continue
+        out.append(rec)
+    if len(out) > PENDING_MAX:
+        extra = len(out) - PENDING_MAX
+        out = out[extra:]
+        dropped += extra
+    print(f"dashboard unreachable: dropped {dropped} oldest queued records "
+          f"(backlog over {PENDING_MAX})", file=sys.stderr, flush=True)
+    return out
+
+
 def main() -> None:
     sessions = SessionInfo()
     devices = DeviceMap()
@@ -517,6 +577,7 @@ def main() -> None:
             last_benchmark = now
             pending.extend(sample_benchmark_records())
         if pending:
+            pending = trim_pending(pending)
             batch = pending[:BATCH_MAX]
             if ship(batch):
                 pending = pending[BATCH_MAX:]

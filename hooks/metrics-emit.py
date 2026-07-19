@@ -32,8 +32,8 @@ def main() -> None:
             "model", "provider", "base_url", "api_mode",
             "api_call_count", "api_duration", "started_at", "ended_at",
             "finish_reason", "message_count", "response_model",
-            "usage", "assistant_content_chars", "assistant_tool_call_count",
-            "error_type", "error_message",
+            "usage", "stats", "assistant_content_chars",
+            "assistant_tool_call_count", "error_type", "error_message",
         ):
             if key in extra:
                 rec[key] = extra[key]

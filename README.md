@@ -6,6 +6,9 @@ including subagents (delegate_task) and MoA proposer/aggregator calls.
 
 **Dashboard:** http://10.88.1.208:8899 (mini, LAN)
 
+Design specs and plans live in `docs/superpowers/`; the 2026-07-18 full-repo
+review (findings + prioritized fixes) is in `2026-07-18-dashboard-review.md`.
+
 ## How data flows
 
 ```
@@ -122,8 +125,8 @@ Overview controls include three **Env mode** buttons that patch Hermes
 
 | Mode | Effect |
 |---|---|
-| `optimized-moa` | MoA `test` with tighter compression (`threshold=0.4`, `protect_last_n=10`, `moa.max_tokens=1024`) |
-| `single-model` | Acting agent → MBP LM Studio 35B distill; MoA block kept for restore |
+| `optimized-moa` | MoA `test` with tighter compression (`threshold=0.4`, `protect_last_n=10`, `moa.max_tokens=1024`); `agent.max_turns=30` |
+| `single-model` | Acting agent → host-local LM Studio 35B distill (`127.0.0.1:1234`); `agent.max_turns=90`; MoA block kept for restore. Mini is primary; MBP local gateway/model only if Mini is unavailable. |
 | `restore-current` | Restore frozen baseline snapshot under `~/.hermes/metrics/env-modes/` |
 
 Apply flow: preview diff → type the exact mode id → POST `/api/env-mode`.

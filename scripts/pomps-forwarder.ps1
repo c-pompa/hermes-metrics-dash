@@ -71,8 +71,10 @@ set METRICS_HOST_LABEL=$HostLabel
 }
 
 if ($Stop) {
+  # Match only this install's forwarder path — not any python.exe that
+  # happens to have "forwarder.py" on its command line.
   Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='python3.exe'" |
-    Where-Object { $_.CommandLine -and $_.CommandLine -like "*forwarder.py*" } |
+    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($forwarder) } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
   Write-Host "Stopped forwarder processes"
 }

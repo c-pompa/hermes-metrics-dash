@@ -12,14 +12,10 @@
     sortDir: "desc",
     filters: { q: "", host: "", usage: "", exp: "", yieldMin: "" },
     cat: "all",
+    pollTimer: null,
   };
 
-  function $(id) { return document.getElementById(id); }
-  function esc(s) {
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
+  /* $ and esc come from util.js (loaded before this script). */
   function fmtTime(ts) {
     if (!ts) return "—";
     const d = new Date(Number(ts) * 1000);
@@ -75,9 +71,6 @@
   }
 
   function renderCats() {
-    const cats = ["all", ...USAGE_ORDER.filter((u) =>
-      STATE.best.some((b) => b.usage === u) || STATE.current.some((c) => c.usage === u)
-    )];
     // Always show known categories even if empty? Prefer only those with data + all.
     const extra = [...new Set(STATE.best.concat(STATE.current).map((r) => r.usage).filter(Boolean))]
       .filter((u) => !USAGE_ORDER.includes(u));
@@ -85,7 +78,7 @@
     const present = new Set(["all", ...STATE.best.map((b) => b.usage), ...STATE.current.map((c) => c.usage)]);
     const shown = allCats.filter((c) => present.has(c) || c === "all");
     $("bmCats").innerHTML = shown.map((c) =>
-      `<button type="button" data-cat="${esc(c)}" class="${STATE.cat === c ? "on" : ""}">${esc(c)}</button>`
+      `<button type="button" role="tab" data-cat="${esc(c)}" class="${STATE.cat === c ? "on" : ""}" aria-selected="${STATE.cat === c}">${esc(c)}</button>`
     ).join("");
   }
 
@@ -142,7 +135,7 @@
           <div class="bm-current">
             <span class="bm-status ${match ? "match" : "diff"}">${match ? "Current = best" : (live ? "Current ≠ best" : "No current sample")}</span><br>
             ${live ? `Live now: ctx <code>${esc(live.ctx_k != null ? live.ctx_k + "k" : "—")}</code> · parallel <code>${esc(live.parallel ?? "—")}</code> · yield ${fmtYield(live.yield)}` : "Waiting for live snapshot…"}
-            ${!match && best && live && best.ctx_k != live.ctx_k ? `<div class="bm-diff">Diff: ctx ${esc(live.ctx_k)}k vs best ${esc(best.ctx_k)}k</div>` : ""}
+            ${!match && best && live && Number(best.ctx_k) !== Number(live.ctx_k) ? `<div class="bm-diff">Diff: ctx ${esc(live.ctx_k)}k vs best ${esc(best.ctx_k)}k</div>` : ""}
           </div>
         </div>`;
       }
@@ -197,8 +190,10 @@
     $("bmSortLabel").textContent = `Sort: ${STATE.sortKey} ${STATE.sortDir === "asc" ? "↑" : "↓"}`;
 
     document.querySelectorAll("#bmTable th.sortable").forEach((th) => {
+      const active = th.dataset.key === STATE.sortKey;
       th.classList.remove("sorted-asc", "sorted-desc");
-      if (th.dataset.key === STATE.sortKey) th.classList.add(STATE.sortDir === "asc" ? "sorted-asc" : "sorted-desc");
+      if (active) th.classList.add(STATE.sortDir === "asc" ? "sorted-asc" : "sorted-desc");
+      th.setAttribute("aria-sort", active ? (STATE.sortDir === "asc" ? "ascending" : "descending") : "none");
     });
 
     const body = rows.map((r) => {
@@ -284,15 +279,47 @@
       [...$("bmHours").querySelectorAll("button")].forEach((x) => x.classList.toggle("on", x === b));
       loadData().catch(console.error);
     });
-    $("bmMark").addEventListener("click", async () => {
-      const label = prompt("Experiment label (applied to new samples on all hosts):");
-      if (!label) return;
-      await fetch("/api/benchmark/mark", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label }),
-      });
-      alert(`Marked experiment “${label}”. New auto samples will attach this label until cleared.`);
+    const markDialog = $("bmmark-dialog");
+    const markInput = $("bmmark-label");
+    const markError = $("bmmark-error");
+    const markConfirm = $("bmmark-confirm");
+    async function submitMark() {
+      const label = markInput.value.trim();
+      if (!label) {
+        markError.textContent = "Enter an experiment label first.";
+        markInput.focus();
+        return;
+      }
+      markConfirm.disabled = true;
+      markError.textContent = "";
+      try {
+        const resp = await fetch("/api/benchmark/mark", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        markDialog.close();
+        loadData().catch(console.error);
+      } catch (ex) {
+        markError.textContent = String(ex.message || ex);
+      } finally {
+        markConfirm.disabled = false;
+      }
+    }
+    $("bmMark").addEventListener("click", () => {
+      markError.textContent = "";
+      markInput.value = "";
+      markDialog.showModal();
+      markInput.focus();
+    });
+    markConfirm.addEventListener("click", submitMark);
+    markInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitMark();
+      }
     });
     $("bmRefresh").addEventListener("click", () => loadData().catch(console.error));
   }
@@ -313,11 +340,20 @@
       document.body.dataset.page = "benchmark";
       if (!STATE._bound) { bind(); STATE._bound = true; }
       loadData().catch(console.error);
+      // The SSE stream carries metric records only, not benchmark samples —
+      // poll lightly while this page is visible instead. Cleared on navigate-away.
+      if (!STATE.pollTimer) {
+        STATE.pollTimer = setInterval(() => loadData().catch(console.error), 30000);
+      }
     },
     hide() {
       $("page-benchmark").hidden = true;
       $("page-overview").hidden = false;
       document.body.dataset.page = "overview";
+      if (STATE.pollTimer) {
+        clearInterval(STATE.pollTimer);
+        STATE.pollTimer = null;
+      }
     },
   };
 })();

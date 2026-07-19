@@ -42,7 +42,10 @@ def compute_yield(
     if tps is None or not math.isfinite(float(tps)) or float(tps) <= 0:
         return None
     gb = resource_gb(vram_gb, model_gb)
-    slots = int(parallel) if parallel and int(parallel) > 0 else 1
+    try:
+        slots = int(parallel) if parallel and int(parallel) > 0 else 1
+    except (TypeError, ValueError):
+        slots = 1
     if gb is None:
         return None
     denom = gb * slots

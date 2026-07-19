@@ -15,6 +15,7 @@
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
   <key>StandardOutPath</key><string>/Users/christianpompa/.hermes/logs/metricsdash.log</string>
   <key>StandardErrorPath</key><string>/Users/christianpompa/.hermes/logs/metricsdash.err.log</string>
 </dict>

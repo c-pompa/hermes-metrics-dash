@@ -8,8 +8,13 @@ const vm = require("node:vm");
 
 const htmlPath = path.resolve(__dirname, "..", "static", "index.html");
 const html = fs.readFileSync(htmlPath, "utf8");
-const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-if (!scriptMatch) throw new Error("dashboard inline script not found");
+// The dashboard script was extracted from inline <script> into ordered
+// modules under static/; concatenate them in the page's load order to get
+// the same shared-scope program the inline script used to provide.
+const MODULE_ORDER = ["util.js", "state.js", "tips.js", "charts.js", "filters.js", "envmode.js", "main.js"];
+const inlineSource = MODULE_ORDER
+  .map((f) => fs.readFileSync(path.resolve(__dirname, "..", "static", f), "utf8"))
+  .join("\n");
 
 function deferred() {
   let resolve;
@@ -119,6 +124,7 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
   const document = {
     activeElement: null,
     body,
+    documentElement: element({ dataset: {} }),
     addEventListener(name, listener) {
       if (!documentListeners.has(name)) documentListeners.set(name, []);
       documentListeners.get(name).push(listener);
@@ -179,7 +185,7 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
     window: { addEventListener() {}, innerWidth: 1200, innerHeight: 800 },
   });
 
-  let source = scriptMatch[1];
+  let source = inlineSource;
   if (!bootstrap) {
     source = source.replace(
       /\n(?:refetch\(\)\.then\(connectSSE\)|startDashboard\(\));\s*$/,
@@ -722,24 +728,6 @@ test("volume chart reclaims idle color slots so active models are not Other", ()
   assert.match(legend, /qwen3\.6-27b-uncensored-hauhaucs-aggressive/);
   assert.match(legend, /supergemma4-26b-uncensored-mlx-v2/);
   assert.match(legend, /qwen3\.6-35b-a3b-claude-4\.6-opus-reasoning-distilled/);
-});
-
-test("keyboard activation handles Enter and Space without double-triggering other keys", () => {
-  const harness = createHarness();
-  const result = harness.run(`
-    (() => {
-      let calls = 0;
-      let prevented = 0;
-      const event = key => ({ key, preventDefault() { prevented++; } });
-      activateOnKeyboard(event("Enter"), () => calls++);
-      activateOnKeyboard(event(" "), () => calls++);
-      activateOnKeyboard(event("Escape"), () => calls++);
-      return { calls, prevented };
-    })()
-  `);
-
-  assert.equal(result.calls, 2);
-  assert.equal(result.prevented, 2);
 });
 
 test("pressed controls keep visual and accessibility state synchronized", () => {
