@@ -52,13 +52,28 @@ class EnvModeUnitTests(unittest.TestCase):
         self.assertEqual(after["model"]["provider"], "moa")
         self.assertEqual(after["moa"]["presets"]["test"]["aggregator"]["model"], "keep-me")
         self.assertGreaterEqual(after["model"]["context_length"], 64000)
+        self.assertEqual(after["agent"]["max_turns"], env_mode.MOA_MAX_TURNS)
 
     def test_single_model_keeps_moa_block(self):
         after = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_SINGLE)
         self.assertEqual(after["model"]["provider"], "lmstudio")
         self.assertEqual(after["model"]["default"], env_mode.SINGLE_MODEL_ID)
+        self.assertEqual(after["model"]["base_url"], env_mode.SINGLE_BASE_URL)
+        self.assertEqual(after["model"]["base_url"], "http://127.0.0.1:1234/v1")
         self.assertIn("presets", after["moa"])
         self.assertEqual(after["moa"]["presets"]["test"]["aggregator"]["model"], "keep-me")
+
+    def test_single_model_raises_max_turns(self):
+        after = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_SINGLE)
+        self.assertEqual(after["agent"]["max_turns"], env_mode.SINGLE_MAX_TURNS)
+        self.assertEqual(after["agent"]["max_turns"], 90)
+
+    def test_optimized_moa_resets_max_turns_after_single(self):
+        single = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_SINGLE)
+        self.assertEqual(single["agent"]["max_turns"], 90)
+        after = env_mode.apply_mode_to_config(single, env_mode.MODE_OPTIMIZED)
+        self.assertEqual(after["agent"]["max_turns"], env_mode.MOA_MAX_TURNS)
+        self.assertEqual(after["agent"]["max_turns"], 30)
 
     def test_restore_uses_baseline(self):
         baseline = env_mode.baseline_snippet_from_config(SAMPLE)
@@ -70,6 +85,7 @@ class EnvModeUnitTests(unittest.TestCase):
         self.assertEqual(restored["compression"]["protect_last_n"], 20)
         self.assertEqual(restored["moa"]["max_tokens"], 2048)
         self.assertEqual(restored["model"]["provider"], "moa")
+        self.assertEqual(restored["agent"]["max_turns"], 30)
 
     def test_diff_lists_changed_paths(self):
         after = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_OPTIMIZED)
@@ -158,6 +174,13 @@ class EnvModeUnitTests(unittest.TestCase):
             self.assertIn("-i", calls[0])
             self.assertIn(str(identity), calls[0])
             self.assertIn("IdentitiesOnly=yes", calls[0])
+            self.assertEqual(calls[1][0], "ssh")
+            # Remote command must be one shell-quoted string (JSON-safe for zsh).
+            remote_cmd = calls[1][-1]
+            self.assertIsInstance(remote_cmd, str)
+            self.assertTrue(remote_cmd.startswith("python3 "))
+            self.assertIn("optimized-moa", remote_cmd)
+            self.assertEqual(calls[1].count("user@host"), 1)
 
     def test_status_can_seed_baseline(self):
         with tempfile.TemporaryDirectory() as tmp:

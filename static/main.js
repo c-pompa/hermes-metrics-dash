@@ -1,0 +1,495 @@
+/* Hermes Metrics — renderers, SSE stream, router, boot. */
+"use strict";
+
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  setTimeout(() => { renderQueued = false; renderAll(); }, 400);
+}
+function connectSSE(onReady) {
+  const es = new EventSource("/events");
+  es.addEventListener("hello", () => {
+    streamState = "live";
+    updateConnectionStatus();
+    if (onReady) {
+      const ready = onReady;
+      onReady = null;
+      ready();
+    }
+  });
+  es.addEventListener("rec", ev => {
+    let r;
+    try {
+      r = JSON.parse(ev.data);
+      if (!isRecord(r)) throw new Error("record must be an object");
+    } catch (error) {
+      console.warn("Skipped invalid SSE record", error);
+      const label = historyState === "stale"
+        ? "live · invalid event skipped · stale history"
+        : "live · invalid event skipped";
+      setConnectionStatus(label, true, historyState === "stale");
+      return;
+    }
+    if (!appendLiveRecord(r)) return;
+    updateConnectionStatus();
+    scheduleRender();
+  });
+  es.onerror = () => {
+    streamState = "reconnecting";
+    updateConnectionStatus();
+  };
+}
+
+/* ---------- tiles ---------- */
+function renderTiles(rs) {
+  const reqs = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind));
+  const errs = rs.filter(r => r.kind === "error");
+  $("t-req").textContent = fmtInt(reqs.length);
+  $("t-req-sub").textContent = windowLabel();
+  $("t-err").textContent = fmtInt(errs.length);
+  $("t-err-sub").textContent = errs.length ? "requires attention" : "no errors in selected range";
+  $("t-err-sub").style.color = errs.length ? "var(--critical)" : "";
+  $("t-latency").textContent = fmtDuration(median(reqs.map(r => r.duration_s).filter(v => v >= 0)));
+  $("t-tps").textContent = fmt1(median(reqs.map(r => r.tps).filter(v => v > 0)));
+  const inTok = reqs.reduce((a,r) => a + (r.input_tokens||0), 0);
+  const outTok = reqs.reduce((a,r) => a + (r.output_tokens||0), 0);
+  $("t-tok").textContent = fmtTok(inTok + outTok);
+  $("t-tok-sub").textContent = `${fmtTok(inTok)} in · ${fmtTok(outTok)} out`;
+  const roots = new Set(rs.map(r => r.parent_session_id || r.session_id).filter(Boolean));
+  $("t-conv").textContent = fmtInt(roots.size);
+  $("t-conv-sub").textContent = windowLabel();
+  const cacheT = reqs.reduce((a,r) => a + (r.cache_read_tokens||0), 0);
+  const promptT = cacheT + inTok;
+  $("t-cache").textContent = promptT > 0 && cacheT > 0 ? Math.round(cacheT/promptT*100) + "%" : "–";
+  $("t-cache-sub").textContent = cacheT > 0 ? `${fmtTok(cacheT)} cached of ${fmtTok(promptT)} prompt` : "share of prompt tokens (provider-reported)";
+}
+
+/* ---------- MoA turn waterfall ---------- */
+function associateMoARecords(turns, refs) {
+  const byRoot = new Map();
+  const associations = new Map(turns.map(turn => [turn, []]));
+  for (const turn of turns) {
+    const root = rootOf(turn);
+    if (!byRoot.has(root)) byRoot.set(root, []);
+    byRoot.get(root).push(turn);
+  }
+  for (const candidates of byRoot.values()) candidates.sort((a, b) => a.ts - b.ts);
+  for (const record of refs) {
+    const candidates = byRoot.get(rootOf(record)) || byRoot.get(record.session_id);
+    if (!candidates?.length) continue;
+    let low = 0, high = candidates.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (candidates[middle].ts < record.ts) low = middle + 1;
+      else high = middle;
+    }
+    const before = low > 0 ? candidates[low - 1] : null;
+    const after = low < candidates.length ? candidates[low] : null;
+    const turn = !before ? after : !after ? before
+      : Math.abs(before.ts - record.ts) <= Math.abs(after.ts - record.ts) ? before : after;
+    if (turn && Math.abs(turn.ts - record.ts) < (turn.duration_s || 0) + 120) {
+      associations.get(turn).push(record);
+    }
+  }
+  return associations;
+}
+function renderWaterfall(rs) {
+  const turns = rs.filter(r => r.kind === "moa_turn" && r.duration_s > 0);
+  if (!turns.length) { $("waterfall").innerHTML = '<div class="empty">no MoA turns in range</div>'; return; }
+  const refs = rs.filter(r => (r.kind === "moa_ref" || r.kind === "moa_agg"));
+  // Index candidates by conversation root and binary-search nearest time.
+  const byTurn = associateMoARecords(turns, refs);
+  const shown = turns.slice(-6).reverse();
+  $("waterfall").innerHTML = shown.map(t => {
+    const mine = byTurn.get(t) || [];
+    const props = mine.filter(r => r.kind === "moa_ref");
+    const agg = mine.find(r => r.kind === "moa_agg");
+    const total = t.duration_s;
+    const maxRef = Math.max(0, ...props.map(r => r.duration_s || 0));
+    const rows = props.sort((a,b) => (b.duration_s||0) - (a.duration_s||0)).map(r => `
+      <div class="wrow tip-target" data-tip-scope="waterfall-row" data-tip-model="${esc(r.model||"?")}" data-tip-role="proposer"
+        data-tip-duration="${Number(r.duration_s) || 0}" data-tip-tps="${Number(r.tps) || ""}" data-tip-turn="${esc(shortSess(t.session_title || t.session_id))}">
+        <div class="wlab"><span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</div>
+        <div class="wtrack"><div class="wbar" style="left:0;width:${Math.min((r.duration_s||0)/total*100,100).toFixed(1)}%;background:${colorFor(r.model)}"></div></div>
+        <div class="wval">${fmtDuration(r.duration_s)}${r.tps ? " · " + fmt1(r.tps) + " tok/s" : r.output_tokens === 0 ? " · failed" : ""}</div>
+      </div>`).join("");
+    const aggDur = Math.max(total - maxRef, 0);
+    const aggModel = agg ? agg.model : "aggregator";
+    const aggRow = `
+      <div class="wrow tip-target" data-tip-scope="waterfall-row" data-tip-model="${esc(aggModel)}" data-tip-role="aggregator"
+        data-tip-duration="${Number(aggDur) || 0}" data-tip-out="${Number(t.output_tokens) || 0}" data-tip-turn="${esc(shortSess(t.session_title || t.session_id))}">
+        <div class="wlab"><span class="msw" style="background:${colorFor(aggModel)}"></span>${esc(aggModel)} <span class="chip">agg</span></div>
+        <div class="wtrack"><div class="wbar" style="left:${(maxRef/total*100).toFixed(1)}%;width:${(aggDur/total*100).toFixed(1)}%;background:${colorFor(aggModel)}"></div></div>
+        <div class="wval">~${fmtDuration(aggDur)} · ${fmtTok(t.output_tokens)} out</div>
+      </div>`;
+    return `<div class="wturn">
+      <div class="whead tip-target" data-tip-scope="waterfall-turn" data-tip-title="${esc(shortSess(t.session_title || t.session_id))}"
+        data-tip-time="${esc(fmtTime(t.ts))}" data-tip-preset="${esc(t.model||"?")}" data-tip-duration="${Number(total) || 0}">
+        <b>${esc(shortSess(t.session_title || t.session_id))}</b>
+        <span>${fmtTime(t.ts)} · preset ${esc(t.model||"?")} · total <b>${fmtDuration(total)}</b></span></div>
+      ${rows}${aggRow}
+    </div>`;
+  }).join("");
+}
+
+/* ---------- live pool strip (which models are loaded right now, and where) ---------- */
+function loadedNow(rs) {
+  // pool_status snapshots arrive every ~30s; anything older than 3 min is stale.
+  const cutoff = Date.now()/1000 - 180;
+  const map = new Map();
+  for (const r of rs) {
+    if (r.kind === "pool_status" && r.ts >= cutoff && r.model) map.set(r.model, r.device);
+  }
+  return map;
+}
+function renderPool(rs) {
+  const pool = loadedNow(rs);
+  if (!pool.size) {
+    const guidance = hostFilter
+      ? "No current pool data for the selected host. Try all hosts or widen the time range."
+      : textFilter || kindFilter || errorsOnly
+        ? "No current pool data matches active filters. Clear filters or widen the time range."
+        : "No current pool data. Widen the time range to load a recent pool snapshot.";
+    $("poolnow").innerHTML = `<div class="empty">${guidance}</div>`;
+    return;
+  }
+  $("poolnow").innerHTML = `<span class="pool-now">pool now:</span>` +
+    [...pool.entries()].sort().map(([m, d]) =>
+      `<button class="chip mchip${m === modelFilter ? " active" : ""}" type="button" data-model="${esc(m)}" ${focusKeyAttribute("pool-model", m)} aria-pressed="${m === modelFilter}"><span class="msw" style="background:${colorFor(m)}"></span>${esc(m)}${d ? ` <span class="pool-dev">@ ${esc(d)}</span>` : ""}</button>`).join("");
+}
+
+/* ---------- per-model variance (range band · median tick · latest dot) ---------- */
+function renderVariance(rs) {
+  const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0);
+  $("vartitle").textContent = `${metricLabel[metric]} — min–max band, | median, ● latest call`;
+  const byModel = new Map();
+  for (const r of pts) {
+    const key = r.model || "?";
+    if (!byModel.has(key)) byModel.set(key, []);
+    byModel.get(key).push(r);
+  }
+  if (!byModel.size) { $("variance").innerHTML = '<div class="empty">no requests in range</div>'; return; }
+  const stats = [...byModel.entries()].map(([m, list]) => {
+    list.sort((a,b) => a.ts - b.ts);
+    const vals = list.map(r => r[metric]);
+    return { m, n: vals.length, min: Math.min(...vals), max: Math.max(...vals),
+             med: median(vals), last: vals[vals.length - 1] };
+  }).sort((a,b) => b.med - a.med).slice(0, 12);
+  const gmax = Math.max(...stats.map(s => s.max)) * 1.04 || 1;
+  const pc = v => (v / gmax * 100).toFixed(2) + "%";
+  const fmtV = metric === "output_tokens" ? fmtTok : metric === "duration_s" ? fmtDuration : fmt1;
+  const pool = loadedNow(rs);
+  $("variance").innerHTML = stats.map(s => `
+    <div class="vrow tip-target"${pool.size && !pool.has(s.m) ? ' style="opacity:.55"' : ""}
+      data-tip-scope="variance" data-tip-model="${esc(s.m)}" data-tip-metric="${esc(metricLabel[metric])}" data-tip-metric-kind="${esc(metric)}"
+      data-tip-last="${Number(s.last) || 0}" data-tip-med="${Number(s.med) || 0}" data-tip-min="${Number(s.min) || 0}" data-tip-max="${Number(s.max) || 0}" data-tip-n="${Number(s.n) || 0}"
+      data-tip-loaded="${pool.has(s.m) ? esc(pool.get(s.m) || "?") : ""}" data-tip-pool-active="${pool.size ? "1" : "0"}">
+      <button class="vname" type="button" data-model="${esc(s.m)}" ${focusKeyAttribute("variance-model", s.m)} aria-pressed="${s.m === modelFilter}" aria-label="Filter by model ${esc(s.m)}"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}${pool.has(s.m) ? "" : pool.size ? ' <span class="chip" style="font-size:9.5px">unloaded</span>' : ""}</button>
+      <div class="vtrack">
+        <div class="vband" style="left:${pc(s.min)};width:${(Math.max(s.max - s.min, 0) / gmax * 100).toFixed(2)}%"></div>
+        <div class="vtick" style="left:${pc(s.med)}"></div>
+        <div class="vdot" style="left:${pc(s.last)};background:${colorFor(s.m)}"></div>
+      </div>
+      <div class="vstats">last <b>${fmtV(s.last)}</b> · med ${fmtV(s.med)} · ${fmtV(s.min)}–${fmtV(s.max)} · n ${s.n}</div>
+    </div>`).join("");
+}
+
+/* ---------- conversations ---------- */
+const openConvos = new Set();
+function renderConvos(rs) {
+  const byRoot = new Map();
+  for (const r of rs) {
+    if (!r.session_id) continue;
+    const root = r.parent_session_id || r.session_id;
+    if (!byRoot.has(root)) byRoot.set(root, []);
+    byRoot.get(root).push(r);
+  }
+  const roots = [...byRoot.entries()].sort((a,b) => Math.max(...b[1].map(r=>r.ts)) - Math.max(...a[1].map(r=>r.ts)));
+  if (!roots.length) { $("convos").innerHTML = '<div class="empty">no conversations in range</div>'; return; }
+  let html = "";
+  for (const [root, rl] of roots.slice(0, 40)) {
+    const title = rl.find(r => r.session_title && r.session_id === root)?.session_title || shortSess(root);
+    const host = [...new Set(rl.map(r => r.host).filter(Boolean))].join(", ");
+    const groups = new Map();  // (session|model|kind) -> agg
+    for (const r of rl) {
+      if (!["api","moa_turn","moa_ref","moa_agg","error"].includes(r.kind)) continue;
+      const sub = r.session_id !== root;
+      const key = `${sub ? r.session_id : ""}|${r.model||"?"}|${r.kind}`;
+      if (!groups.has(key)) groups.set(key, { sub, sess: r.session_id, model: r.model||"?", kind: r.kind, n:0, inT:0, outT:0, durs:[], tpss:[], errs:0 });
+      const gr = groups.get(key);
+      gr.n++; gr.inT += r.input_tokens||0; gr.outT += r.output_tokens||0;
+      if (r.duration_s > 0) gr.durs.push(r.duration_s);
+      if (r.tps > 0) gr.tpss.push(r.tps);
+      if (r.kind === "error") gr.errs++;
+    }
+    const inT = rl.reduce((a,r)=>a+(r.input_tokens||0),0), outT = rl.reduce((a,r)=>a+(r.output_tokens||0),0);
+    // cost_usd is cumulative within a session: take each session's latest (max)
+    // value, then sum across sessions for the true conversation total.
+    const costBySession = new Map();
+    for (const r of rl) {
+      const sid = r.session_id || "?";
+      costBySession.set(sid, Math.max(costBySession.get(sid) || 0, Number(r.cost_usd) || 0));
+    }
+    const convoCost = [...costBySession.values()].reduce((a, v) => a + v, 0);
+    const nCalls = [...groups.values()].reduce((a,g)=>a+g.n,0);
+    const open = openConvos.has(root);
+    const rows = [...groups.values()].sort((a,b) => (a.sub?1:0)-(b.sub?1:0) || b.outT - a.outT).map(gr => `
+      <tr class="${gr.sub ? "sub-sess" : ""}">
+        <td class="model"><span class="msw" style="background:${colorFor(gr.model)}"></span>${gr.sub ? '<span class="chip">subagent</span> ' : ""}${esc(gr.model)}</td>
+        <td>${kindChip(gr)}</td>
+        <td class="num">${gr.n}</td>
+        <td class="num">${fmtTok(gr.inT)}</td>
+        <td class="num">${fmtTok(gr.outT)}</td>
+        <td class="num">${fmtDuration(median(gr.durs))}</td>
+        <td class="num">${fmt1(median(gr.tpss))}</td>
+      </tr>`).join("");
+    // Composition strip: each model's share of this conversation's output tokens.
+    const byModelOut = new Map();
+    for (const r of rl) {
+      if (!["api","moa_turn","moa_ref"].includes(r.kind) || !(r.output_tokens > 0)) continue;
+      const key = r.model || "?";
+      byModelOut.set(key, (byModelOut.get(key) || 0) + r.output_tokens);
+    }
+    const outSum = [...byModelOut.values()].reduce((a,v) => a+v, 0);
+    const strip = outSum > 0 ? `<div class="cbar">` + [...byModelOut.entries()].sort((a,b) => b[1]-a[1]).map(([m, v]) =>
+      `<span style="width:${(v/outSum*100).toFixed(2)}%;background:${colorFor(m)}" title="${esc(m)}: ${fmtTok(v)} out (${Math.round(v/outSum*100)}%)"></span>`).join("") + `</div>` : "";
+    const focused = convoFilter && convoFilter.root === root;
+    html += `<div class="convo${focused ? " focused" : ""}">
+      <div class="convo-controls">
+        <button type="button" class="head" data-root="${esc(root)}" ${focusKeyAttribute("convo-toggle", root)} aria-expanded="${open}">
+          <span class="title">${esc(title)}</span>
+          <span class="chip host">${esc(host)}</span>
+          <span class="meta">${nCalls} calls · ${fmtTok(inT)} in · ${fmtTok(outT)} out${(c => c > 0 ? ` · $${c.toFixed(4)}` : "")(convoCost)} · ${fmtTime(Math.max(...rl.map(r=>r.ts)))}</span>
+        </button>
+        <button class="chip focusbtn${focused ? " active" : ""}" type="button" data-root="${esc(root)}" data-label="${esc(title)}" ${focusKeyAttribute("convo-focus", root)} aria-pressed="${focused}">${focused ? "focused ✕" : "focus"}</button>
+      </div>
+      ${strip}
+      ${open ? `<div class="scroll-x"><table>
+        <thead><tr><th>agent / model</th><th>kind</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">med duration</th><th class="num">med tok/s</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : ""}
+    </div>`;
+  }
+  $("convos").innerHTML = html;
+}
+// One delegated listener for the whole conversation list (survives re-renders).
+$("convos").addEventListener("click", ev => {
+  const focusBtn = ev.target.closest(".focusbtn");
+  if (focusBtn) {
+    ev.stopPropagation();
+    toggleConversationFilter(focusBtn);
+    return;
+  }
+  const head = ev.target.closest(".head");
+  if (!head || !head.dataset.root) return;
+  const root = head.dataset.root;
+  openConvos.has(root) ? openConvos.delete(root) : openConvos.add(root);
+  renderAll();
+});
+
+/* ---------- live feed ---------- */
+function kindChip(r) {
+  const cls = r.kind === "error" ? "chip err" : "chip";
+  return `<span class="${cls}">${esc(KINDNAME[r.kind] || r.kind)}</span>`;
+}
+function filtersAreActive() {
+  return Boolean(hostFilter || textFilter || kindFilter || errorsOnly || convoFilter || modelFilter);
+}
+function emptyMessage(subject) {
+  return filtersAreActive() ? `no ${subject} match active filters` : `no ${subject} in selected range`;
+}
+let feedBaselineKey = null;   // filter/sort/generation signature of the currently rendered tbody
+let feedMaxRenderedId = -1;   // highest record id present in the tbody
+function feedFiltersKey() {
+  return JSON.stringify([
+    hostFilter, textFilter, kindFilter, errorsOnly,
+    convoFilter ? convoFilter.root : "", modelFilter || "",
+    rangeMode.type, rangeMode.hours || 0, rangeMode.offset || 0,
+    rangeMode.from || 0, rangeMode.to || 0, recordsGeneration
+  ]);
+}
+function feedRowHtml(r) {
+  const root = rootOf(r);
+  const focusControl = root
+    ? `<button class="chip feed-focus" type="button" data-root="${esc(root)}" data-label="${esc(r.session_title || "")}" ${focusKeyAttribute("feed", stableRecordKey(r))} aria-pressed="${Boolean(convoFilter && convoFilter.root === root)}" aria-label="${convoFilter && convoFilter.root === root ? "Clear" : "Focus"} conversation ${esc(r.session_title || shortSess(root))}" title="Filter by conversation ${esc(r.session_title || shortSess(root))}">focus</button>`
+    : "";
+  return `
+    <tr class="tip-target" data-tip-scope="feed" data-tip-model="${esc(r.model||"?")}" data-tip-kind="${esc(KINDNAME[r.kind]||r.kind)}"
+      data-tip-host="${esc(r.host||"?")}" data-tip-time="${esc(fmtTime(r.ts))}" data-tip-in="${esc(fmtTok(r.input_tokens))}"
+      data-tip-out="${esc(fmtTok(r.output_tokens))}" data-tip-duration="${Number(r.duration_s) || 0}" data-tip-tps="${Number(r.tps) || 0}"
+      data-tip-convo="${esc(shortSess(r.session_title || r.session_id))}"${r.error ? ` data-tip-error="${esc(String(r.error).slice(0,80))}"` : ""}
+      data-root="${esc(root || "")}" data-label="${esc(r.session_title || "")}"${r.id != null ? ` data-record-id="${esc(String(r.id))}"` : ""}>
+      <td>${fmtTime(r.ts)}</td>
+      <td><span class="chip host">${esc(r.host||"?")}</span></td>
+      <td>${kindChip(r)}</td>
+      <td class="model">
+        ${focusControl} <span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</td>
+      <td class="num">${fmtTok(r.input_tokens)}</td>
+      <td class="num">${fmtTok(r.output_tokens)}</td>
+      <td class="num">${fmtDuration(r.duration_s)}</td>
+      <td class="num">${fmt1(r.tps)}</td>
+    </tr>`;
+}
+function renderFeed(rs) {
+  const allRows = sortedFeedRows(rs);
+  const rows = allRows.slice(0, FEED_LIMIT);
+  $("feedcount").textContent = `showing ${fmtInt(rows.length)} of ${fmtInt(allRows.length)}${allRows.length > FEED_LIMIT ? ` · limited to ${FEED_LIMIT}` : ""}`;
+  for (const button of document.querySelectorAll("#feedwrap [data-sort]")) {
+    const active = button.dataset.sort === feedSort.key;
+    button.classList.toggle("active", active);
+    button.closest("th").setAttribute(
+      "aria-sort",
+      active ? (feedSort.direction === "asc" ? "ascending" : "descending") : "none"
+    );
+    const label = button.textContent.replace(/\s[↑↓]$/, "");
+    button.textContent = active ? `${label} ${feedSort.direction === "asc" ? "↑" : "↓"}` : label;
+  }
+  const tbody = $("feed");
+  const defaultSort = feedSort.key === "ts" && feedSort.direction === "desc";
+  const filtersKey = feedFiltersKey();
+  // Incremental path: same default view as the last render — prepend only
+  // newly-arrived rows instead of rebuilding, so scroll position survives.
+  if (
+    defaultSort && filtersKey === feedBaselineKey && rows.length
+    && tbody.rows.length && tbody.rows[0].dataset.recordId != null
+    && !rows.some(r => r.id == null)
+  ) {
+    const fresh = rows.filter(r => r.id > feedMaxRenderedId);
+    if (fresh.length) {
+      const wrap = $("feedwrap");
+      const heightBefore = tbody.scrollHeight;
+      tbody.insertAdjacentHTML("afterbegin", fresh.map(feedRowHtml).join(""));
+      const addedHeight = tbody.scrollHeight - heightBefore;
+      while (tbody.rows.length > FEED_LIMIT) tbody.deleteRow(-1);
+      if (wrap.scrollTop > 0 && addedHeight > 0) wrap.scrollTop += addedHeight;
+      feedMaxRenderedId = Math.max(feedMaxRenderedId, ...fresh.map(r => r.id));
+    }
+    return;
+  }
+  // Full rebuild: any sort/filter/text change, a replaced history snapshot,
+  // or records without server ids (their arrival can't be tracked by id).
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty">${emptyMessage("records")}</td></tr>`;
+    feedBaselineKey = null;
+    feedMaxRenderedId = -1;
+    return;
+  }
+  tbody.innerHTML = rows.map(feedRowHtml).join("");
+  feedMaxRenderedId = rows.reduce((max, r) => (r.id != null && r.id > max ? r.id : max), -1);
+  feedBaselineKey = defaultSort ? filtersKey : null;
+}
+function renderErrors(rs) {
+  const allErrors = rs.filter(r => r.kind === "error").slice().sort((a, b) =>
+    (Number(b.ts) || 0) - (Number(a.ts) || 0) || stableRecordKey(a).localeCompare(stableRecordKey(b))
+  );
+  const shown = allErrors.slice(0, ERROR_LIMIT);
+  $("errorcount").textContent = `showing ${fmtInt(shown.length)} of ${fmtInt(allErrors.length)}${allErrors.length > ERROR_LIMIT ? ` · limited to ${ERROR_LIMIT}` : ""}`;
+  if (!shown.length) {
+    $("errorsfeed").innerHTML = `<div class="empty">${emptyMessage("errors")}</div>`;
+    return;
+  }
+  $("errorsfeed").innerHTML = shown.map(r => `
+    <div class="error-item tip-target" data-tip-scope="error" data-tip-model="${esc(r.model || "?")}" data-tip-host="${esc(r.host || "?")}"
+      data-tip-time="${esc(fmtTime(r.ts))}" data-tip-convo="${esc(shortSess(r.session_title || r.session_id))}"
+      data-tip-error="${esc(r.error || "request failed without an error message")}">
+      <div><b>${fmtTime(r.ts)}</b> · ${esc(r.host || "?")} · ${esc(r.model || "?")} · ${esc(shortSess(r.session_title || r.session_id))}</div>
+      <div class="message">${esc(r.error || "request failed without an error message")}</div>
+    </div>`).join("");
+}
+
+/* ---------- top-level ---------- */
+function renderCharts(rs) {
+  renderChart(rs);
+  renderVolume(rs);
+}
+const diagnosticElements = [...document.querySelectorAll(".diagnostic")];
+function renderDiagnostic(detail, rs) {
+  const name = detail.dataset.diagnostic;
+  if (name === "pool") renderPool(rs);
+  else if (name === "moa") renderWaterfall(rs);
+  else if (name === "host") renderHosts(rs);
+  else if (name === "context") renderCtx(rs);
+  else if (name === "efficiency") renderEff(rs);
+  else if (name === "variance") renderVariance(rs);
+  else if (name === "conversations") renderConvos(rs);
+}
+function renderOpenDiagnostics(rs) {
+  for (const detail of diagnosticElements) {
+    if (detail.open) renderDiagnostic(detail, rs);
+  }
+}
+for (const detail of diagnosticElements) {
+  detail.addEventListener("toggle", () => {
+    if (detail.open) renderDiagnostic(detail, filteredRecords());
+  });
+}
+function renderAll() {
+  const focusKey = captureFocusKey();
+  const rs = filteredRecords();
+  refreshHostOptions();
+  renderFilterChips();
+  renderTiles(rs);
+  renderCharts(rs);
+  renderErrors(rs);
+  renderFeed(rs);
+  renderOpenDiagnostics(rs);
+  restoreFocusKey(focusKey);
+}
+
+/* ---------- router / resize / boot ---------- */
+function syncRoute() {
+  if (typeof location === "undefined") return;
+  const hash = (location.hash || "#/").replace(/^#/, "");
+  const path = hash.startsWith("/") ? hash : "/" + hash;
+  const onBenchmark = path === "/benchmark" || path.startsWith("/benchmark/");
+  const topnav = document.getElementById("topnav");
+  if (topnav) {
+    topnav.querySelectorAll("a").forEach((a) => {
+      const active = onBenchmark ? a.dataset.nav === "benchmark" : a.dataset.nav === "overview";
+      a.classList.toggle("on", active);
+      if (active) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    });
+  }
+  const overview = document.getElementById("page-overview");
+  const bench = document.getElementById("page-benchmark");
+  if (onBenchmark) {
+    if (window.HermesBenchmark) window.HermesBenchmark.show();
+    else {
+      if (overview) overview.hidden = true;
+      if (bench) bench.hidden = false;
+    }
+  } else if (window.HermesBenchmark) {
+    window.HermesBenchmark.hide();
+  } else {
+    if (overview) overview.hidden = false;
+    if (bench) bench.hidden = true;
+  }
+}
+let resizeRaf = 0;
+window.addEventListener("resize", () => {
+  if (resizeRaf) return;  // coalesce resize bursts into one render per frame
+  resizeRaf = requestAnimationFrame(() => {
+    resizeRaf = 0;
+    if ($("page-overview").hidden) return;  // benchmark page is up — nothing to redraw
+    const rs = filteredRecords();
+    renderCharts(rs);
+    renderOpenDiagnostics(rs);
+  });
+});
+function startDashboard() {
+  wireContextTips();
+  wireEnvModeControls();
+  wireThemeToggle();
+  syncRoute();
+  // Prefer a history snapshot after the SSE subscription is live. If the
+  // handshake is slow, show fallback history, then refresh it once subscribed
+  // so events from the fallback window cannot fall through a startup gap.
+  const fallback = setTimeout(refetch, 1000);
+  connectSSE(() => {
+    clearTimeout(fallback);
+    refetch();
+  });
+}
+if (typeof window !== "undefined") window.addEventListener("hashchange", syncRoute);
+startDashboard();

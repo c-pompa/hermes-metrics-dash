@@ -22,12 +22,14 @@ Endpoints:
 Core dashboard is stdlib-only. Env-mode apply uses PyYAML (already on Mini/MBP).
 """
 import argparse
+import hashlib
 import json
 import math
 import mimetypes
 import os
 import queue
 import sqlite3
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -113,6 +115,9 @@ MIGRATION_COLUMNS = {
     "cpu_load": "REAL",
     "mem_used_gb": "REAL",
     "mem_total_gb": "REAL",
+    # Idempotency key (see normalize); NULL on pre-migration rows, and SQLite
+    # UNIQUE indexes allow multiple NULLs, so old rows never collide.
+    "dedup_key": "TEXT",
 }
 
 COLUMNS = [
@@ -126,6 +131,20 @@ COLUMNS = [
 MAX_RECENT_LIMIT = 20000
 DEFAULT_RECENT_LIMIT = 3000
 DEFAULT_RECENT_HOURS = 24.0
+
+MAX_BODY_BYTES = 1024 * 1024  # 1 MB cap on POST bodies
+MAX_SSE_SUBSCRIBERS = 64
+# Records older than this are pruned hourly; 0 disables. benchmark_samples are
+# forever-retained by design and never pruned.
+RETENTION_DAYS = float(os.environ.get("METRICS_RETENTION_DAYS", "30"))
+
+
+class BodyRejected(Exception):
+    """POST body failed transport checks; carries an HTTP status code."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 def parse_recent_query(query: str, now: float = None) -> tuple:
@@ -248,7 +267,7 @@ def normalize(rec: dict, host: str) -> dict:
         # Attribute the stop record to the child; parent linkage stays.
         session_id = rec["child_session_id"]
 
-    return {
+    row = {
         "ts": rec.get("ts") or time.time(),
         "host": rec.get("host") or host,
         "event": event,
@@ -281,6 +300,16 @@ def normalize(rec: dict, host: str) -> dict:
         "mem_used_gb": rec.get("mem_used_gb"),
         "mem_total_gb": rec.get("mem_total_gb"),
     }
+    # Idempotency key: the forwarder is at-least-once (a batch is retried
+    # until the dashboard acks it), so an ack lost after a successful insert
+    # would otherwise duplicate rows. Hashing the full normalized row makes
+    # exact re-deliveries collapse via the UNIQUE index on dedup_key. Two
+    # genuinely identical records (e.g. same-second host_stats with identical
+    # values) also collapse — accepted, they carry no extra information.
+    row["dedup_key"] = hashlib.sha1(
+        json.dumps(row, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    return row
 
 
 class Store:
@@ -294,21 +323,32 @@ class Store:
                 self._conn.execute(f"ALTER TABLE records ADD COLUMN {col} {typ}")
             except sqlite3.OperationalError:
                 pass  # column already exists
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_records_dedup ON records(dedup_key)"
+        )
         self._conn.commit()
         self._lock = threading.Lock()
 
     def insert(self, rows: list) -> list:
         placeholders = ",".join("?" for _ in COLUMNS)
-        sql = f"INSERT INTO records ({','.join(COLUMNS)}) VALUES ({placeholders})"
+        sql = f"INSERT OR IGNORE INTO records ({','.join(COLUMNS)}) VALUES ({placeholders})"
         out = []
         with self._lock:
             cur = self._conn.cursor()
             for row in rows:
                 cur.execute(sql, [row.get(c) for c in COLUMNS])
-                row["id"] = cur.lastrowid
-                out.append(row)
+                if cur.rowcount:  # 0 = duplicate dedup_key, skipped
+                    row["id"] = cur.lastrowid
+                    out.append(row)
             self._conn.commit()
         return out
+
+    def prune_older_than(self, cutoff: float) -> int:
+        """Delete records with ts < cutoff (epoch seconds). Returns count."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM records WHERE ts < ?", (cutoff,))
+            self._conn.commit()
+        return cur.rowcount
 
     def recent(self, since: float, until: float, limit: int) -> list:
         with self._lock:
@@ -413,9 +453,13 @@ class Broadcaster:
         self._subs = set()
         self._lock = threading.Lock()
 
-    def subscribe(self) -> "queue.Queue":
-        q = queue.Queue(maxsize=1000)
+    def subscribe(self) -> "queue.Queue | None":
+        # Capped: each subscriber holds a handler thread for the connection's
+        # lifetime, so an unbounded count is a thread-exhaustion vector.
         with self._lock:
+            if len(self._subs) >= MAX_SSE_SUBSCRIBERS:
+                return None
+            q = queue.Queue(maxsize=1000)
             self._subs.add(q)
         return q
 
@@ -447,8 +491,35 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)
+
+    def _read_json_body(self) -> dict:
+        """Read and parse a JSON POST body with strict transport checks.
+
+        Requiring an explicit application/json Content-Type forces a CORS
+        preflight for cross-origin browser requests — closing the drive-by
+        POST vector on these unauthenticated mutating endpoints without
+        adding auth. Content-Length is validated and bounded so a negative
+        or huge value cannot pin a handler thread or exhaust memory.
+        """
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            raise BodyRejected(415, "Content-Type must be application/json")
+        raw = self.headers.get("Content-Length")
+        try:
+            length = int(raw) if raw is not None else -1
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0:
+            raise BodyRejected(400, "missing or invalid Content-Length")
+        if length > MAX_BODY_BYTES:
+            raise BodyRejected(413, "request body too large")
+        try:
+            return json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError as exc:
+            raise BodyRejected(400, f"invalid JSON: {exc}") from None
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -457,6 +528,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(page)))
+            self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(page)
         elif parsed.path.startswith("/static/"):
@@ -510,10 +582,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest"):
+            self._json({"error": "not found"}, 404)
+            return
+        try:
+            payload = self._read_json_body()
+        except BodyRejected as exc:
+            self._json({"ok": False, "error": str(exc)}, exc.code)
+            return
         if parsed.path == "/api/benchmark/mark":
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length) or b"{}")
                 if payload.get("clear"):
                     self.store.clear_benchmark_mark(payload.get("host"))
                     self._json({"ok": True, "cleared": True})
@@ -523,15 +601,17 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except Exception as exc:
-                self._json({"ok": False, "error": str(exc)}, 400)
+                self._json({"ok": False, "error": str(exc)}, 500)
             return
         if parsed.path == "/api/env-mode":
+            mode = payload.get("mode") or ""
+            confirm = payload.get("confirm") or ""
+            print(f"env-mode apply attempt mode={mode!r} from={self.client_address[0]}",
+                  file=sys.stderr, flush=True)
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length) or b"{}")
-                mode = payload.get("mode") or ""
-                confirm = payload.get("confirm") or ""
                 result = env_mode.apply_mode(mode, confirm)
+                print(f"env-mode apply result mode={mode!r} ok={result.get('ok')} "
+                      f"partial={result.get('partial')}", file=sys.stderr, flush=True)
                 code = 200 if result.get("ok") else 500
                 self._json(result, code)
             except ValueError as exc:
@@ -541,12 +621,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._json({"ok": False, "error": str(exc)}, 500)
             return
-        if parsed.path != "/ingest":
-            self._json({"error": "not found"}, 404)
-            return
+        # /ingest
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(length) or b"{}")
             host = payload.get("host") or "unknown"
             raw = payload.get("records") or []
             metric_rows = []
@@ -567,8 +643,13 @@ class Handler(BaseHTTPRequestHandler):
                 "ingested": len(inserted),
                 "benchmark_ingested": len(bench_inserted),
             })
-        except Exception as exc:
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            # Client-shaped problem; the forwarder should not retry this batch.
             self._json({"ok": False, "error": str(exc)}, 400)
+        except Exception as exc:
+            # Server-side failure (DB, disk) — distinct from a bad payload so
+            # the forwarder's indefinite retry at least means something.
+            self._json({"ok": False, "error": str(exc)}, 500)
 
     def _static(self, rel: str):
         # Only allow simple filenames under static/.
@@ -589,16 +670,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(data)
 
     def _sse(self):
+        q = self.bus.subscribe()
+        if q is None:
+            self._json({"error": "too many subscribers"}, 503)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
         self.end_headers()
-        q = self.bus.subscribe()
         try:
             self.wfile.write(b"retry: 3000\nevent: hello\ndata: {}\n\n")
             self.wfile.flush()
@@ -616,6 +701,21 @@ class Handler(BaseHTTPRequestHandler):
             self.bus.unsubscribe(q)
 
 
+def retention_loop(store: "Store", days: float) -> None:
+    """Hourly prune of old records (daemon thread). benchmark_samples are
+    forever-retained by design and are never touched here."""
+    while True:
+        cutoff = time.time() - days * 86400
+        try:
+            deleted = store.prune_older_than(cutoff)
+            if deleted:
+                print(f"retention: pruned {deleted} records older than {days}d",
+                      file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"retention: prune failed: {exc}", file=sys.stderr, flush=True)
+        time.sleep(3600)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=int(os.environ.get("METRICS_PORT", "8899")))
@@ -625,6 +725,10 @@ def main():
 
     Handler.store = Store(args.db)
     Handler.bus = Broadcaster()
+    if RETENTION_DAYS > 0:
+        threading.Thread(
+            target=retention_loop, args=(Handler.store, RETENTION_DAYS), daemon=True
+        ).start()
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
     server.daemon_threads = True
     print(f"hermes-metrics-dash listening on {args.bind}:{args.port} db={args.db}", flush=True)

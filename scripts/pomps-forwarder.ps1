@@ -17,16 +17,26 @@ param(
   [switch]$Stop,
   [string]$DashUrl = "http://10.88.1.208:8899",
   [string]$HostLabel = "Pomps",
-  [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
+  # Flat zip layout puts this script next to forwarder.py; repo layout uses scripts/.
+  [string]$RepoRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
-$python = (Get-Command python -ErrorAction SilentlyContinue)?.Source
-if (-not $python) { $python = (Get-Command python3 -ErrorAction SilentlyContinue)?.Source }
-if (-not $python) { throw "python/python3 not found on PATH" }
+if (-not $RepoRoot) {
+  if (Test-Path (Join-Path $PSScriptRoot "forwarder.py")) {
+    $RepoRoot = $PSScriptRoot
+  } else {
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
+  }
+}
+
+$pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pythonCmd) { $pythonCmd = Get-Command python3 -ErrorAction SilentlyContinue }
+if (-not $pythonCmd) { throw "python/python3 not found on PATH" }
+$python = $pythonCmd.Source
 
 $forwarder = Join-Path $RepoRoot "forwarder.py"
-if (-not (Test-Path $forwarder)) { throw "missing $forwarder" }
+if (-not (Test-Path $forwarder)) { throw "missing $forwarder (RepoRoot=$RepoRoot)" }
 
 $logDir = Join-Path $env:USERPROFILE ".hermes\logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -44,14 +54,8 @@ function Start-ForwarderProcess {
 }
 
 if ($Install) {
-  $action = New-ScheduledTaskAction -Execute $python -Argument "`"$forwarder`"" -WorkingDirectory $RepoRoot
-  $trigger = New-ScheduledTaskTrigger -AtLogOn
-  $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-  $envPairs = @(
-    New-ScheduledTaskEnvironmentVariable -Name "METRICS_DASH_URL" -Value $DashUrl
-    New-ScheduledTaskEnvironmentVariable -Name "METRICS_HOST_LABEL" -Value $HostLabel
-  ) 2>$null
-  # Environment variables on tasks vary by Windows version — set via a wrapper cmd.
+  # Env vars via wrapper .cmd — New-ScheduledTaskEnvironmentVariable is not
+  # available on all Windows builds.
   $wrapper = Join-Path $logDir "run-metricsfwd.cmd"
   @"
 @echo off
@@ -60,13 +64,17 @@ set METRICS_HOST_LABEL=$HostLabel
 "$python" "$forwarder"
 "@ | Set-Content -Path $wrapper -Encoding ASCII
   $action = New-ScheduledTaskAction -Execute $wrapper
+  $trigger = New-ScheduledTaskTrigger -AtLogOn
+  $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
   Write-Host "Installed scheduled task $taskName"
 }
 
 if ($Stop) {
+  # Match only this install's forwarder path — not any python.exe that
+  # happens to have "forwarder.py" on its command line.
   Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='python3.exe'" |
-    Where-Object { $_.CommandLine -and $_.CommandLine -like "*forwarder.py*" } |
+    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($forwarder) } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
   Write-Host "Stopped forwarder processes"
 }

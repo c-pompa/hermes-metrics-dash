@@ -15,6 +15,7 @@
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
   <key>StandardOutPath</key><string>/Users/cpompa-mac/.hermes/logs/metricsfwd.log</string>
   <key>StandardErrorPath</key><string>/Users/cpompa-mac/.hermes/logs/metricsfwd.err.log</string>
 </dict>

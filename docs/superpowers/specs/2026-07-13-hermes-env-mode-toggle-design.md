@@ -33,8 +33,8 @@ Today the metrics dashboard is read-only observability. Hermes config changes ar
 
 | Mode id | Label | Effect |
 |---------|-------|--------|
-| `optimized-moa` | Optimized MoA | Keep MoA preset `test`; set `compression.threshold=0.4`, `compression.protect_last_n=10`, `moa.max_tokens=1024` (and preset `test.max_tokens=1024` if present). Preserve `model.context_length` (currently 64000). |
-| `single-model` | Single-model | Switch acting agent to `provider: lmstudio`, `default: qwen3.6-35b-a3b-claude-4.6-opus-reasoning-distilled`, `base_url: http://10.88.5.87:1234/v1` (MBP). Keep MoA preset definitions intact for restore. Keep `model.context_length >= 64000`. |
+| `optimized-moa` | Optimized MoA | Keep MoA preset `test`; set `compression.threshold=0.4`, `compression.protect_last_n=10`, `moa.max_tokens=1024` (and preset `test.max_tokens=1024` if present). Set `agent.max_turns=30`. Preserve `model.context_length` (currently 64000). |
+| `single-model` | Single-model | Switch acting agent to `provider: lmstudio`, `default: qwen3.6-35b-a3b-claude-4.6-opus-reasoning-distilled`, `base_url: http://127.0.0.1:1234/v1` (host-local LM Studio on the agent machine — Mini primary). Raise `agent.max_turns=90` for long tool runs. Keep MoA preset definitions intact for restore. Keep `model.context_length >= 64000`. |
 | `restore-current` | Restore current | Restore the frozen baseline snapshot captured on first use (or seeded at install): MoA `test`, `compression.threshold=0.5`, `protect_last_n=20`, `moa.max_tokens=2048`, `agent.max_turns=30`, `model.provider=moa`, `model.default=test`, `model.base_url=moa://local`, `model.context_length=64000`. |
 
 Baseline snapshot path (Mini): `~/.hermes/metrics/env-modes/baseline-config.snippet.json`  

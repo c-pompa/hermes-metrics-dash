@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Execute task-by-task. Steps use checkbox syntax.
 
-**Goal:** Add three dashboard buttons that apply Optimized MoA, Single-model, or Restore-current Hermes config modes across Mini + MBP.
+**Goal:** Add three dashboard buttons that apply Optimized MoA, Single-model, or Restore-current Hermes config modes across Mini + MBP. (Revised 2026-07-13: single-model targets host-local LM Studio `127.0.0.1:1234`, Mini primary — see the spec in `docs/superpowers/specs/`.)
 
 **Architecture:** New `env_mode.py` owns profiles/diffs/YAML patch/SSH sync/gateway restart. `app.py` exposes GET/POST `/api/env-mode` (+ preview). `static/index.html` adds buttons + confirm modal.
 

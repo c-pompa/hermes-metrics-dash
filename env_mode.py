@@ -10,14 +10,21 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
+import threading
 import time
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import yaml
+
+# Serializes apply_mode: the HTTP server is threaded, and concurrent applies
+# (e.g. a double-click during the slow SSH sync) could interleave the
+# read-modify-write of config.yaml and produce a config matching no mode.
+_APPLY_LOCK = threading.Lock()
 
 MODE_OPTIMIZED = "optimized-moa"
 MODE_SINGLE = "single-model"
@@ -32,6 +39,9 @@ MODES = (
 MODE_IDS = {m["id"] for m in MODES}
 
 MIN_CONTEXT_LENGTH = 64000
+# Single-model is for long tool-heavy runs; MoA modes keep the tighter loop guard.
+SINGLE_MAX_TURNS = 90
+MOA_MAX_TURNS = 30
 
 DEFAULT_MBP_SSH = os.environ.get("ENV_MODE_MBP_SSH", "cpompa-mac@10.88.5.87")
 DEFAULT_MBP_CONFIG = os.environ.get("ENV_MODE_MBP_CONFIG", "~/.hermes/config.yaml")
@@ -50,7 +60,9 @@ DEFAULT_BACKUP_ROOT = os.environ.get(
 )
 
 SINGLE_MODEL_ID = "qwen3.6-35b-a3b-claude-4.6-opus-reasoning-distilled"
-SINGLE_BASE_URL = "http://10.88.5.87:1234/v1"
+# Host-local LM Studio. Mini (primary agent) and MBP (fallback-only) both use
+# loopback so each machine talks to its own LMS; do not hardcode the peer LAN IP.
+SINGLE_BASE_URL = "http://127.0.0.1:1234/v1"
 
 REMOTE_APPLY_SCRIPT = Path(__file__).resolve().parent / "scripts" / "env_mode_remote_apply.py"
 
@@ -81,7 +93,10 @@ def dump_yaml(path: str | Path, data: dict) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = yaml.safe_dump(data, default_flow_style=False, sort_keys=False)
-    path.write_text(text)
+    # Atomic replace: a crash mid-write must not truncate the live config.
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
 
 
 def _ensure_context_length(model: dict) -> None:
@@ -166,7 +181,11 @@ def write_active_mode(mode: str, state_dir: str | Path = None) -> None:
 
 
 def apply_mode_to_config(cfg: dict, mode: str, baseline: dict = None) -> dict:
-    """Return a deep-copied config with the named mode applied."""
+    """Return a deep-copied config with the named mode applied.
+
+    NOTE: this patch logic is mirrored in scripts/env_mode_remote_apply.py
+    (runs on MBP over SSH). Keep the two in sync or Mini and MBP diverge.
+    """
     if mode not in MODE_IDS:
         raise ValueError(f"unknown mode: {mode}")
     out = deepcopy(cfg)
@@ -186,6 +205,7 @@ def apply_mode_to_config(cfg: dict, mode: str, baseline: dict = None) -> dict:
         compression["protect_last_n"] = 10
         moa["max_tokens"] = 1024
         test_preset["max_tokens"] = 1024
+        agent["max_turns"] = MOA_MAX_TURNS
         _ensure_context_length(model)
         return out
 
@@ -193,6 +213,7 @@ def apply_mode_to_config(cfg: dict, mode: str, baseline: dict = None) -> dict:
         model["provider"] = "lmstudio"
         model["default"] = SINGLE_MODEL_ID
         model["base_url"] = SINGLE_BASE_URL
+        agent["max_turns"] = SINGLE_MAX_TURNS
         _ensure_context_length(model)
         return out
 
@@ -307,7 +328,13 @@ def backup_config(config_path: Path, mode: str, backup_root: str | Path = None) 
     return dest
 
 
-def apply_mode(
+def apply_mode(mode: str, confirm: str, **kwargs) -> dict:
+    """Apply a mode, serialized against concurrent applies (see _APPLY_LOCK)."""
+    with _APPLY_LOCK:
+        return _apply_mode(mode, confirm, **kwargs)
+
+
+def _apply_mode(
     mode: str,
     confirm: str,
     *,
@@ -407,15 +434,11 @@ def sync_mode_to_mbp(
         err = (scp.stderr or scp.stdout or "").strip()
         raise RuntimeError(f"MBP scp failed: {err or scp.returncode}")
 
+    # One remote argv string, shell-quoted: OpenSSH runs the remote command via
+    # the user shell, so raw JSON braces break zsh ("parse error near `}'").
+    remote_cmd = f"python3 {shlex.quote(remote_path)} {shlex.quote(payload)}"
     completed = run(
-        [
-            "ssh",
-            *ssh_base,
-            mbp_ssh,
-            "python3",
-            remote_path,
-            payload,
-        ],
+        ["ssh", *ssh_base, mbp_ssh, remote_cmd],
         capture_output=True,
         text=True,
         timeout=60,
