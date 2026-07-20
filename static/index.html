@@ -6,14 +6,16 @@
 <title>Hermes LLM Metrics</title>
 <style>
 :root {
-  --surface-1: #fcfcfb; --page: #f9f9f7;
-  --ink-1: #0b0b0b; --ink-2: #52514e; --ink-3: #6f6d67;
-  --grid: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11,11,11,0.10);
-  --good: #006300; --critical: #d03b3b; --warn: #8a6300;
-  --s1: #2a78d6; --s2: #1baf7a; --s3: #eda100; --s4: #008300;
+  --surface-1: #ffffff; --page: #f7f7f4;
+  --ink-1: #1c1c1a; --ink-2: #52514e; --ink-3: #82806f;
+  --grid: #efeee8; --axis: #b5b3a6; --ring: #e7e6e0;
+  --good: #006300; --critical: #e05c5c; --warn: #8a6300;
+  --s1: #4f7cf0; --s2: #12b5a5; --s3: #f0a04f; --s4: #008300;
   --s5: #4a3aa7; --s6: #e34948; --s7: #e87ba4; --s8: #eb6834;
   --other: #898781;
   --fs-xs: 10.5px; --fs-sm: 11.5px; --fs-md: 12.5px; --fs-lg: 14px;
+  --radius: 12px;
+  --card-shadow: 0 1px 2px rgba(0,0,0,.03);
   /* Stacking order — every tooltip layer sits above the sticky controls bar. */
   --z-table-head: 2;
   --z-chart-tip: 5;
@@ -23,20 +25,20 @@
 }
 /* Theme override: explicit dark always wins; "auto" (or no attribute) follows the OS below. */
 html[data-theme="dark"] {
-  --surface-1: #1a1a19; --page: #0d0d0d;
-  --ink-1: #ffffff; --ink-2: #c3c2b7; --ink-3: #a3a19a;
-  --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
-  --good: #0ca30c; --critical: #d03b3b; --warn: #e0aa3e;
-  --s1: #3987e5; --s2: #199e70; --s3: #c98500; --s4: #008300;
+  --surface-1: #1d1d1a; --page: #141412;
+  --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
+  --grid: #262622; --axis: #5c5a50; --ring: #2c2c27;
+  --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
+  --s1: #7b9bf5; --s2: #2dd4c3; --s3: #f5b567; --s4: #008300;
   --s5: #9085e9; --s6: #e66767; --s7: #d55181; --s8: #d95926;
 }
 @media (prefers-color-scheme: dark) {
   html[data-theme="auto"] {
-    --surface-1: #1a1a19; --page: #0d0d0d;
-    --ink-1: #ffffff; --ink-2: #c3c2b7; --ink-3: #a3a19a;
-    --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
-    --good: #0ca30c; --critical: #d03b3b; --warn: #e0aa3e;
-    --s1: #3987e5; --s2: #199e70; --s3: #c98500; --s4: #008300;
+    --surface-1: #1d1d1a; --page: #141412;
+    --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
+    --grid: #262622; --axis: #5c5a50; --ring: #2c2c27;
+    --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
+    --s1: #7b9bf5; --s2: #2dd4c3; --s3: #f5b567; --s4: #008300;
     --s5: #9085e9; --s6: #e66767; --s7: #d55181; --s8: #d95926;
   }
 }
@@ -51,7 +53,7 @@ body {
   padding: 0 16px 24px; max-width: 1500px; margin: 0 auto;
 }
 header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-header h1 { font-size: 17px; font-weight: 600; white-space: nowrap; }
+header h1 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; }
 #conn { font-size: var(--fs-sm); color: var(--ink-3); display: inline-flex; align-items: center; gap: 5px; }
 #conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--critical); display: inline-block; }
 #conn.live .dot { background: var(--good); }
@@ -136,20 +138,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 #envmode-error, #bmmark-error { color: var(--critical); font-size: var(--fs-sm); margin-top: 10px; min-height: 1.2em; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .tiles.secondary { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
-.tile { background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; }
+.tile { background: var(--surface-1); border: 1px solid var(--ring); border-radius: var(--radius); padding: 12px 14px 8px; box-shadow: var(--card-shadow); }
 .tile .k { font-size: var(--fs-sm); color: var(--ink-3); }
-.tile .v { font-size: 24px; font-weight: 600; margin-top: 2px; }
+.tile .v { font-size: 24px; font-weight: 650; letter-spacing: -.02em; margin-top: 2px; }
 .tile .sub { font-size: var(--fs-sm); color: var(--ink-2); margin-top: 2px; }
 .tile .v.status { font-size: 17px; margin-top: 7px; }
-.card { min-width: 0; max-width: 100%; background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+.kspark { width: 100%; height: 34px; display: block; margin-top: 6px; cursor: crosshair; }
+.card { min-width: 0; max-width: 100%; background: var(--surface-1); border: 1px solid var(--ring); border-radius: var(--radius); padding: 14px; margin-bottom: 14px; box-shadow: var(--card-shadow); }
 .card h2 { font-size: var(--fs-md); font-weight: 600; color: var(--ink-2); margin-bottom: 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cols { display: grid; grid-template-columns: minmax(380px, 5fr) minmax(420px, 7fr); gap: 14px; align-items: start; }
 .cols > * { min-width: 0; max-width: 100%; }
 @media (max-width: 1050px) { .cols { grid-template-columns: minmax(0, 1fr); } }
 .section-title { margin: 18px 0 8px; font-size: var(--fs-xs); color: var(--ink-3); letter-spacing: .08em; text-transform: uppercase; }
 .diagnostic {
-  background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px;
-  margin-bottom: 10px; overflow: clip;
+  background: var(--surface-1); border: 1px solid var(--ring); border-radius: var(--radius);
+  margin-bottom: 10px; overflow: clip; box-shadow: var(--card-shadow);
 }
 .diagnostic > summary { cursor: pointer; padding: 11px 14px; font-weight: 600; color: var(--ink-2); }
 .diagnostic > .diagnostic-body { padding: 2px 14px 14px; }
@@ -289,7 +292,7 @@ kbd {
 
 /* R1: fleet strip — per-host cards above the KPI row */
 .fleet { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-bottom: 12px; }
-.hostcard { background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 10px 14px; }
+.hostcard { background: var(--surface-1); border: 1px solid var(--ring); border-radius: var(--radius); padding: 10px 14px; box-shadow: var(--card-shadow); }
 .hostcard .hh { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .hostcard .hh b { font-size: var(--fs-lg); }
 .hostcard .hh .age { margin-left: auto; font-size: var(--fs-xs); color: var(--ink-3); }
@@ -297,7 +300,6 @@ kbd {
 .hostcard .dot.stale { background: var(--warn); }
 .meters { display: flex; gap: 14px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--ink-2); margin-bottom: 2px; align-items: baseline; }
 .meter b { color: var(--ink-1); font-weight: 600; }
-.spark { display: inline-block; vertical-align: -2px; margin-left: 4px; }
 .bar { height: 4px; border-radius: 2px; background: var(--grid); overflow: hidden; margin: 2px 0 8px; }
 .bar i { display: block; height: 100%; background: var(--s1); }
 .models { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -325,6 +327,25 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 
 /* N17: ops footer */
 #opsfooter { display: flex; gap: 16px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--ink-3); padding: 4px 2px 0; }
+
+/* clean-design demo ports: chart crosshair, brush zoom, series toggles,
+   volume bin hover, latency whiskers, fleet dual sparkline */
+#chartwrap { cursor: crosshair; }
+#brushhint { font-size: var(--fs-xs); color: var(--axis); margin-top: 4px; }
+.crosshair line { stroke: var(--axis); stroke-width: 1; stroke-dasharray: 3 3; }
+.crosshair text { fill: var(--ink-1); font-size: 10.5px; font-weight: 600; paint-order: stroke; stroke: var(--surface-1); stroke-width: 3; }
+.crosshair text.chtime { fill: var(--ink-3); font-weight: 400; }
+.brushsel {
+  fill: color-mix(in srgb, var(--s1) 12%, transparent);
+  stroke: color-mix(in srgb, var(--s1) 45%, transparent); stroke-width: 1;
+}
+#legend .mchip.off, #vollegend .mchip.off { opacity: .4; }
+#volchart .volbin { transition: opacity .12s; }
+#volchart.has-hover .volbin { opacity: .3; }
+#volchart.has-hover .volbin.hover { opacity: 1; }
+.latplot { margin-top: 4px; }
+.latplot svg { display: block; width: 100%; height: 12px; }
+.fleetspark { width: 100%; height: 30px; display: block; margin: 4px 0 6px; cursor: crosshair; }
 
 @media (max-width: 900px) {
   body { padding-inline: 12px; }
@@ -430,15 +451,15 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   <div class="fleet" id="fleet" aria-label="Fleet status"></div>
   <div class="tiles">
     <div class="tile tip-target" id="tile-conn" data-tip-scope="tile" data-tip-key="conn"><div class="k">Connection / service</div><div class="v status"><span id="conn" role="status" aria-live="polite" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="connlabel">connecting…</span></span></div><div class="sub"><button id="retryload" type="button" hidden>retry history</button></div></div>
-    <div class="tile tip-target" id="tile-err" data-tip-scope="tile" data-tip-key="err"><div class="k">Errors</div><div class="v" id="t-err">–</div><div class="sub" id="t-err-sub">in selected range</div></div>
-    <div class="tile tip-target" id="tile-latency" data-tip-scope="tile" data-tip-key="latency"><div class="k">Median latency</div><div class="v" id="t-latency">–</div><div class="sub">seconds per request</div></div>
-    <div class="tile tip-target" id="tile-tps" data-tip-scope="tile" data-tip-key="tps"><div class="k">Throughput / median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div></div>
-    <div class="tile tip-target" id="tile-req" data-tip-scope="tile" data-tip-key="req"><div class="k">Request volume</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div></div>
+    <div class="tile tip-target" id="tile-err" data-tip-scope="tile" data-tip-key="err"><div class="k">Errors</div><div class="v" id="t-err">–</div><div class="sub" id="t-err-sub">in selected range</div><canvas class="kspark" id="spark-err" aria-hidden="true"></canvas></div>
+    <div class="tile tip-target" id="tile-latency" data-tip-scope="tile" data-tip-key="latency"><div class="k">Median latency</div><div class="v" id="t-latency">–</div><div class="sub">seconds per request</div><canvas class="kspark" id="spark-latency" aria-hidden="true"></canvas></div>
+    <div class="tile tip-target" id="tile-tps" data-tip-scope="tile" data-tip-key="tps"><div class="k">Throughput / median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div><canvas class="kspark" id="spark-tps" aria-hidden="true"></canvas></div>
+    <div class="tile tip-target" id="tile-req" data-tip-scope="tile" data-tip-key="req"><div class="k">Request volume</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div><canvas class="kspark" id="spark-req" aria-hidden="true"></canvas></div>
   </div>
   <div class="tiles secondary">
-    <div class="tile tip-target" id="tile-tok" data-tip-scope="tile" data-tip-key="tok"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div></div>
-    <div class="tile tip-target" id="tile-conv" data-tip-scope="tile" data-tip-key="conv"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div></div>
-    <div class="tile tip-target" id="tile-cache" data-tip-scope="tile" data-tip-key="cache"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div></div>
+    <div class="tile tip-target" id="tile-tok" data-tip-scope="tile" data-tip-key="tok"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div><canvas class="kspark" id="spark-tok" aria-hidden="true"></canvas></div>
+    <div class="tile tip-target" id="tile-conv" data-tip-scope="tile" data-tip-key="conv"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div><canvas class="kspark" id="spark-conv" aria-hidden="true"></canvas></div>
+    <div class="tile tip-target" id="tile-cache" data-tip-scope="tile" data-tip-key="cache"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div><canvas class="kspark" id="spark-cache" aria-hidden="true"></canvas></div>
   </div>
 </section>
 
@@ -453,6 +474,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
       <button type="button" data-m="duration_s" aria-pressed="false">duration</button>
       <button type="button" data-m="output_tokens" aria-pressed="false">output tokens</button>
     </span>
+    <button type="button" class="feedbtn" id="chartzoomreset" hidden>reset zoom</button>
     <span class="spacer"></span>
     <span id="legend"></span>
   </h2>
@@ -460,6 +482,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     <svg id="chart" role="group" aria-labelledby="chart-title chart-desc"><title id="chart-title">Request performance over time</title><desc id="chart-desc">Per-request metric over time, colored by model, with failed requests marked at the baseline.</desc></svg>
     <div id="tooltip" class="tipbox"></div>
   </div>
+  <div id="brushhint">drag to zoom · hover for values · click legend chips to hide series</div>
   <div id="modelstats" class="modelstats"></div>
 </div>
 

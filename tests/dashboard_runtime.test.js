@@ -58,6 +58,23 @@ function element(overrides = {}) {
       return attributes.has(name) ? attributes.get(name) : null;
     },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 900, height: 300 }),
+    // Fake 2d canvas context: every method is a recorded no-op, property
+    // sets are swallowed, and __calls lists what was invoked.
+    getContext() {
+      if (!this.__ctx) {
+        const calls = [];
+        this.__ctx = new Proxy({}, {
+          get: (t, prop) => {
+            if (prop === "__calls") return calls;
+            return (...args) => { calls.push(prop); };
+          },
+          set: () => true,
+        });
+      }
+      return this.__ctx;
+    },
+    setPointerCapture() {},
+    releasePointerCapture() {},
     hidden: false,
     innerHTML: "",
     listenerCount(name) {
@@ -82,6 +99,8 @@ function element(overrides = {}) {
     style: {},
     value: "",
     viewBox: { baseVal: { width: 900, height: 300 } },
+    width: 300,
+    height: 150,
     ...overrides,
   };
 }
@@ -1182,7 +1201,7 @@ test("fleet strip renders liveness, meters, models, and load uptime", () => {
   assert.match(fleet, /mini/);
   assert.match(fleet, /CPU <b>1\.5<\/b>/);
   assert.match(fleet, /10\.0\/32\.0 GB/);
-  assert.match(fleet, /class="spark"/, "N4 sparklines rendered");
+  assert.match(fleet, /class="fleetspark"/, "dual-series sparkline canvas rendered");
   assert.match(fleet, /gemma <span class="dev">· mini · up \?<\/span>/, "model loaded before history shows up ?");
   assert.match(fleet, /qwen <span class="dev">· mini · up 1m<\/span>/, "observed load transition shows uptime");
 
@@ -1282,4 +1301,147 @@ test("ops footer renders about metadata and SSE state", () => {
   assert.match(output, /155,023 records/);
   assert.match(output, /retention: 30d requests \/ 48h heartbeats/);
   assert.match(output, /sse live/);
+});
+
+/* ---------- clean-design ports: brush zoom, series toggles, highlight, KPI sparklines ---------- */
+
+test("brush drag zooms the speed chart and reset restores the window", () => {
+  const harness = createHarness();
+  harness.run(`
+    curWin = [0, 100];
+    getWindow = () => curWin;
+    records = [
+      { id: 1, ts: 10, kind: "api", model: "gemma", tps: 10 },
+      { id: 2, ts: 30, kind: "api", model: "gemma", tps: 20 },
+      { id: 3, ts: 90, kind: "api", model: "gemma", tps: 15 }
+    ];
+    renderChart(filteredRecords());
+  `);
+  assert.equal(harness.run("chartZoom"), null);
+
+  const wrap = harness.elements.get("chartwrap");
+  wrap.emit("pointerdown", { clientX: 146, pointerId: 1, pointerType: "mouse", button: 0, preventDefault() {} });
+  wrap.emit("pointermove", { clientX: 400, pointerType: "mouse" });
+  wrap.emit("pointerup", { clientX: 400, pointerType: "mouse" });
+
+  const zoom = Array.from(harness.run("chartZoom") || []);
+  assert.equal(zoom.length, 2, "brush set a zoom domain");
+  assert.ok(zoom[0] > 5 && zoom[0] < 20, `zoom start ≈ 11.9, got ${zoom[0]}`);
+  assert.ok(zoom[1] > 35 && zoom[1] < 50, `zoom end ≈ 42, got ${zoom[1]}`);
+  assert.equal(harness.elements.get("chartzoomreset").hidden, false, "reset button appears");
+  assert.ok(harness.run("serializeViewState()").includes("zoom="), "zoom joins the URL state");
+
+  // The re-rendered chart uses the zoomed domain for its axis ticks.
+  const zoomed = harness.run('$("chart").innerHTML');
+  assert.doesNotMatch(zoomed, /no requests in range/, "points survive inside the zoom");
+
+  harness.elements.get("chartzoomreset").emit("click");
+  assert.equal(harness.run("chartZoom"), null);
+  assert.equal(harness.elements.get("chartzoomreset").hidden, true);
+
+  // A tiny drag is a click, not a zoom.
+  wrap.emit("pointerdown", { clientX: 200, pointerId: 2, pointerType: "mouse", button: 0, preventDefault() {} });
+  wrap.emit("pointerup", { clientX: 203, pointerType: "mouse" });
+  assert.equal(harness.run("chartZoom"), null);
+});
+
+test("legend chips toggle series visibility without touching the model filter", () => {
+  const harness = createHarness();
+  harness.run(`
+    curWin = [0, 100];
+    getWindow = () => curWin;
+    records = [
+      { id: 1, ts: 10, kind: "api", model: "gemma", tps: 10 },
+      { id: 2, ts: 20, kind: "api", model: "gemma", tps: 12 },
+      { id: 3, ts: 30, kind: "api", model: "qwen", tps: 20 },
+      { id: 4, ts: 40, kind: "api", model: "qwen", tps: 22 }
+    ];
+    renderChart(filteredRecords());
+  `);
+  const before = harness.run('$("chart").innerHTML');
+  assert.equal((before.match(/<polyline/g) || []).length, 2);
+
+  const legend = harness.elements.get("legend");
+  const chip = { dataset: { model: "gemma" } };
+  legend.emit("click", { target: { closest: () => chip } });
+
+  assert.ok(harness.run("hiddenSeries.has('gemma')"));
+  assert.equal(harness.run("modelFilter"), null, "chart toggle is not the dashboard filter");
+  const after = harness.run('$("chart").innerHTML');
+  assert.equal((after.match(/<polyline/g) || []).length, 1, "hidden series leaves the chart");
+  const legendHtml = harness.run('$("legend").innerHTML');
+  assert.match(legendHtml, /mchip off/, "toggled chip gets the off state");
+  assert.match(legendHtml, /aria-pressed="false"/);
+
+  legend.emit("click", { target: { closest: () => chip } });
+  assert.ok(!harness.run("hiddenSeries.has('gemma')"), "second click restores the series");
+});
+
+test("hovering a feed row dims the other series in the speed chart", () => {
+  const harness = createHarness();
+  harness.run(`
+    curWin = [0, 100];
+    getWindow = () => curWin;
+    records = [
+      { id: 1, ts: 10, kind: "api", model: "gemma", host: "mini", tps: 10, session_id: "r1" },
+      { id: 2, ts: 20, kind: "api", model: "gemma", host: "mini", tps: 12, session_id: "r1" },
+      { id: 3, ts: 30, kind: "api", model: "qwen", host: "mini", tps: 20, session_id: "r2" },
+      { id: 4, ts: 40, kind: "api", model: "qwen", host: "mini", tps: 22, session_id: "r2" }
+    ];
+    renderChart(filteredRecords());
+  `);
+  const feedwrap = harness.elements.get("feedwrap");
+  feedwrap.emit("pointerover", { target: { closest: () => ({ dataset: { tipModel: "gemma" } }) } });
+
+  assert.equal(harness.run("chartHighlightModel"), "gemma");
+  const dimmed = harness.run('$("chart").innerHTML');
+  assert.match(dimmed, /<g class="series" data-model="qwen" opacity="0\.15">/);
+  assert.doesNotMatch(dimmed, /data-model="gemma" opacity/, "the hovered series stays solid");
+
+  feedwrap.emit("pointerleave");
+  assert.equal(harness.run("chartHighlightModel"), null);
+});
+
+test("KPI tiles carry interactive sparklines fed by window data", () => {
+  for (const id of ["spark-req", "spark-err", "spark-tps", "spark-latency", "spark-tok", "spark-conv", "spark-cache"]) {
+    assert.match(html, new RegExp(`<canvas class="kspark" id="${id}"`), `#${id} in the tile markup`);
+  }
+  const harness = createHarness();
+  harness.run(`
+    curWin = [0, 100];
+    getWindow = () => curWin;
+    renderTiles([
+      { id: 1, ts: 10, kind: "api", model: "gemma", tps: 10, duration_s: 2, input_tokens: 100, cache_read_tokens: 40, output_tokens: 50, session_id: "r1" },
+      { id: 2, ts: 30, kind: "api", model: "gemma", tps: 20, duration_s: 4, input_tokens: 100, cache_read_tokens: 40, output_tokens: 60, session_id: "r1" },
+      { id: 3, ts: 70, kind: "api", model: "qwen", tps: 30, duration_s: 1, input_tokens: 50, output_tokens: 40, session_id: "r2" }
+    ]);
+  `);
+  for (const id of ["spark-req", "spark-tps", "spark-conv", "spark-cache"]) {
+    const ctx = harness.elements.get(id).getContext();
+    assert.ok(ctx.__calls.length > 0, `${id} drew on the 2d context`);
+    assert.ok(ctx.__calls.includes("setTransform"), `${id} set up its transform`);
+  }
+  assert.ok(harness.elements.get("spark-req").getContext().__calls.includes("stroke"), "series line stroked");
+  assert.equal(harness.elements.get("spark-req").dataset.sparkBound, "1", "hover listener bound once");
+});
+
+test("volume bins render as isolatable groups and model stats show latency whiskers", () => {
+  const harness = createHarness();
+  harness.run(`
+    curWin = [0, 100];
+    renderVolume([
+      { id: 1, ts: 10, kind: "api", model: "gemma", output_tokens: 10 },
+      { id: 2, ts: 20, kind: "api", model: "qwen", output_tokens: 20 }
+    ]);
+    renderModelStats([
+      { id: 1, ts: 1, kind: "api", model: "gemma", tps: 10, duration_s: 2, device: "mini", session_id: "s1" },
+      { id: 2, ts: 2, kind: "api", model: "gemma", tps: 20, duration_s: 8, device: "mini", session_id: "s1" }
+    ]);
+  `);
+  const vol = harness.run('$("volchart").innerHTML');
+  assert.match(vol, /<g class="volbin" data-bin="/, "bins grouped for hover isolation");
+
+  const stats = harness.run('$("modelstats").innerHTML');
+  assert.match(stats, /class="latplot"/, "latency dot-whisker rendered");
+  assert.match(stats, /<circle[^>]+r="3.5" fill=/, "p50 dot present");
 });
