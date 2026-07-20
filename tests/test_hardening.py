@@ -13,6 +13,17 @@ import app
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "static" / "index.html"
+FRONTEND_MODULES = ["util.js", "state.js", "tips.js", "charts.js", "filters.js", "envmode.js", "main.js"]
+
+
+def frontend_source() -> str:
+    """index.html markup + the extracted JS modules (post-extraction)."""
+    parts = [INDEX_HTML.read_text(encoding="utf-8")]
+    parts += [
+        (ROOT / "static" / name).read_text(encoding="utf-8")
+        for name in FRONTEND_MODULES
+    ]
+    return "\n".join(parts)
 
 
 class RecentQueryTests(unittest.TestCase):
@@ -114,7 +125,7 @@ class RecentHttpValidationTests(unittest.TestCase):
 class DashboardHardeningContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = INDEX_HTML.read_text(encoding="utf-8")
+        cls.source = frontend_source()
 
     def test_history_fetch_exposes_loading_stale_and_retry_feedback(self):
         self.assertIn('id="retryload"', self.source)

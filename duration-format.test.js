@@ -3,8 +3,8 @@ const fs = require("node:fs");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const html = fs.readFileSync(`${__dirname}/static/index.html`, "utf8");
-const source = html.match(/function fmtDuration\(seconds\) \{[\s\S]*?\n\}/)?.[0];
+const util = fs.readFileSync(`${__dirname}/static/util.js`, "utf8");
+const source = util.match(/function fmtDuration\(seconds\) \{[\s\S]*?\n\}/)?.[0];
 
 test("formats durations below one minute as seconds", () => {
   assert.ok(source, "fmtDuration helper is defined");
