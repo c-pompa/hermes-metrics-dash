@@ -278,6 +278,20 @@ def diff_managed(before_cfg: dict, after_cfg: dict) -> List[Dict[str, Any]]:
     return changes
 
 
+def read_active_mode_detail(state_dir: str | Path = None) -> tuple:
+    """Return (mode, ts) from the active-mode marker (ts None if unknown)."""
+    paths = state_paths(state_dir)
+    if not paths["active"].exists():
+        return MODE_RESTORE, None
+    try:
+        data = json.loads(paths["active"].read_text())
+        mode = data.get("mode")
+        ts = data.get("ts")
+        return (mode if mode in MODE_IDS else MODE_RESTORE), ts
+    except (OSError, json.JSONDecodeError, TypeError):
+        return MODE_RESTORE, None
+
+
 def status(
     config_path: str | Path = None,
     state_dir: str | Path = None,
@@ -289,8 +303,10 @@ def status(
     if seed_baseline and path.exists() and not paths["baseline"].exists():
         seed_baseline_if_missing(load_yaml(path), state_dir=state_dir)
         paths = state_paths(state_dir)
+    mode, mode_ts = read_active_mode_detail(state_dir)
     return {
-        "active_mode": read_active_mode(state_dir),
+        "active_mode": mode,
+        "active_mode_ts": mode_ts,
         "modes": list(MODES),
         "baseline_present": paths["baseline"].exists(),
         "config_path": str(path),

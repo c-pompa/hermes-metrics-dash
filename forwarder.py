@@ -249,6 +249,28 @@ def short_host_label(name: str) -> str:
     return n or HOST_LABEL
 
 
+_USAGE_MAP_REMOTE = {"ts": 0.0, "map": {}}
+
+
+def fetch_usage_map() -> dict:
+    """Dashboard-managed usage map, refreshed hourly; falls back to the local
+    file when the dashboard is unreachable. Lets operators classify new models
+    from the UI (set usage) instead of editing files per host."""
+    now = time.time()
+    if now - _USAGE_MAP_REMOTE["ts"] > 3600:
+        try:
+            with urllib.request.urlopen(DASH_URL + "/api/usage-map", timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict):
+                    _USAGE_MAP_REMOTE["ts"] = now
+                    _USAGE_MAP_REMOTE["map"] = {str(k): str(v) for k, v in data.items()}
+        except Exception:
+            _USAGE_MAP_REMOTE["ts"] = now  # don't hammer a down dashboard
+    local = benchmark.load_usage_map(USAGE_MAP_FILE)
+    local.update(_USAGE_MAP_REMOTE["map"])  # dashboard map wins
+    return local
+
+
 def sample_benchmark_records() -> list:
     """Lean benchmark_sample per loaded LMS model across the LM Link pool.
 
@@ -261,7 +283,7 @@ def sample_benchmark_records() -> list:
     power_w = sample_power_w()
     hermes_knobs = benchmark.read_hermes_knobs(CONFIG_FILE)
     experiment = benchmark.read_active_experiment(EXPERIMENT_FILE)
-    usage_map = benchmark.load_usage_map(USAGE_MAP_FILE)
+    usage_map = fetch_usage_map()
     rolling = _rolling_model_stats()
     local_name, peer_names = _link_device_names()
     try:
@@ -388,7 +410,10 @@ def save_state(state: dict) -> None:
 
 
 class SessionInfo:
-    """Best-effort session title / parent / cost lookup from state.db (read-only)."""
+    """Best-effort session identity / parent / cost lookup from state.db
+    (read-only). Titles are NULL for most TUI/CLI sessions, so source and
+    started_at are fetched too — the dashboard labels conversations from
+    whatever exists."""
 
     def __init__(self):
         self._cache = {}
@@ -405,11 +430,17 @@ class SessionInfo:
             with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=1.5)) as conn:
                 if not cached:
                     row = conn.execute(
-                        "SELECT title, parent_session_id FROM sessions WHERE id = ?",
+                        "SELECT title, parent_session_id, source, started_at "
+                        "FROM sessions WHERE id = ?",
                         (session_id,),
                     ).fetchone()
                     if row:
-                        info = {"session_title": row[0], "parent_session_id": row[1]}
+                        info = {
+                            "session_title": row[0],
+                            "parent_session_id": row[1],
+                            "session_source": row[2],
+                            "session_started_at": row[3],
+                        }
                         self._cache[session_id] = dict(info)
                 # Cost is cumulative and changes every turn — always fresh.
                 crow = conn.execute(
