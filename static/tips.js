@@ -89,6 +89,10 @@ function tipFromScope(el) {
       + `<div class="row"><span>tokens in / out</span><b>${esc(el.dataset.tipIn || "–")} / ${esc(el.dataset.tipOut || "–")}</b></div>`
       + `<div class="row"><span>duration</span><b>${fmtDuration(Number(el.dataset.tipDuration))}</b></div>`
       + `<div class="row"><span>speed</span><b>${fmt1(Number(el.dataset.tipTps))} tok/s</b></div>`
+      // R4: only rendered when the backend populates them (never on LM Studio 0.4.x).
+      + (el.dataset.tipTtft ? `<div class="row"><span>TTFT</span><b>${fmt1(Number(el.dataset.tipTtft))}s</b></div>` : "")
+      + (el.dataset.tipNative ? `<div class="row"><span>native speed</span><b>${fmt1(Number(el.dataset.tipNative))} tok/s</b></div>` : "")
+      + (el.dataset.tipSpec ? `<div class="row"><span>spec accept</span><b>${esc(el.dataset.tipSpec)}%</b></div>` : "")
       + (el.dataset.tipConvo ? `<div class="row"><span>conversation</span><b>${esc(el.dataset.tipConvo)}</b></div>` : "")
       + (el.dataset.tipError ? `<div class="row"><span style="color:var(--critical)">error</span><b>${esc(el.dataset.tipError)}</b></div>` : "");
   }

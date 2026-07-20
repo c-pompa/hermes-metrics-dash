@@ -14,7 +14,7 @@ const html = fs.readFileSync(
 const source =
   html +
   "\n" +
-  ["util.js", "benchmark.js", "state.js", "tips.js", "charts.js", "filters.js", "envmode.js", "main.js"]
+  ["util.js", "benchmark.js", "state.js", "tips.js", "charts.js", "fleet.js", "filters.js", "envmode.js", "main.js"]
     .map((f) => fs.readFileSync(path.resolve(__dirname, "..", "static", f), "utf8"))
     .join("\n");
 

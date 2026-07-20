@@ -3,6 +3,7 @@
 
 const SLOTS = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"];
 const MAXRECS = 20000;
+const MAXTELEMETRY = 30000;
 const SVG_POINT_LIMIT = 1200;
 const SERIES_POINT_LIMIT = 400;
 const MAX_VOLUME_BINS = 240;
@@ -10,7 +11,11 @@ const FEED_LIMIT = 300;
 const ERROR_LIMIT = 20;
 const NUMERIC_SORTS = new Set(["ts", "input_tokens", "output_tokens", "duration_s", "tps"]);
 const HOSTSLOTS = ["--s5","--s8","--s2","--s7"];
-const KINDNAME = { api:"api", moa_turn:"moa turn", moa_ref:"moa ref", moa_agg:"moa agg", error:"error", subagent_stop:"subagent" };
+/* pool_status/host_stats heartbeats: out of the request window by default (R1/R7),
+   routed to their own store so they feed the fleet strip + host charts instead. */
+const HEARTBEAT_KINDS = ["pool_status", "host_stats"];
+const STALE_HOST_SECS = 300;
+const KINDNAME = { api:"api", moa_turn:"moa turn", moa_ref:"moa ref", moa_agg:"moa agg", error:"error", subagent_stop:"subagent", host_stats:"host stats", pool_status:"pool" };
 const metricLabel = { tps: "output tok/s", duration_s: "duration", output_tokens: "output tokens" };
 
 let records = [];
@@ -20,11 +25,14 @@ let liveSequence = 0;
 let liveBuffer = [];
 let refetchGeneration = 0;
 let activeHistoryRequest = null;
+let activeTelemetryRequest = null;
+let telemetry = [];         // host_stats + pool_status, capped separately from requests
 let rangeMode = { type: "preset", hours: 6 };
 let hostFilter = "";
 let textFilter = "";
 let kindFilter = "";
 let errorsOnly = false;
+let showHeartbeats = false; // "show heartbeats" toggle: heartbeats join history + feed
 let textFilterTimer = null;
 let convoFilter = null;   // { root, label } — click a conversation's "focus" chip
 let modelFilter = null;   // model id — click a legend chip or variance row
@@ -33,6 +41,14 @@ let metric = "tps";
 let feedSort = { key: "ts", direction: "desc" };
 let volMode = "out";
 const chartRovingIndex = new Map();
+
+/* Meta state for the redesign: env-mode marker (R6), experiment marks (N16),
+   ops footer (N17), health banner dismissal (N15). */
+let envModeStatus = null;
+let benchmarkMarks = [];
+let aboutInfo = null;
+let dismissedHealthKey = "";
+let opsMetaFetchedAt = 0;
 
 const rootOf = r => r.parent_session_id || r.session_id;
 function getWindow() {
@@ -132,6 +148,13 @@ function appendLiveRecord(record) {
     if (seenIds.has(record.id)) return false;
     seenIds.add(record.id);
   }
+  if (HEARTBEAT_KINDS.includes(record.kind)) {
+    // Heartbeats always feed the telemetry store (fleet strip, host charts,
+    // uptime); they only enter the request window when explicitly shown.
+    telemetry.push(record);
+    if (telemetry.length > MAXTELEMETRY) telemetry.splice(0, telemetry.length - MAXTELEMETRY);
+    if (!showHeartbeats) return true;
+  }
   records.push(record);
   if (records.length > MAXRECS) {
     const evicted = records.splice(0, records.length - MAXRECS);
@@ -140,6 +163,24 @@ function appendLiveRecord(record) {
     }
   }
   return true;
+}
+function replaceTelemetry(nextRecords) {
+  const seen = new Set();
+  const valid = [];
+  for (const record of nextRecords) {
+    if (!isRecord(record) || !HEARTBEAT_KINDS.includes(record.kind)) continue;
+    if (record.id != null) {
+      if (seen.has(record.id)) continue;
+      seen.add(record.id);
+    }
+    valid.push(record);
+  }
+  telemetry = valid.slice(-MAXTELEMETRY);
+}
+/* Telemetry in the current window + host filter; conversation/model focus
+   intentionally does not apply, so fleet and host diagnostics stay live. */
+function filteredTelemetry() {
+  return telemetry.filter(r => r.ts >= curWin[0] && r.ts <= curWin[1] && (!hostFilter || r.host === hostFilter));
 }
 function stableRecordKey(r) {
   if (r.id != null) return String(r.id);
@@ -175,4 +216,6 @@ function updateConnectionStatus() {
   } else {
     setConnectionStatus("history loaded — connecting…");
   }
+  // The ops footer (N17) mirrors the same SSE/history state.
+  if (typeof renderOpsFooter === "function") renderOpsFooter();
 }

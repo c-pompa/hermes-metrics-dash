@@ -179,7 +179,7 @@ function renderVariance(rs) {
   const gmax = Math.max(...stats.map(s => s.max)) * 1.04 || 1;
   const pc = v => (v / gmax * 100).toFixed(2) + "%";
   const fmtV = metric === "output_tokens" ? fmtTok : metric === "duration_s" ? fmtDuration : fmt1;
-  const pool = loadedNow(rs);
+  const pool = loadedNow(filteredTelemetry());
   $("variance").innerHTML = stats.map(s => `
     <div class="vrow tip-target"${pool.size && !pool.has(s.m) ? ' style="opacity:.55"' : ""}
       data-tip-scope="variance" data-tip-model="${esc(s.m)}" data-tip-metric="${esc(metricLabel[metric])}" data-tip-metric-kind="${esc(metric)}"
@@ -197,6 +197,22 @@ function renderVariance(rs) {
 
 /* ---------- conversations ---------- */
 const openConvos = new Set();
+/* R3: session titles are mostly NULL upstream, so cards fall back to the
+   forwarder-enriched source + started_at ("tui · Jul 19 11:58") with a short
+   session suffix — real identity without pretending there are titles. */
+function convoLabel(rl, root) {
+  const titled = rl.find(r => r.session_title && r.session_id === root)?.session_title;
+  if (titled) return { title: titled, suffix: null };
+  const sourced = rl.find(r => r.session_id === root && r.session_source) || rl.find(r => r.session_source);
+  if (sourced) {
+    const started = sourced.session_started_at ? fmtDateShort(sourced.session_started_at) : null;
+    return {
+      title: `${sourced.session_source}${started ? " · " + started : ""}`,
+      suffix: "…" + String(root).slice(-6),
+    };
+  }
+  return { title: shortSess(root), suffix: null };
+}
 function renderConvos(rs) {
   const byRoot = new Map();
   for (const r of rs) {
@@ -209,7 +225,7 @@ function renderConvos(rs) {
   if (!roots.length) { $("convos").innerHTML = '<div class="empty">no conversations in range</div>'; return; }
   let html = "";
   for (const [root, rl] of roots.slice(0, 40)) {
-    const title = rl.find(r => r.session_title && r.session_id === root)?.session_title || shortSess(root);
+    const { title, suffix } = convoLabel(rl, root);
     const host = [...new Set(rl.map(r => r.host).filter(Boolean))].join(", ");
     const groups = new Map();  // (session|model|kind) -> agg
     for (const r of rl) {
@@ -260,7 +276,7 @@ function renderConvos(rs) {
         <button type="button" class="head" data-root="${esc(root)}" ${focusKeyAttribute("convo-toggle", root)} aria-expanded="${open}">
           <span class="title">${esc(title)}</span>
           <span class="chip host">${esc(host)}</span>
-          <span class="meta">${nCalls} calls · ${fmtTok(inT)} in · ${fmtTok(outT)} out${(c => c > 0 ? ` · $${c.toFixed(4)}` : "")(convoCost)} · ${fmtTime(Math.max(...rl.map(r=>r.ts)))}</span>
+          <span class="meta">${suffix ? `<span class="mono">${esc(suffix)}</span> · ` : ""}${nCalls} calls · ${fmtTok(inT)} in · ${fmtTok(outT)} out${(c => c > 0 ? ` · $${c.toFixed(4)}` : "")(convoCost)} · ${fmtTime(Math.max(...rl.map(r=>r.ts)))}</span>
         </button>
         <button class="chip focusbtn${focused ? " active" : ""}" type="button" data-root="${esc(root)}" data-label="${esc(title)}" ${focusKeyAttribute("convo-focus", root)} aria-pressed="${focused}">${focused ? "focused ✕" : "focus"}</button>
       </div>
@@ -300,40 +316,87 @@ function emptyMessage(subject) {
 }
 let feedBaselineKey = null;   // filter/sort/generation signature of the currently rendered tbody
 let feedMaxRenderedId = -1;   // highest record id present in the tbody
+let lastFeedRows = [];        // the currently visible rows — what CSV export serializes (N5)
 function feedFiltersKey() {
   return JSON.stringify([
-    hostFilter, textFilter, kindFilter, errorsOnly,
+    hostFilter, textFilter, kindFilter, errorsOnly, showHeartbeats,
     convoFilter ? convoFilter.root : "", modelFilter || "",
     rangeMode.type, rangeMode.hours || 0, rangeMode.offset || 0,
     rangeMode.from || 0, rangeMode.to || 0, recordsGeneration
   ]);
 }
-function feedRowHtml(r) {
+/* R5: the serving device is a first-class pill; a model with no device is
+   served remotely -> "cloud". */
+function devicePill(r) {
+  const serving = r.device || (r.model ? "cloud" : (r.host || "?"));
+  const cls = r.device || !r.model ? "chip host" : "chip cloud";
+  const title = r.device && r.host && r.device !== r.host ? ` title="host ${esc(r.host)}"` : "";
+  return `<span class="${cls}"${title}>${esc(serving)}</span>`;
+}
+function feedRowHtml(r, kindCell) {
   const root = rootOf(r);
   const focusControl = root
     ? `<button class="chip feed-focus" type="button" data-root="${esc(root)}" data-label="${esc(r.session_title || "")}" ${focusKeyAttribute("feed", stableRecordKey(r))} aria-pressed="${Boolean(convoFilter && convoFilter.root === root)}" aria-label="${convoFilter && convoFilter.root === root ? "Clear" : "Focus"} conversation ${esc(r.session_title || shortSess(root))}" title="Filter by conversation ${esc(r.session_title || shortSess(root))}">focus</button>`
     : "";
   return `
-    <tr class="tip-target" data-tip-scope="feed" data-tip-model="${esc(r.model||"?")}" data-tip-kind="${esc(KINDNAME[r.kind]||r.kind)}"
+    <tr class="tip-target" tabindex="-1" data-tip-scope="feed" data-tip-model="${esc(r.model||"?")}" data-tip-kind="${esc(KINDNAME[r.kind]||r.kind)}"
       data-tip-host="${esc(r.host||"?")}" data-tip-time="${esc(fmtTime(r.ts))}" data-tip-in="${esc(fmtTok(r.input_tokens))}"
       data-tip-out="${esc(fmtTok(r.output_tokens))}" data-tip-duration="${Number(r.duration_s) || 0}" data-tip-tps="${Number(r.tps) || 0}"
-      data-tip-convo="${esc(shortSess(r.session_title || r.session_id))}"${r.error ? ` data-tip-error="${esc(String(r.error).slice(0,80))}"` : ""}
+      ${r.ttft_s ? `data-tip-ttft="${Number(r.ttft_s)}" ` : ""}${r.tps_native ? `data-tip-native="${Number(r.tps_native)}" ` : ""}${r.spec_accept_rate ? `data-tip-spec="${Math.round(r.spec_accept_rate*100)}" ` : ""}data-tip-convo="${esc(shortSess(r.session_title || r.session_id))}"${r.error ? ` data-tip-error="${esc(String(r.error).slice(0,80))}"` : ""}
       data-root="${esc(root || "")}" data-label="${esc(r.session_title || "")}"${r.id != null ? ` data-record-id="${esc(String(r.id))}"` : ""}>
       <td>${fmtTime(r.ts)}</td>
-      <td><span class="chip host">${esc(r.host||"?")}</span></td>
-      <td>${kindChip(r)}</td>
+      <td>${devicePill(r)}</td>
+      <td>${kindCell != null ? kindCell : kindChip(r)}</td>
       <td class="model">
         ${focusControl} <span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</td>
       <td class="num">${fmtTok(r.input_tokens)}</td>
       <td class="num">${fmtTok(r.output_tokens)}</td>
-      <td class="num">${fmtDuration(r.duration_s)}</td>
+      <td class="num">${fmtDuration(r.duration_s)}${r.finish_reason === "length" ? ' <span class="trunc" title="finish_reason=length — hit output cap">⚠trunc</span>' : ""}</td>
       <td class="num">${fmt1(r.tps)}</td>
     </tr>`;
+}
+/* N6: consecutive identical errors collapse into one ×N row (expandable). */
+const expandedErrorGroups = new Set();
+function errorSignature(r) {
+  return [r.host || "", r.model || "", String(r.error || "")].join("\u0000");
+}
+function groupFeedRows(rows) {
+  const items = [];
+  for (const r of rows) {
+    const prev = items[items.length - 1];
+    if (r.kind === "error" && prev && prev.signature && prev.signature === errorSignature(r)) {
+      prev.members.push(r);
+      continue;
+    }
+    const signature = r.kind === "error" ? errorSignature(r) : null;
+    items.push({ r, signature, key: signature ? signature + "\u0000" + stableRecordKey(r) : null, members: [r] });
+  }
+  // Expanded groups render their members as individual rows again.
+  const expanded = [];
+  for (const item of items) {
+    if (item.members.length > 1 && expandedErrorGroups.has(item.key)) {
+      for (const r of item.members) expanded.push({ r, signature: null, key: null, members: [r] });
+    } else {
+      expanded.push(item);
+    }
+  }
+  return expanded;
+}
+function groupKindCell(item) {
+  const n = item.members.length;
+  return `<button type="button" class="chip err errgroup" data-gkey="${esc(item.key)}" aria-expanded="false" title="${n} identical consecutive errors — click to expand">error <span class="count">×${n}</span></button>`;
 }
 function renderFeed(rs) {
   const allRows = sortedFeedRows(rs);
   const rows = allRows.slice(0, FEED_LIMIT);
+  lastFeedRows = rows;
+  const items = groupFeedRows(rows);
   $("feedcount").textContent = `showing ${fmtInt(rows.length)} of ${fmtInt(allRows.length)}${allRows.length > FEED_LIMIT ? ` · limited to ${FEED_LIMIT}` : ""}`;
+  const hb = $("hbtoggle");
+  if (hb) {
+    hb.textContent = showHeartbeats ? "hide heartbeats" : "show heartbeats";
+    hb.setAttribute("aria-pressed", String(showHeartbeats));
+  }
   for (const button of document.querySelectorAll("#feedwrap [data-sort]")) {
     const active = button.dataset.sort === feedSort.key;
     button.classList.toggle("active", active);
@@ -347,24 +410,28 @@ function renderFeed(rs) {
   const tbody = $("feed");
   const defaultSort = feedSort.key === "ts" && feedSort.direction === "desc";
   const filtersKey = feedFiltersKey();
+  const ungrouped = items.length === rows.length && expandedErrorGroups.size === 0;
   // Incremental path: same default view as the last render — prepend only
   // newly-arrived rows instead of rebuilding, so scroll position survives.
+  // Grouped error runs and fresh errors always take the full-rebuild path.
   if (
-    defaultSort && filtersKey === feedBaselineKey && rows.length
+    defaultSort && ungrouped && filtersKey === feedBaselineKey && rows.length
     && tbody.rows.length && tbody.rows[0].dataset.recordId != null
     && !rows.some(r => r.id == null)
   ) {
     const fresh = rows.filter(r => r.id > feedMaxRenderedId);
-    if (fresh.length) {
-      const wrap = $("feedwrap");
-      const heightBefore = tbody.scrollHeight;
-      tbody.insertAdjacentHTML("afterbegin", fresh.map(feedRowHtml).join(""));
-      const addedHeight = tbody.scrollHeight - heightBefore;
-      while (tbody.rows.length > FEED_LIMIT) tbody.deleteRow(-1);
-      if (wrap.scrollTop > 0 && addedHeight > 0) wrap.scrollTop += addedHeight;
-      feedMaxRenderedId = Math.max(feedMaxRenderedId, ...fresh.map(r => r.id));
+    if (fresh.every(r => r.kind !== "error")) {
+      if (fresh.length) {
+        const wrap = $("feedwrap");
+        const heightBefore = tbody.scrollHeight;
+        tbody.insertAdjacentHTML("afterbegin", fresh.map(r => feedRowHtml(r)).join(""));
+        const addedHeight = tbody.scrollHeight - heightBefore;
+        while (tbody.rows.length > FEED_LIMIT) tbody.deleteRow(-1);
+        if (wrap.scrollTop > 0 && addedHeight > 0) wrap.scrollTop += addedHeight;
+        feedMaxRenderedId = Math.max(feedMaxRenderedId, ...fresh.map(r => r.id));
+      }
+      return;
     }
-    return;
   }
   // Full rebuild: any sort/filter/text change, a replaced history snapshot,
   // or records without server ids (their arrival can't be tracked by id).
@@ -374,9 +441,35 @@ function renderFeed(rs) {
     feedMaxRenderedId = -1;
     return;
   }
-  tbody.innerHTML = rows.map(feedRowHtml).join("");
+  tbody.innerHTML = items.map(item => item.members.length > 1 ? feedRowHtml(item.members[0], groupKindCell(item)) : feedRowHtml(item.r)).join("");
   feedMaxRenderedId = rows.reduce((max, r) => (r.id != null && r.id > max ? r.id : max), -1);
   feedBaselineKey = defaultSort ? filtersKey : null;
+}
+/* N5: CSV export of the currently visible feed rows, fully client-side. */
+const FEED_CSV_KEYS = ["host", "kind", "model", "device", "input_tokens", "output_tokens", "duration_s", "tps", "cost_usd", "finish_reason", "error", "session_id"];
+function buildFeedCsv(rows) {
+  const header = ["time_iso", ...FEED_CSV_KEYS].join(",");
+  const lines = rows.map(r => [
+    new Date((Number(r.ts) || 0) * 1000).toISOString(),
+    ...FEED_CSV_KEYS.map(k => csvCell(r[k]))
+  ].join(","));
+  return [header, ...lines].join("\n") + "\n";
+}
+function exportFeedCsv() {
+  const csv = buildFeedCsv(lastFeedRows);
+  if (typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function" || typeof document.createElement !== "function") {
+    return csv;   // test / non-browser environment: just build the payload
+  }
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `hermes-feed-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return csv;
 }
 function renderErrors(rs) {
   const allErrors = rs.filter(r => r.kind === "error").slice().sort((a, b) =>
@@ -405,9 +498,9 @@ function renderCharts(rs) {
 const diagnosticElements = [...document.querySelectorAll(".diagnostic")];
 function renderDiagnostic(detail, rs) {
   const name = detail.dataset.diagnostic;
-  if (name === "pool") renderPool(rs);
+  if (name === "pool") renderPool(filteredTelemetry());
   else if (name === "moa") renderWaterfall(rs);
-  else if (name === "host") renderHosts(rs);
+  else if (name === "host") renderHosts(filteredTelemetry());
   else if (name === "context") renderCtx(rs);
   else if (name === "efficiency") renderEff(rs);
   else if (name === "variance") renderVariance(rs);
@@ -428,11 +521,16 @@ function renderAll() {
   const rs = filteredRecords();
   refreshHostOptions();
   renderFilterChips();
+  renderFleet(rs);
+  renderHealthBanner();
   renderTiles(rs);
   renderCharts(rs);
+  renderModelStats(rs);
   renderErrors(rs);
   renderFeed(rs);
   renderOpenDiagnostics(rs);
+  renderOpsFooter();
+  writeHashState();
   restoreFocusKey(focusKey);
 }
 
@@ -459,11 +557,21 @@ function syncRoute() {
       if (overview) overview.hidden = true;
       if (bench) bench.hidden = false;
     }
-  } else if (window.HermesBenchmark) {
+    return;
+  }
+  if (window.HermesBenchmark) {
     window.HermesBenchmark.hide();
   } else {
     if (overview) overview.hidden = false;
     if (bench) bench.hidden = true;
+  }
+  // N8: arriving on (or editing to) a param hash re-applies the view state.
+  // Range changes need a new history window; anything else just re-renders.
+  const rest = hashViewParams();
+  if (rest != null && rest !== lastAppliedHash) {
+    const rangeChanged = applyHashState();
+    if (rangeChanged) refetch();
+    else renderAll();
   }
 }
 let resizeRaf = 0;

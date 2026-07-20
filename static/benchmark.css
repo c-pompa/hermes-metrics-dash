@@ -203,4 +203,44 @@ body[data-page="benchmark"] .topnav { margin-bottom: 8px; }
 .bm-empty { text-align: center; padding: 24px 12px; color: var(--ink-3); }
 .bm-note { font-size: var(--fs-sm); color: var(--ink-3); margin-top: 8px; }
 
+/* R2: Current table (leads the page) + honest sparse states */
+#bmCurrentTable { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
+#bmCurrentTable th, #bmCurrentTable td {
+  text-align: left; padding: 6px 9px; border-bottom: 1px solid var(--grid); white-space: nowrap;
+}
+#bmCurrentTable th {
+  color: var(--ink-3); font-weight: 600; font-size: var(--fs-xs);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.bm-stale-row { color: var(--ink-3); }
+.bm-stale {
+  font-size: var(--fs-xs); color: var(--warn); margin-left: 4px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--ring)); border-radius: 999px; padding: 0 6px;
+}
+.bm-honest {
+  border: 1px dashed var(--axis); border-radius: 10px; padding: 14px;
+  text-align: center; color: var(--ink-3); font-size: var(--fs-md); margin-top: 10px;
+}
+.bm-honest b { color: var(--ink-2); }
+
+/* N11: set-usage affordance + popover menu */
+.bm-setusage {
+  border: 1px dashed var(--ring); background: transparent; color: var(--ink-2);
+  border-radius: 999px; padding: 1px 7px; font-size: var(--fs-xs); cursor: pointer; font-family: inherit;
+}
+.bm-setusage:hover { color: var(--s1); border-color: var(--s1); }
+.bm-usage-menu {
+  position: absolute; z-index: var(--z-bm-tip); min-width: 210px;
+  background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.22); padding: 8px;
+}
+.bm-usage-menu-title { font-size: var(--fs-xs); color: var(--ink-3); margin: 2px 4px 6px; }
+.bm-usage-menu button {
+  display: block; width: 100%; text-align: left; border: 0; background: none;
+  color: var(--ink-1); font: inherit; font-size: var(--fs-md); padding: 6px 8px;
+  border-radius: 6px; cursor: pointer;
+}
+.bm-usage-menu button:hover { background: var(--page); }
+.bm-usage-menu-msg { font-size: var(--fs-xs); color: var(--ink-3); margin: 6px 4px 2px; min-height: 1em; }
+
 #page-benchmark .section-title { margin-left: 18px; }

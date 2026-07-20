@@ -70,6 +70,85 @@
     return m;
   }
 
+  /* R2: lead with Current — what's loaded now per usage × host, with the
+     latest measurement and its age. Honest blanks where nothing was measured;
+     t/s per W renders only when a sample carries power_w. */
+  function renderCurrent() {
+    const rows = STATE.current.slice().sort((a, b) => {
+      const ua = USAGE_ORDER.indexOf(a.usage || "loaded");
+      const ub = USAGE_ORDER.indexOf(b.usage || "loaded");
+      return (ua < 0 ? 99 : ua) - (ub < 0 ? 99 : ub)
+        || String(a.host || "").localeCompare(String(b.host || ""));
+    });
+    const table = $("bmCurrentTable");
+    const honest = $("bmHonest");
+    if (!rows.length) {
+      table.innerHTML = `<tbody><tr><td class="bm-empty">No live setups reported yet — forwarders emit a snapshot every ~30s once models are loaded.</td></tr></tbody>`;
+      honest.hidden = true;
+      return;
+    }
+    const anyPower = rows.some((r) => r.power_w != null && Number(r.power_w) > 0);
+    const head = ["Usage", "Host", "Model", "Ctx", "∥", "GB", "Last t/s", "t/s per GB"]
+      .concat(anyPower ? ["t/s per W"] : [])
+      .concat(["Measured"]);
+    const now = Date.now() / 1000;
+    let unmeasured = 0;
+    const body = rows.map((r) => {
+      const gb = resourceGb(r);
+      const tps = r.tps != null && Number(r.tps) > 0 ? Number(r.tps) : null;
+      if (tps == null) unmeasured++;
+      const age = r.ts != null ? now - Number(r.ts) : null;
+      const stale = age != null && age > 600;
+      const usageCell = (r.usage || "loaded") === "loaded"
+        ? `<i>${esc(r.usage || "loaded")}</i> <button type="button" class="bm-setusage" data-model="${esc(r.model || "")}" title="Classify ${esc(r.model || "this model")} into a usage role">set usage →</button>`
+        : esc(r.usage);
+      return `<tr${stale ? ' class="bm-stale-row"' : ""}>
+        <td>${usageCell}</td>
+        <td>${esc(r.host || "?")}</td>
+        <td class="bm-model-cell"><span class="bm-model-id" tabindex="0">${esc(r.model || "?")}</span><span class="bm-tip">${esc(r.model || "?")}</span></td>
+        <td>${r.ctx_k != null ? esc(r.ctx_k) + "k" : "?"}</td>
+        <td>${r.parallel ?? "?"}</td>
+        <td>${gb != null ? esc(gb) : "?"}</td>
+        <td>${tps != null ? `<b>${esc(r.tps)}</b>` : "—"}</td>
+        <td>${tps != null && gb ? fmtYield(tps / gb) : "—"}</td>
+        ${anyPower ? `<td>${tps != null && Number(r.power_w) > 0 ? fmtYield(tps / Number(r.power_w)) : "—"}</td>` : ""}
+        <td class="mono">${age != null ? esc(fmtAgo(Number(r.ts))) : "never"}${stale ? ' <span class="bm-stale">stale</span>' : ""}</td>
+      </tr>`;
+    }).join("");
+    table.innerHTML = `<thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${body}</tbody>`;
+    if (unmeasured > 0) {
+      honest.hidden = false;
+      honest.innerHTML = `<b>No measured t/s yet for ${unmeasured} of ${rows.length} setup${rows.length === 1 ? "" : "s"}.</b> t/s, yield, and per-GB figures populate only when real requests flow through a loaded model.`;
+    } else {
+      honest.hidden = true;
+      honest.innerHTML = "";
+    }
+  }
+
+  /* N11: classify a model out of the fallback "loaded" usage without SSH —
+     POSTs the dashboard-managed usage map the forwarders poll. */
+  function openUsageMenu(btn) {
+    const menu = $("bmUsageMenu");
+    const model = btn.dataset.model || "";
+    const choices = USAGE_ORDER.filter((u) => u !== "loaded");
+    menu.innerHTML = `<div class="bm-usage-menu-title">Set usage for <span class="mono">${esc(model.length > 42 ? model.slice(0, 41) + "…" : model)}</span></div>`
+      + choices.map((u) => `<button type="button" data-usage="${esc(u)}" data-model="${esc(model)}">${esc(u)}</button>`).join("")
+      + `<div class="bm-usage-menu-msg" role="status" aria-live="polite"></div>`;
+    const rect = btn.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(rect.left, (window.innerWidth || 800) - 230)) + "px";
+    menu.style.top = (rect.bottom + (window.scrollY || 0) + 4) + "px";
+    menu.hidden = false;
+  }
+  async function postUsageMap(model, usage) {
+    const resp = await fetch("/api/usage-map", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, usage }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.ok === false) throw new Error(data.error || `HTTP ${resp.status}`);
+  }
+
   function renderCats() {
     // Always show known categories even if empty? Prefer only those with data + all.
     const extra = [...new Set(STATE.best.concat(STATE.current).map((r) => r.usage).filter(Boolean))]
@@ -225,12 +304,39 @@
   }
 
   function render() {
+    renderCurrent();
     renderCats();
     renderBest();
     renderTable();
   }
 
   function bind() {
+    $("bmCurrentCard").addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".bm-setusage");
+      if (btn) openUsageMenu(btn);
+    });
+    $("bmUsageMenu").addEventListener("click", async (ev) => {
+      const opt = ev.target.closest("button[data-usage]");
+      if (!opt) return;
+      const menu = $("bmUsageMenu");
+      const msg = menu.querySelector(".bm-usage-menu-msg");
+      opt.disabled = true;
+      try {
+        await postUsageMap(opt.dataset.model, opt.dataset.usage);
+        if (msg) msg.textContent = `saved “${opt.dataset.usage}” — forwarders pick up the new map within an hour`;
+        setTimeout(() => { menu.hidden = true; }, 1500);
+        loadData().catch(console.error);
+      } catch (ex) {
+        if (msg) msg.textContent = String(ex.message || ex);
+        opt.disabled = false;
+      }
+    });
+    document.addEventListener("click", (ev) => {
+      const menu = $("bmUsageMenu");
+      if (menu.hidden) return;
+      if (ev.target.closest("#bmUsageMenu") || ev.target.closest(".bm-setusage")) return;
+      menu.hidden = true;
+    });
     $("bmCats").addEventListener("click", (ev) => {
       const b = ev.target.closest("button[data-cat]");
       if (!b) return;

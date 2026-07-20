@@ -28,7 +28,9 @@ import math
 import mimetypes
 import os
 import queue
+import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -118,6 +120,10 @@ MIGRATION_COLUMNS = {
     # Idempotency key (see normalize); NULL on pre-migration rows, and SQLite
     # UNIQUE indexes allow multiple NULLs, so old rows never collide.
     "dedup_key": "TEXT",
+    # Session identity beyond (usually NULL) titles — from state.db.source /
+    # started_at, for source-based conversation labels.
+    "session_source": "TEXT",
+    "session_started_at": "REAL",
 }
 
 COLUMNS = [
@@ -137,6 +143,54 @@ MAX_SSE_SUBSCRIBERS = 64
 # Records older than this are pruned hourly; 0 disables. benchmark_samples are
 # forever-retained by design and never pruned.
 RETENTION_DAYS = float(os.environ.get("METRICS_RETENTION_DAYS", "30"))
+# pool_status heartbeats (75% of volume, near-zero historical value) are
+# pruned after this many hours; host_stats is downsampled to one row per host
+# per 5 minutes beyond it.
+HEARTBEAT_HOURS = float(os.environ.get("METRICS_HEARTBEAT_HOURS", "48"))
+# Dashboard-managed usage map (set via POST /api/usage-map); forwarders poll
+# it hourly and prefer it over their local file.
+USAGE_MAP_PATH = os.environ.get(
+    "USAGE_MAP_FILE", os.path.expanduser("~/.hermes/metrics/usage-map.json")
+)
+APP_REVISION = ""  # filled in by main()
+
+
+def read_usage_map() -> dict:
+    try:
+        data = json.loads(Path(USAGE_MAP_PATH).read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_usage_map_entry(key: str, usage: str) -> dict:
+    key = (key or "").strip()
+    if not key:
+        raise ValueError("model key is required")
+    if usage not in benchmark.USAGE_HELP:
+        raise ValueError(
+            f"usage must be one of: {', '.join(sorted(benchmark.USAGE_HELP))}"
+        )
+    path = Path(USAGE_MAP_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = read_usage_map()
+    data[key] = usage
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return {key: usage}
+
+
+def _git_revision() -> str:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(BASE_DIR), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=3, check=False)
+        if out.returncode == 0:
+            return out.stdout.strip()
+    except Exception:
+        pass
+    return ""
 
 
 class BodyRejected(Exception):
@@ -190,6 +244,25 @@ def parse_recent_query(query: str, now: float = None) -> tuple:
             raise ValueError("hours is too large")
 
     return since, until, limit
+
+
+def parse_exclude_kinds(query: str) -> list:
+    """Validated comma-separated kind exclusions for /api/recent.
+
+    Lets the dashboard fetch request history without pool_status/host_stats
+    heartbeats crowding real records out of the row limit.
+    """
+    qs = parse_qs(query, keep_blank_values=True)
+    raw = (qs.get("exclude", [""])[0] or "").strip()
+    if not raw:
+        return []
+    kinds = [k.strip() for k in raw.split(",") if k.strip()]
+    if len(kinds) > 12:
+        raise ValueError("exclude supports at most 12 kinds")
+    for k in kinds:
+        if not re.fullmatch(r"[a-z_]+", k):
+            raise ValueError(f"invalid kind in exclude: {k!r}")
+    return kinds
 
 
 def parse_benchmark_query(query: str, now: float = None) -> tuple:
@@ -299,6 +372,8 @@ def normalize(rec: dict, host: str) -> dict:
         "cpu_load": rec.get("cpu_load"),
         "mem_used_gb": rec.get("mem_used_gb"),
         "mem_total_gb": rec.get("mem_total_gb"),
+        "session_source": rec.get("session_source"),
+        "session_started_at": rec.get("session_started_at"),
     }
     # Idempotency key: the forwarder is at-least-once (a batch is retried
     # until the dashboard acks it), so an ack lost after a successful insert
@@ -315,6 +390,7 @@ def normalize(rec: dict, host: str) -> dict:
 class Store:
     def __init__(self, db_path: str):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.db_path = db_path
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
@@ -350,14 +426,54 @@ class Store:
             self._conn.commit()
         return cur.rowcount
 
-    def recent(self, since: float, until: float, limit: int) -> list:
+    def prune_kind_older_than(self, kind: str, cutoff: float) -> int:
+        """Delete records of one kind with ts < cutoff. Returns count."""
         with self._lock:
             cur = self._conn.execute(
-                f"SELECT id, {','.join(COLUMNS)} FROM records WHERE ts >= ? AND ts <= ? "
-                "ORDER BY ts DESC LIMIT ?", (since, until, limit))
+                "DELETE FROM records WHERE kind = ? AND ts < ?", (kind, cutoff))
+            self._conn.commit()
+        return cur.rowcount
+
+    def downsample_host_stats(self, cutoff: float, bucket_s: int = 300) -> int:
+        """Keep one host_stats row per host per bucket_s window before cutoff."""
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM records WHERE kind = 'host_stats' AND ts < ? AND id NOT IN ("
+                "  SELECT MIN(id) FROM records WHERE kind = 'host_stats' AND ts < ? "
+                "  GROUP BY host, CAST(ts / ? AS INTEGER))",
+                (cutoff, cutoff, bucket_s))
+            self._conn.commit()
+        return cur.rowcount
+
+    def recent(self, since: float, until: float, limit: int, exclude_kinds: list = None) -> list:
+        clauses = ["ts >= ?", "ts <= ?"]
+        args: list = [since, until]
+        if exclude_kinds:
+            placeholders = ",".join("?" for _ in exclude_kinds)
+            clauses.append(f"kind NOT IN ({placeholders})")
+            args.extend(exclude_kinds)
+        args.append(limit)
+        with self._lock:
+            cur = self._conn.execute(
+                f"SELECT id, {','.join(COLUMNS)} FROM records WHERE {' AND '.join(clauses)} "
+                "ORDER BY ts DESC LIMIT ?", args)
             rows = cur.fetchall()
         keys = ["id"] + COLUMNS
         return [dict(zip(keys, r)) for r in reversed(rows)]
+
+    def count_records(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+
+    def oldest_ts(self):
+        with self._lock:
+            return self._conn.execute("SELECT MIN(ts) FROM records").fetchone()[0]
+
+    def list_benchmark_marks(self) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT host, label, ts FROM benchmark_marks ORDER BY ts DESC").fetchall()
+        return [{"host": h, "label": l, "ts": t} for h, l, t in rows]
 
     def set_benchmark_mark(self, label: str, host: str = None) -> dict:
         label = (label or "").strip()
@@ -535,13 +651,31 @@ class Handler(BaseHTTPRequestHandler):
             self._static(parsed.path[len("/static/"):])
         elif parsed.path == "/health":
             self._json({"status": "ok"})
+        elif parsed.path == "/api/about":
+            try:
+                size = Path(self.store.db_path).stat().st_size
+            except OSError:
+                size = None
+            self._json({
+                "revision": APP_REVISION,
+                "db_bytes": size,
+                "records": self.store.count_records(),
+                "oldest_ts": self.store.oldest_ts(),
+                "retention_days": RETENTION_DAYS,
+                "heartbeat_hours": HEARTBEAT_HOURS,
+            })
+        elif parsed.path == "/api/usage-map":
+            self._json(read_usage_map())
+        elif parsed.path == "/api/benchmark/marks":
+            self._json({"marks": self.store.list_benchmark_marks()})
         elif parsed.path == "/api/recent":
             try:
                 since, until, limit = parse_recent_query(parsed.query)
+                exclude_kinds = parse_exclude_kinds(parsed.query)
             except ValueError as exc:
                 self._json({"error": str(exc)}, 400)
                 return
-            self._json({"records": self.store.recent(since, until, limit)})
+            self._json({"records": self.store.recent(since, until, limit, exclude_kinds)})
         elif parsed.path == "/api/benchmark/samples":
             try:
                 since, until, limit, host, usage = parse_benchmark_query(parsed.query)
@@ -582,13 +716,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest"):
+        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map"):
             self._json({"error": "not found"}, 404)
             return
         try:
             payload = self._read_json_body()
         except BodyRejected as exc:
             self._json({"ok": False, "error": str(exc)}, exc.code)
+            return
+        if parsed.path == "/api/usage-map":
+            try:
+                result = write_usage_map_entry(
+                    payload.get("model") or payload.get("key"), payload.get("usage") or "")
+                self._json({"ok": True, "map": result})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
         if parsed.path == "/api/benchmark/mark":
             try:
@@ -702,15 +844,22 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def retention_loop(store: "Store", days: float) -> None:
-    """Hourly prune of old records (daemon thread). benchmark_samples are
-    forever-retained by design and are never touched here."""
+    """Hourly prune (daemon thread). Records go at `days`; pool_status
+    heartbeats go much sooner (75% of volume, near-zero historical value) and
+    host_stats is downsampled to one row per host per 5 minutes beyond
+    HEARTBEAT_HOURS. benchmark_samples are forever-retained by design."""
     while True:
-        cutoff = time.time() - days * 86400
+        now = time.time()
         try:
-            deleted = store.prune_older_than(cutoff)
-            if deleted:
-                print(f"retention: pruned {deleted} records older than {days}d",
-                      file=sys.stderr, flush=True)
+            deleted = store.prune_older_than(now - days * 86400)
+            pool_deleted = store.prune_kind_older_than(
+                "pool_status", now - HEARTBEAT_HOURS * 3600)
+            stats_deleted = store.downsample_host_stats(now - HEARTBEAT_HOURS * 3600)
+            for label, count in (("records", deleted), ("pool_status", pool_deleted),
+                                 ("host_stats", stats_deleted)):
+                if count:
+                    print(f"retention: pruned {count} {label}",
+                          file=sys.stderr, flush=True)
         except Exception as exc:
             print(f"retention: prune failed: {exc}", file=sys.stderr, flush=True)
         time.sleep(3600)
@@ -725,6 +874,8 @@ def main():
 
     Handler.store = Store(args.db)
     Handler.bus = Broadcaster()
+    global APP_REVISION
+    APP_REVISION = _git_revision()
     if RETENTION_DAYS > 0:
         threading.Thread(
             target=retention_loop, args=(Handler.store, RETENTION_DAYS), daemon=True

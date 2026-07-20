@@ -1,21 +1,33 @@
 /* Hermes Metrics — filter wiring, history refetch, feed sort, segmented controls. */
 "use strict";
 
-/* ---------- history refetch ---------- */
+/* ---------- history refetch ----------
+   Two lanes (R1/R7): the request window fetches with exclude=pool_status,
+   host_stats so 20k rows hold deep request history, while a separate
+   telemetry fetch keeps the fleet strip + host charts fed. The "show
+   heartbeats" toggle (or an explicit heartbeat kind filter) restores the old
+   combined feed with a single fetch. */
 async function refetch() {
   const [a, b] = getWindow();
   const generation = ++refetchGeneration;
   const liveStart = liveSequence;
   if (activeHistoryRequest) activeHistoryRequest.abort();
+  if (activeTelemetryRequest) activeTelemetryRequest.abort();
   const controller = new AbortController();
   activeHistoryRequest = controller;
+  const includeHeartbeats = showHeartbeats || HEARTBEAT_KINDS.includes(kindFilter);
+  const exclude = includeHeartbeats ? "" : "&exclude=pool_status,host_stats";
   historyState = "loading";
   updateConnectionStatus();
   try {
-    const resp = await fetch(
-      `/api/recent?from=${a}&to=${b}&limit=${MAXRECS}`,
+    const respPromise = fetch(
+      `/api/recent?from=${a}&to=${b}&limit=${MAXRECS}${exclude}`,
       { signal: controller.signal }
     );
+    // Telemetry runs in parallel: the fleet strip, host charts, and health
+    // banner must not wait on (or share the fate of) the request history.
+    if (!includeHeartbeats) fetchTelemetry(a, b, generation, liveStart);
+    const resp = await respPromise;
     if (generation !== refetchGeneration) return;
     if (!resp.ok) {
       let message = `history request failed (${resp.status})`;
@@ -32,9 +44,11 @@ async function refetch() {
       .filter(entry => entry.sequence > liveStart)
       .map(entry => entry.record);
     replaceRecords([...payload.records, ...liveDuringFetch]);
+    if (includeHeartbeats) replaceTelemetry([...payload.records, ...liveDuringFetch]);
     renderAll();
     historyState = "ok";
     updateConnectionStatus();
+    refreshOpsMeta();
   } catch (error) {
     if (generation !== refetchGeneration || error.name === "AbortError") return;
     console.warn("Unable to load dashboard history", error);
@@ -45,7 +59,40 @@ async function refetch() {
     if (generation === refetchGeneration) activeHistoryRequest = null;
   }
 }
+async function fetchTelemetry(a, b, generation, liveStart) {
+  const controller = new AbortController();
+  activeTelemetryRequest = controller;
+  // Always cover at least the trailing 24h so stale hosts stay visible (N15)
+  // and load-uptime transitions (N14) have history even in short windows.
+  const from = Math.min(a, b - 86400);
+  try {
+    const resp = await fetch(
+      `/api/recent?from=${from}&to=${b}&limit=${MAXTELEMETRY}`,
+      { signal: controller.signal }
+    );
+    if (generation !== refetchGeneration) return;
+    if (!resp.ok) throw new Error(`telemetry request failed (${resp.status})`);
+    const payload = await resp.json();
+    if (generation !== refetchGeneration) return;
+    if (!Array.isArray(payload.records)) throw new Error("telemetry response did not contain records");
+    const liveDuringFetch = liveBuffer
+      .filter(entry => entry.sequence > liveStart)
+      .map(entry => entry.record);
+    replaceTelemetry([...payload.records, ...liveDuringFetch]);
+    scheduleRender();
+  } catch (error) {
+    if (error.name === "AbortError" || generation !== refetchGeneration) return;
+    console.warn("Unable to load host telemetry", error);
+  } finally {
+    if (generation === refetchGeneration) activeTelemetryRequest = null;
+  }
+}
 $("retryload").addEventListener("click", refetch);
+$("hbtoggle").addEventListener("click", () => {
+  showHeartbeats = !showHeartbeats;
+  refetch();
+});
+$("csvexport").addEventListener("click", () => { exportFeedCsv(); });
 
 /* ---------- feed sort ---------- */
 function compareFeedRecords(a, b) {
@@ -62,7 +109,7 @@ function compareFeedRecords(a, b) {
 }
 function sortedFeedRows(rs) {
   return rs
-    .filter(r => !["subagent_stop", "host_stats", "pool_status"].includes(r.kind))
+    .filter(r => r.kind !== "subagent_stop" && (showHeartbeats || !HEARTBEAT_KINDS.includes(r.kind)))
     .slice()
     .sort(compareFeedRecords);
 }
@@ -163,9 +210,8 @@ function filteredRecords() {
     if (!textMatches(r)) return false;
     if (kindFilter && r.kind !== kindFilter) return false;
     if (errorsOnly && r.kind !== "error") return false;
-    // Machine telemetry follows host/time filters but intentionally bypasses
-    // conversation/model focus so host and pool diagnostics remain available.
-    if (["host_stats","pool_status"].includes(r.kind)) return true;
+    // Machine telemetry lives in the telemetry store (see filteredTelemetry)
+    // and no longer passes through here — heartbeats don't drive the feed.
     if (convoFilter && rootOf(r) !== convoFilter.root) return false;
     if (modelFilter && r.model !== modelFilter) return false;
     return true;
@@ -192,6 +238,12 @@ function toggleConversationFilter(control) {
   renderAll();
 }
 $("feed").addEventListener("click", ev => {
+  const groupBtn = ev.target.closest(".errgroup");
+  if (groupBtn) {
+    expandedErrorGroups.add(groupBtn.dataset.gkey);
+    renderFeed(filteredRecords());
+    return;
+  }
   toggleConversationFilter(ev.target.closest(".feed-focus"));
 });
 $("feedwrap").addEventListener("click", ev => {
@@ -325,4 +377,142 @@ function wireThemeToggle() {
     try { localStorage.setItem("hermesMetricsTheme", b.dataset.theme); } catch (e) {}
     syncPressedGroup(sel, b);
   });
+}
+
+/* ---------- keyboard shortcuts (N7) ---------- */
+function isTypingTarget(t) {
+  return Boolean(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable));
+}
+function anyDialogOpen() {
+  const env = $("envmode-dialog"), bm = $("bmmark-dialog");
+  return Boolean((env && env.open) || (bm && bm.open));
+}
+function moveFeedFocus(delta) {
+  const rows = [...document.querySelectorAll("#feed tr[tabindex]")];
+  if (!rows.length) return;
+  const current = rows.indexOf(document.activeElement);
+  const next = current < 0 ? 0 : Math.max(0, Math.min(current + delta, rows.length - 1));
+  rows[next].focus();
+}
+document.addEventListener("keydown", ev => {
+  if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  const overview = $("page-overview");
+  if (!overview || overview.hidden) return;   // benchmark page has its own flow
+  if (ev.key === "/" && !isTypingTarget(ev.target)) {
+    ev.preventDefault();
+    $("searchfilter").focus();
+    return;
+  }
+  if (isTypingTarget(ev.target) || anyDialogOpen()) return;
+  if (ev.key === "e") {
+    errorsOnly = !errorsOnly;
+    $("errorsonly").checked = errorsOnly;
+    renderAll();
+  } else if (ev.key === "j" || ev.key === "k") {
+    ev.preventDefault();
+    moveFeedFocus(ev.key === "j" ? 1 : -1);
+  }
+});
+
+/* ---------- URL state (N8) ----------
+   Filters/sort/range serialize into the hash as #/host=…&kind=…&range=… so a
+   view is a paste-able link. #/ and #/benchmark keep working: anything that
+   doesn't parse as params is treated as a plain route. */
+function serializeViewState() {
+  const parts = [];
+  const put = (k, v) => parts.push(`${k}=${encodeURIComponent(v)}`);
+  if (hostFilter) put("host", hostFilter);
+  if (kindFilter) put("kind", kindFilter);
+  if (textFilter) put("q", textFilter);
+  if (errorsOnly) put("errors", "1");
+  if (modelFilter) put("model", modelFilter);
+  if (convoFilter) put("convo", convoFilter.root);
+  if (rangeMode.type === "preset") {
+    put("range", `${rangeMode.hours}h`);
+  } else if (rangeMode.type === "day") {
+    put("range", rangeMode.offset === 0 ? "today" : "yesterday");
+  }
+  if (feedSort.key !== "ts" || feedSort.direction !== "desc") put("sort", `${feedSort.key}.${feedSort.direction}`);
+  return parts.join("&");
+}
+function parseViewParams(search) {
+  const params = {};
+  for (const pair of String(search || "").split("&")) {
+    if (!pair) continue;
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    params[pair.slice(0, eq)] = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, " "));
+  }
+  return params;
+}
+function applyViewState(params) {
+  hostFilter = params.host || "";
+  kindFilter = params.kind || "";
+  textFilter = params.q || "";
+  errorsOnly = params.errors === "1";
+  modelFilter = params.model || null;
+  convoFilter = params.convo ? { root: params.convo, label: null } : null;
+  if (params.sort) {
+    const [key, dir] = params.sort.split(".");
+    if (key) feedSort = { key, direction: dir === "asc" ? "asc" : "desc" };
+  }
+  let rangeChanged = false;
+  if (params.range) {
+    let next = null;
+    if (params.range === "today") next = { type: "day", offset: 0 };
+    else if (params.range === "yesterday") next = { type: "day", offset: 1 };
+    else {
+      const m = /^(\d+(?:\.\d+)?)(h|d)$/.exec(params.range);
+      if (m) next = { type: "preset", hours: Number(m[1]) * (m[2] === "d" ? 24 : 1) };
+    }
+    if (next) {
+      rangeChanged = JSON.stringify(next) !== JSON.stringify(rangeMode);
+      rangeMode = next;
+    }
+  }
+  syncViewControls();
+  return rangeChanged;
+}
+function syncViewControls() {
+  if ($("hostsel")) $("hostsel").value = hostFilter;
+  if ($("searchfilter")) $("searchfilter").value = textFilter;
+  if ($("kindfilter")) $("kindfilter").value = kindFilter;
+  if ($("errorsonly")) $("errorsonly").checked = errorsOnly;
+  const group = $("rangesel");
+  if (group && group.children) {
+    let matched = null;
+    for (const b of group.children) {
+      if (!b.dataset) continue;
+      const isMatch = (rangeMode.type === "preset" && b.dataset.h != null && Number(b.dataset.h) === rangeMode.hours)
+        || (rangeMode.type === "day" && b.dataset.day != null && Number(b.dataset.day) === rangeMode.offset);
+      if (isMatch) matched = b;
+    }
+    if (matched) syncPressedGroup(group, matched);
+  }
+}
+let lastAppliedHash = null;
+function hashViewParams() {
+  // The portion after "#/" when it carries view params (not a plain route).
+  if (typeof location === "undefined") return null;
+  const hash = (location.hash || "").replace(/^#/, "");
+  if (!hash.startsWith("/")) return null;
+  const rest = hash.slice(1);
+  if (rest === "" || rest === "benchmark" || rest.startsWith("benchmark/")) return null;
+  return rest;
+}
+function applyHashState() {
+  const rest = hashViewParams();
+  if (rest == null || rest === lastAppliedHash) return false;
+  lastAppliedHash = rest;
+  return applyViewState(parseViewParams(rest));
+}
+function writeHashState() {
+  if (typeof location === "undefined" || typeof history === "undefined" || !history.replaceState) return;
+  const hash = (location.hash || "#/").replace(/^#/, "");
+  if (hash.startsWith("/benchmark")) return;   // the benchmark route owns the hash
+  const qs = serializeViewState();
+  const target = qs ? `#/${qs}` : "#/";
+  lastAppliedHash = qs;
+  if (location.hash === target) return;
+  history.replaceState(null, "", target);
 }

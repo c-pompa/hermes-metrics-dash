@@ -9,8 +9,13 @@ function envModeLabel(id, modes) {
 }
 
 function renderEnvModeBadge(status) {
+  const previousTs = envModeStatus && envModeStatus.active_mode_ts;
+  envModeStatus = status;   // R6: the chart reads active_mode_ts for its marker
   const active = document.getElementById("envmode-active");
-  if (active) active.textContent = envModeLabel(status.active_mode, status.modes) || status.active_mode || "unknown";
+  const label = envModeLabel(status.active_mode, status.modes) || status.active_mode || "unknown";
+  if (active) active.textContent = label;
+  const headerBadge = document.getElementById("envbadge-mode");
+  if (headerBadge) headerBadge.textContent = label;
   const sel = document.getElementById("envmodesel");
   if (!sel) return;
   for (const btn of sel.querySelectorAll("button[data-mode]")) {
@@ -18,6 +23,8 @@ function renderEnvModeBadge(status) {
     btn.classList.toggle("on", on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
   }
+  // A mode change moves the chart marker — repaint once it lands.
+  if (status.active_mode_ts !== previousTs && typeof scheduleRender === "function") scheduleRender();
 }
 
 async function refreshEnvModeStatus() {
@@ -30,6 +37,8 @@ async function refreshEnvModeStatus() {
   } catch (err) {
     const active = document.getElementById("envmode-active");
     if (active) active.textContent = "unavailable";
+    const headerBadge = document.getElementById("envbadge-mode");
+    if (headerBadge) headerBadge.textContent = "unavailable";
     return null;
   }
 }
