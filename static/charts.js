@@ -82,6 +82,21 @@ function fmtTick(ts) {
     : d.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
 }
 
+/* ---------- tiny sparkline for fleet cards (N4) ---------- */
+function sparklineSvg(values, stroke, w = 60, h = 14) {
+  if (!values || values.length < 2) return "";
+  const maxPoints = 30;
+  const step = Math.max(1, Math.ceil(values.length / maxPoints));
+  const sampled = values.filter((_, i) => i % step === 0);
+  if (sampled.length < 2) sampled.push(values[values.length - 1]);
+  const min = Math.min(...sampled), max = Math.max(...sampled);
+  const span = max - min || 1;
+  const points = sampled.map((v, i) =>
+    `${(i / (sampled.length - 1) * w).toFixed(1)},${(h - 2 - (v - min) / span * (h - 4)).toFixed(1)}`
+  ).join(" ");
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${points}" fill="none" stroke="${stroke}" stroke-width="1.2"/></svg>`;
+}
+
 /* ---------- chart (scatter over time, one y axis, per-mark tooltip) ---------- */
 let chartPts = [];
 function metricValue(value, selectedMetric = metric) {
@@ -102,7 +117,10 @@ function renderRequestTip(best) {
     + (r.reasoning_tokens ? `<div class="row"><span>reasoning</span><b>${fmtTok(r.reasoning_tokens)}</b></div>` : "")
     + `<div class="row"><span>duration</span><b>${fmtDuration(r.duration_s)}</b></div>`
     + `<div class="row"><span>speed</span><b>${fmt1(r.tps)} tok/s</b></div>`
+    // R4: ttft / native tps / spec-decode stay hidden unless a backend populates them.
     + (r.ttft_s ? `<div class="row"><span>TTFT</span><b>${fmt1(r.ttft_s)}s</b></div>` : "")
+    + (r.tps_native ? `<div class="row"><span>native speed</span><b>${fmt1(r.tps_native)} tok/s</b></div>` : "")
+    + (r.spec_accept_rate ? `<div class="row"><span>spec accept</span><b>${Math.round(r.spec_accept_rate*100)}%</b></div>` : "")
     + (r.device ? `<div class="row"><span>served by</span><b>${esc(r.device)}</b></div>` : "")
     + `<div class="row"><span>conversation</span><b>${esc(shortSess(r.session_title || r.session_id))}</b></div>`
     + (r.error ? `<div class="row"><span style="color:var(--critical)">error</span><b>${esc(String(r.error).slice(0,60))}</b></div>` : "");
@@ -128,6 +146,24 @@ function renderChart(rs) {
   });
   const { x, y, padT } = axes;
   let g = axes.g;
+  // Regime markers (R6 + N16): env-mode changes redefine what "good" t/s is;
+  // experiment marks tie config changes to the t/s they produced.
+  const regimeMarkers = [];
+  if (envModeStatus && Number(envModeStatus.active_mode_ts) >= t0 && Number(envModeStatus.active_mode_ts) <= t1) {
+    regimeMarkers.push({ ts: Number(envModeStatus.active_mode_ts), label: `env → ${envModeStatus.active_mode || "?"}`, color: "var(--warn)", dash: "5 4" });
+  }
+  for (const mark of benchmarkMarks.slice(0, 6)) {  // API returns newest first
+    const ts = Number(mark && mark.ts);
+    if (Number.isFinite(ts) && ts >= t0 && ts <= t1) {
+      regimeMarkers.push({ ts, label: `▼ ${mark.label || "mark"}`, color: "var(--s2)", dash: "2 3" });
+    }
+  }
+  for (const m of regimeMarkers) {
+    const mx = x(m.ts);
+    const text = m.label.length > 34 ? m.label.slice(0, 33) + "…" : m.label;
+    g += `<line x1="${mx.toFixed(1)}" y1="${padT}" x2="${mx.toFixed(1)}" y2="${y(0)}" stroke="${m.color}" stroke-width="1.5" stroke-dasharray="${m.dash}"/>`
+       + `<text x="${(mx + 4).toFixed(1)}" y="${padT + 10}" font-size="10.5" fill="${m.color}" paint-order="stroke" stroke="var(--surface-1)" stroke-width="3">${esc(text)}</text>`;
+  }
   // Group by model: a 2px line connects each model's successive requests so
   // progression over time is readable; dots stay as the per-request marks.
   const byModel = new Map();
@@ -488,3 +524,57 @@ attachChartInspector("effwrap", "efftip", () => effPts, best => {
     + `<div class="row"><span>output</span><b>${fmtTok(r.output_tokens)}</b></div>`
     + (r.device ? `<div class="row"><span>served by</span><b>${esc(r.device)}</b></div>` : "");
 });
+
+/* ---------- model stats strip under the speed chart (N2/N3/N12/N13) ----------
+   Per model in the current window: request count, median t/s, p50/p95 duration,
+   summed session cost, prompt-cache hit rate (cache_read ÷ input tokens),
+   truncation count, and the reasoning/output token split. */
+function renderModelStats(rs) {
+  const el = $("modelstats");
+  if (!el) return;
+  const byModel = new Map();
+  for (const r of rs) {
+    if (!["api","moa_turn","moa_ref"].includes(r.kind)) continue;
+    const key = r.model || "?";
+    if (!byModel.has(key)) byModel.set(key, []);
+    byModel.get(key).push(r);
+  }
+  if (!byModel.size) { el.innerHTML = ""; return; }
+  const stats = [...byModel.entries()].map(([m, list]) => {
+    const tpss = list.map(r => r.tps).filter(v => v > 0);
+    const durs = list.map(r => r.duration_s).filter(v => v > 0);
+    const inTok = list.reduce((a, r) => a + (r.input_tokens || 0), 0);
+    const cacheTok = list.reduce((a, r) => a + (r.cache_read_tokens || 0), 0);
+    const reasoning = list.reduce((a, r) => a + (r.reasoning_tokens || 0), 0);
+    const outTok = list.reduce((a, r) => a + (r.output_tokens || 0), 0);
+    const trunc = list.filter(r => r.finish_reason === "length").length;
+    // cost_usd is cumulative within a session: take each session's latest
+    // (max) value, then sum — same convention as the conversation cards.
+    const costBySession = new Map();
+    for (const r of list) {
+      const sid = r.session_id || "?";
+      costBySession.set(sid, Math.max(costBySession.get(sid) || 0, Number(r.cost_usd) || 0));
+    }
+    const cost = [...costBySession.values()].reduce((a, v) => a + v, 0);
+    const cloud = list.every(r => !r.device);
+    return {
+      m, n: list.length, medTps: median(tpss),
+      p50: quantile(durs, 0.5), p95: quantile(durs, 0.95),
+      cost, cachePct: inTok > 0 && cacheTok > 0 ? cacheTok / inTok * 100 : null,
+      reasoning, outTok, trunc, cloud,
+    };
+  }).sort((a, b) => b.n - a.n || a.m.localeCompare(b.m)).slice(0, 8);
+  el.innerHTML = stats.map(s => {
+    const head = `<span class="m">${esc(s.m.length > 30 ? s.m.slice(0, 29) + "…" : s.m)}</span> · ${s.n} req${s.cloud ? " · cloud" : ""}${s.medTps != null ? ` · med <b>${fmt1(s.medTps)} t/s</b>` : ""}`;
+    const lat = [s.p50 != null ? `p50 ${fmtDuration(s.p50)}` : "", s.p95 != null ? `p95 ${fmtDuration(s.p95)}` : ""].filter(Boolean).join(" · ");
+    const line2 = [lat ? `<span class="lat">${lat}</span>` : "", s.cost > 0 ? esc(fmtCost(s.cost)) : ""].filter(Boolean).join(" · ");
+    const quality = [];
+    if (s.cachePct != null) quality.push(`cache hit ${Math.round(s.cachePct)}%`);
+    if (s.trunc) quality.push(`${s.trunc} truncated`);
+    const lines = [line2,
+      quality.length ? `<span class="lat">${quality.join(" · ")}</span>` : "",
+      s.reasoning > 0 ? `<span class="lat">reasoning ${fmtTok(s.reasoning)} / output ${fmtTok(s.outTok)} tok</span>` : "",
+    ].filter(Boolean);
+    return `<div class="modelstat">${head}${lines.length ? "<br>" + lines.join("<br>") : ""}</div>`;
+  }).join("");
+}

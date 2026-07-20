@@ -257,6 +257,75 @@ button.vname {
 .error-item { padding: 8px 0; border-bottom: 1px solid var(--grid); }
 .error-item:last-child { border-bottom: 0; }
 .error-item .message { color: var(--critical); margin-top: 2px; overflow-wrap: anywhere; }
+
+/* ---------- redesign: shared bits ---------- */
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-xs); }
+kbd {
+  font: 10px ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--surface-1); border: 1px solid var(--axis); border-bottom-width: 2px;
+  border-radius: 4px; padding: 0 4px;
+}
+.kbd-hint { font-size: var(--fs-xs); color: var(--ink-3); white-space: nowrap; }
+/* R6: env-mode badge in the page header */
+.envbadge {
+  font-size: var(--fs-sm); color: var(--ink-2); border: 1px solid var(--ring);
+  background: var(--surface-1); border-radius: 999px; padding: 3px 10px; white-space: nowrap;
+}
+.envbadge b { color: var(--s4); font-weight: 600; }
+
+/* N15: health banner (one dismissible banner for stale hosts) */
+.healthbanner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface-1));
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--ring));
+  border-radius: 10px; padding: 8px 12px; font-size: var(--fs-md); color: var(--ink-2);
+  margin-bottom: 10px;
+}
+.healthbanner b { color: var(--ink-1); }
+.healthbanner .dismiss {
+  margin-left: auto; border: 0; background: none; color: var(--ink-3);
+  cursor: pointer; font-size: var(--fs-md); padding: 2px 6px;
+}
+
+/* R1: fleet strip — per-host cards above the KPI row */
+.fleet { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.hostcard { background: var(--surface-1); border: 1px solid var(--ring); border-radius: 10px; padding: 10px 14px; }
+.hostcard .hh { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.hostcard .hh b { font-size: var(--fs-lg); }
+.hostcard .hh .age { margin-left: auto; font-size: var(--fs-xs); color: var(--ink-3); }
+.hostcard .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
+.hostcard .dot.stale { background: var(--warn); }
+.meters { display: flex; gap: 14px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--ink-2); margin-bottom: 2px; align-items: baseline; }
+.meter b { color: var(--ink-1); font-weight: 600; }
+.spark { display: inline-block; vertical-align: -2px; margin-left: 4px; }
+.bar { height: 4px; border-radius: 2px; background: var(--grid); overflow: hidden; margin: 2px 0 8px; }
+.bar i { display: block; height: 100%; background: var(--s1); }
+.models { display: flex; flex-wrap: wrap; gap: 4px; }
+.models .chip .dev { color: var(--s1); }
+
+/* model stats strip under the speed chart (N2/N3/N12/N13) */
+.modelstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin-top: 8px; }
+.modelstat { border: 1px solid var(--ring); border-radius: 8px; padding: 6px 10px; font-size: var(--fs-sm); color: var(--ink-2); }
+.modelstat .m { color: var(--ink-1); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-xs); }
+.modelstat .lat { color: var(--ink-3); }
+
+/* feed additions: R5 device pill, N12 trunc marker, N6 error groups, N5/N7 controls */
+.chip.cloud { color: var(--s5); border-style: dashed; }
+.trunc { color: var(--warn); font-size: var(--fs-xs); font-weight: 600; }
+.count { font-size: var(--fs-xs); color: var(--critical); font-weight: 700; }
+button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
+#feed tr:focus { outline: 2px solid var(--s1); outline-offset: -2px; }
+.feedbtn {
+  border: 1px solid var(--ring); background: var(--surface-1); color: var(--ink-1);
+  border-radius: 8px; padding: 2px 8px; font-size: var(--fs-sm); cursor: pointer; font-weight: 400;
+}
+.feedbtn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--s1) 12%, var(--surface-1)); font-weight: 600;
+}
+
+/* N17: ops footer */
+#opsfooter { display: flex; gap: 16px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--ink-3); padding: 4px 2px 0; }
+
 @media (max-width: 900px) {
   body { padding-inline: 12px; }
   .controls { max-height: min(48vh, 360px); overflow-y: auto; }
@@ -270,6 +339,7 @@ button.vname {
   .controls { padding-block: 8px; }
   header .spacer, .control-row > .spacer { display: none; }
   header h1 { flex-basis: 100%; }
+  .kbd-hint { display: none; }
   .control { flex: 1 1 145px; }
   .control input[type="search"], #hostsel, #kindfilter { width: 100%; min-width: 0; }
   #hostsel { min-height: 44px; }
@@ -309,9 +379,11 @@ button.vname {
   <a href="#/benchmark" data-nav="benchmark">Benchmark</a>
 </nav>
 <section id="page-overview">
+<div id="healthbanner" class="healthbanner" hidden></div>
 <section class="controls" id="operations-controls">
   <header>
     <h1>Hermes LLM Operations</h1>
+    <span id="envbadge" class="envbadge">env: <b id="envbadge-mode">…</b></span>
     <span class="spacer"></span>
     <label class="control"><span>Host</span><select id="hostsel"><option value="">all hosts</option></select></label>
     <label class="control"><span>Search</span><input id="searchfilter" type="search" placeholder="model, session, error, host"></label>
@@ -326,6 +398,7 @@ button.vname {
       <button type="button" data-theme="dark" aria-pressed="false">Dark</button>
       <button type="button" data-theme="auto" class="on" aria-pressed="true">Auto</button>
     </span></span>
+    <span class="kbd-hint" aria-hidden="true"><kbd>/</kbd> search · <kbd>j</kbd><kbd>k</kbd> feed · <kbd>e</kbd> errors</span>
   </header>
   <div class="control-row">
     <span class="control"><span>Range</span><span class="seg" id="rangesel" role="group" aria-label="Time range">
@@ -354,6 +427,7 @@ button.vname {
 
 <main>
 <section id="operations-summary">
+  <div class="fleet" id="fleet" aria-label="Fleet status"></div>
   <div class="tiles">
     <div class="tile tip-target" id="tile-conn" data-tip-scope="tile" data-tip-key="conn"><div class="k">Connection / service</div><div class="v status"><span id="conn" role="status" aria-live="polite" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="connlabel">connecting…</span></span></div><div class="sub"><button id="retryload" type="button" hidden>retry history</button></div></div>
     <div class="tile tip-target" id="tile-err" data-tip-scope="tile" data-tip-key="err"><div class="k">Errors</div><div class="v" id="t-err">–</div><div class="sub" id="t-err-sub">in selected range</div></div>
@@ -386,6 +460,7 @@ button.vname {
     <svg id="chart" role="group" aria-labelledby="chart-title chart-desc"><title id="chart-title">Request performance over time</title><desc id="chart-desc">Per-request metric over time, colored by model, with failed requests marked at the baseline.</desc></svg>
     <div id="tooltip" class="tipbox"></div>
   </div>
+  <div id="modelstats" class="modelstats"></div>
 </div>
 
 <div class="cols">
@@ -398,6 +473,8 @@ button.vname {
   <div class="card">
     <h2>Live request feed <span id="feedcount" class="feed-meta"></span>
       <button type="button" class="help-btn" data-help="feed" aria-label="What does the live request feed show?">ⓘ</button>
+      <button type="button" class="feedbtn" id="hbtoggle" aria-pressed="false" title="Include pool_status / host_stats heartbeats in history and this feed">show heartbeats</button>
+      <button type="button" class="feedbtn" id="csvexport" title="Download the visible rows as CSV">⤓ CSV</button>
     </h2>
     <div id="feedwrap" class="scroll-x">
       <table>
@@ -507,6 +584,8 @@ button.vname {
 </section>
 </main>
 
+<footer id="opsfooter" aria-label="About this deployment"></footer>
+
 <div id="contexttip" class="tipbox context-tip" role="tooltip" hidden></div>
 </section><!-- /page-overview -->
 
@@ -514,9 +593,9 @@ button.vname {
   <header class="bm-page-header">
     <h1>Infra Benchmark</h1>
     <p class="bm-blurb">
-      Highest <b>resource yield</b> per usage × host — shareable “copy this config” reference.
-      Yield = <code>tokens/sec ÷ (resource_GB × parallel)</code> (VRAM when known, else model file GB).
-      Each card shows <b>best knobs</b> and <b>current live</b> load.
+      <b>Current</b> shows what is loaded now per usage × host, with the latest measurement and its age.
+      <b>Best</b> is the shareable “copy this config” reference — yield = <code>tokens/sec ÷ (resource_GB × parallel)</code>
+      (VRAM when known, else model file GB). Both populate only when real requests flow.
     </p>
     <div class="bm-toolbar">
       <span class="seg" id="bmHours" role="group" aria-label="Benchmark range">
@@ -529,6 +608,17 @@ button.vname {
       <button type="button" class="btn" id="bmRefresh">Refresh</button>
     </div>
   </header>
+
+  <div class="card bm-card" id="bmCurrentCard">
+    <h2>
+      <span>Current — what’s loaded now</span>
+      <span class="feed-meta">latest sample per usage × host</span>
+    </h2>
+    <div class="bm-scroll">
+      <table id="bmCurrentTable"><tbody><tr><td class="bm-empty">Loading…</td></tr></tbody></table>
+    </div>
+    <div class="bm-honest" id="bmHonest" hidden></div>
+  </div>
 
   <div class="section-title">Best setups (reference)</div>
   <div class="bm-cats" id="bmCats" role="tablist" aria-label="Usage categories"></div>
@@ -601,6 +691,7 @@ button.vname {
       </div>
     </form>
   </dialog>
+  <div id="bmUsageMenu" class="bm-usage-menu" hidden></div>
 </section>
 
 <dialog id="envmode-dialog" aria-labelledby="envmode-dlg-title">
@@ -623,6 +714,7 @@ button.vname {
 <script src="/static/state.js"></script>
 <script src="/static/tips.js"></script>
 <script src="/static/charts.js"></script>
+<script src="/static/fleet.js"></script>
 <script src="/static/filters.js"></script>
 <script src="/static/envmode.js"></script>
 <script src="/static/main.js"></script>

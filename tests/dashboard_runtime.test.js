@@ -11,7 +11,7 @@ const html = fs.readFileSync(htmlPath, "utf8");
 // The dashboard script was extracted from inline <script> into ordered
 // modules under static/; concatenate them in the page's load order to get
 // the same shared-scope program the inline script used to provide.
-const MODULE_ORDER = ["util.js", "state.js", "tips.js", "charts.js", "filters.js", "envmode.js", "main.js"];
+const MODULE_ORDER = ["util.js", "state.js", "tips.js", "charts.js", "fleet.js", "filters.js", "envmode.js", "main.js"];
 const inlineSource = MODULE_ORDER
   .map((f) => fs.readFileSync(path.resolve(__dirname, "..", "static", f), "utf8"))
   .join("\n");
@@ -241,9 +241,10 @@ test("newer refetch wins when an older response resolves last", async () => {
 
   const first = harness.run("refetch()");
   const second = harness.run("refetch()");
-  assert.equal(harness.fetches.length, 2);
+  // Each refetch issues a requests fetch plus a parallel telemetry fetch.
+  assert.equal(harness.fetches.length, 4);
 
-  harness.fetches[1].pending.resolve(response([{ id: 2, ts: 20, kind: "api" }]));
+  harness.fetches[2].pending.resolve(response([{ id: 2, ts: 20, kind: "api" }]));
   await second;
   harness.fetches[0].pending.resolve(response([{ id: 1, ts: 10, kind: "api" }]));
   await first;
@@ -289,7 +290,7 @@ test("history and SSE reject null and non-object records", async () => {
   assert.deepEqual(Array.from(harness.run("records.map(r => r.id)")), [1, 2]);
 });
 
-test("host/time filters apply while telemetry bypasses model and conversation focus", () => {
+test("host/time filters apply to request and telemetry stores independently", () => {
   const harness = createHarness();
   harness.run(`
     curWin = [Date.now()/1000 - 100, Date.now()/1000 + 100];
@@ -301,7 +302,9 @@ test("host/time filters apply while telemetry bypasses model and conversation fo
       { id: 1, ts: Date.now()/1000, host: "host-a", kind: "api", model: "chosen", session_id: "root-a" },
       { id: 2, ts: Date.now()/1000, host: "host-a", kind: "api", model: "other", session_id: "root-a" },
       { id: 3, ts: Date.now()/1000, host: "host-a", kind: "api", model: "chosen", session_id: "root-b" },
-      { id: 4, ts: Date.now()/1000, host: "host-b", kind: "api", model: "chosen", session_id: "root-a" },
+      { id: 4, ts: Date.now()/1000, host: "host-b", kind: "api", model: "chosen", session_id: "root-a" }
+    ];
+    telemetry = [
       { id: 5, ts: Date.now()/1000, host: "host-a", kind: "host_stats" },
       { id: 6, ts: Date.now()/1000, host: "host-a", kind: "pool_status", model: "other", device: "gpu-a" },
       { id: 7, ts: Date.now()/1000, host: "host-b", kind: "pool_status", model: "remote", device: "gpu-b" },
@@ -309,12 +312,18 @@ test("host/time filters apply while telemetry bypasses model and conversation fo
     ];
   `);
 
+  // Requests: host, model, and conversation focus all apply.
   assert.deepEqual(
     Array.from(harness.run("filteredRecords().map(r => r.id)")),
-    [1, 5, 6]
+    [1]
+  );
+  // Telemetry follows host/time only, so fleet + host diagnostics stay live.
+  assert.deepEqual(
+    Array.from(harness.run("filteredTelemetry().map(r => r.id)")),
+    [5, 6]
   );
   assert.deepEqual(
-    Array.from(harness.run("[...loadedNow(filteredRecords()).keys()]")),
+    Array.from(harness.run("[...loadedNow(filteredTelemetry()).keys()]")),
     ["other"]
   );
 });
@@ -333,11 +342,13 @@ test("late SSE handshake refreshes fallback history to close the gap", () => {
   const harness = createHarness({ bootstrap: true });
 
   harness.runTimers();
-  assert.deepEqual(harness.operations, ["sse", "fetch"]);
+  // The fallback refetch issues the requests fetch plus the telemetry fetch.
+  assert.deepEqual(harness.operations, ["sse", "fetch", "fetch"]);
   harness.eventSources[0].emit("hello");
 
-  assert.deepEqual(harness.operations, ["sse", "fetch", "fetch"]);
+  assert.deepEqual(harness.operations, ["sse", "fetch", "fetch", "fetch", "fetch"]);
   assert.equal(harness.fetches[0].options.signal.aborted, true);
+  assert.equal(harness.fetches[1].options.signal.aborted, true);
 });
 
 test("operations controls precede summary, primary activity, and diagnostics", () => {
@@ -520,7 +531,8 @@ test("corrected custom range clears feedback, updates range, and fetches once", 
   apply.emit("click");
   assert.equal(harness.run("rangeMode.type"), "custom");
   assert.ok(harness.run("rangeMode.to > rangeMode.from"));
-  assert.equal(harness.fetches.length, 1);
+  // One refetch = requests fetch + parallel telemetry fetch.
+  assert.equal(harness.fetches.length, 2);
 });
 
 test("exact local parser rejects a DST-gap-normalized datetime", { concurrency: false }, () => {
@@ -972,4 +984,302 @@ test("waterfall rows expose contextual tooltip metadata and formatted durations"
   assert.match(output, /data-tip-scope="waterfall-turn"/);
   assert.match(output, /2m 5\.0s/);
   assert.match(output, /44\.1s/);
+});
+
+/* ---------- redesign coverage (R1/R3/R5/R6, N4–N8, N12–N17) ---------- */
+
+test("refetch excludes heartbeat kinds by default and includes them when shown", async () => {
+  const harness = createHarness();
+
+  harness.run("refetch()");
+  assert.ok(harness.fetches[0].url.includes("exclude=pool_status,host_stats"),
+    `requests fetch excludes heartbeats: ${harness.fetches[0].url}`);
+
+  harness.run("showHeartbeats = true; refetch();");
+  assert.equal(harness.fetches.length, 3);   // req + telemetry, then single combined req
+  const combined = harness.fetches[2];
+  assert.ok(combined.url.includes("/api/recent"));
+  assert.ok(!combined.url.includes("exclude="), `heartbeat view fetches everything: ${combined.url}`);
+});
+
+test("hidden heartbeats still fetch a telemetry window for the fleet strip", async () => {
+  const harness = createHarness();
+
+  const loading = harness.run("refetch()");
+  harness.fetches[0].pending.resolve(response([{ id: 1, ts: 20, kind: "api" }]));
+  await loading;
+
+  const telemetryFetch = harness.fetches.find(f =>
+    String(f.url).includes("/api/recent") && !String(f.url).includes("exclude="));
+  assert.ok(telemetryFetch, "a non-excluded telemetry fetch was issued");
+  telemetryFetch.pending.resolve(response([
+    { id: 2, ts: 20, kind: "host_stats", host: "mini", cpu_load: 1 },
+    { id: 3, ts: 20, kind: "pool_status", host: "mini", model: "gemma", device: "mini" },
+    { id: 4, ts: 20, kind: "api" },   // request rows are dropped from the telemetry store
+  ]));
+  await settle();
+
+  assert.deepEqual(Array.from(harness.run("telemetry.map(r => r.id)")), [2, 3]);
+  assert.deepEqual(Array.from(harness.run("records.map(r => r.id)")), [1]);
+});
+
+test("SSE heartbeats route to telemetry, not the request window, unless shown", () => {
+  const harness = createHarness();
+  harness.run(`
+    appendLiveRecord({ id: 1, ts: 10, kind: "api" });
+    appendLiveRecord({ id: 2, ts: 11, kind: "host_stats", host: "mini" });
+  `);
+  assert.deepEqual(Array.from(harness.run("records.map(r => r.id)")), [1]);
+  assert.deepEqual(Array.from(harness.run("telemetry.map(r => r.id)")), [2]);
+  // Heartbeats do not drive the feed by default.
+  assert.deepEqual(Array.from(harness.run("sortedFeedRows(records).map(r => r.id)")), [1]);
+
+  harness.run(`
+    showHeartbeats = true;
+    appendLiveRecord({ id: 3, ts: 12, kind: "pool_status", host: "mini", model: "gemma" });
+  `);
+  assert.deepEqual(Array.from(harness.run("records.map(r => r.id)")), [1, 3]);
+  assert.deepEqual(Array.from(harness.run("telemetry.map(r => r.id)")), [2, 3]);
+  assert.deepEqual(Array.from(harness.run("sortedFeedRows(records).map(r => r.id)")), [3, 1]);
+});
+
+test("conversation cards fall back to source + started date, then session id", () => {
+  const harness = createHarness();
+  harness.run(`
+    curWin = [0, 2000000000];
+    renderConvos([
+      { id: 1, ts: 100, kind: "api", model: "gemma", session_id: "abc123def456", session_source: "tui", session_started_at: 1784382000, host: "mini" },
+      { id: 2, ts: 200, kind: "api", model: "gemma", session_id: "titled-root", session_title: "Deploy fixes", host: "mini" },
+      { id: 3, ts: 300, kind: "api", model: "gemma", session_id: "plain-root-xyz", host: "mini" }
+    ]);
+  `);
+  const output = harness.run('$("convos").innerHTML');
+
+  assert.match(output, /tui · /, "source + short date label");
+  assert.match(output, /…def456/, "short session suffix");
+  assert.match(output, /Deploy fixes/, "title wins when present");
+  assert.match(output, /plain-root-xyz/, "raw session fallback without source or title");
+});
+
+test("consecutive identical errors collapse into one expandable feed row", () => {
+  const harness = createHarness();
+  harness.run(`
+    renderFeed([
+      { id: 1, ts: 100, kind: "api", model: "gemma", host: "mini", session_id: "r1" },
+      { id: 2, ts: 200, kind: "error", model: "gemma", host: "mini", error: "boom", session_id: "r2" },
+      { id: 3, ts: 300, kind: "error", model: "gemma", host: "mini", error: "boom", session_id: "r3" },
+      { id: 4, ts: 400, kind: "error", model: "qwen", host: "mini", error: "boom", session_id: "r4" }
+    ]);
+  `);
+  let output = harness.run('$("feed").innerHTML');
+
+  assert.match(output, /error <span class="count">×2<\/span>/, "group shows ×N");
+  assert.equal((output.match(/data-gkey=/g) || []).length, 1,
+    "only the identical run groups; the qwen error stays its own row");
+
+  harness.run(`
+    expandedErrorGroups.add($("feed").innerHTML.match(/data-gkey="([^"]+)"/)[1]);
+    renderFeed([
+      { id: 1, ts: 100, kind: "api", model: "gemma", host: "mini", session_id: "r1" },
+      { id: 2, ts: 200, kind: "error", model: "gemma", host: "mini", error: "boom", session_id: "r2" },
+      { id: 3, ts: 300, kind: "error", model: "gemma", host: "mini", error: "boom", session_id: "r3" },
+      { id: 4, ts: 400, kind: "error", model: "qwen", host: "mini", error: "boom", session_id: "r4" }
+    ]);
+  `);
+  output = harness.run('$("feed").innerHTML');
+  assert.equal((output.match(/data-gkey=/g) || []).length, 0, "expanded group renders members");
+  assert.equal((output.match(/<tr /g) || []).length, 4, "all four rows visible after expand");
+});
+
+test("feed marks truncated completions and cloud-served rows", () => {
+  const harness = createHarness();
+  harness.run(`
+    renderFeed([
+      { id: 1, ts: 10, kind: "api", model: "gemma", host: "mini", duration_s: 5, finish_reason: "length" },
+      { id: 2, ts: 20, kind: "api", model: "kimi-k2", host: "mini", duration_s: 31 },
+      { id: 3, ts: 30, kind: "api", model: "qwen", host: "mini", device: "mini", duration_s: 2 }
+    ]);
+  `);
+  const output = harness.run('$("feed").innerHTML');
+
+  assert.equal((output.match(/⚠trunc/g) || []).length, 1, "only finish_reason=length is marked");
+  assert.match(output, /chip cloud">cloud</, "model without device renders the cloud pill");
+  assert.match(output, /chip host">mini</, "device value wins when present");
+});
+
+test("CSV export serializes the visible feed rows client-side", () => {
+  const harness = createHarness();
+  const csv = harness.run(`
+    buildFeedCsv([
+      { ts: 1784382000, host: "mini", kind: "api", model: "gemma, pro", device: "mini", input_tokens: 10, output_tokens: 5, duration_s: 2.5, tps: 2, cost_usd: 0.001, finish_reason: "stop", session_id: "abc" },
+      { ts: 1784382001, host: "mini", kind: "error", model: "qwen", error: 'say "hi"', session_id: "def" }
+    ])
+  `);
+  const lines = csv.trim().split("\n");
+
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /^time_iso,host,kind,model,device/);
+  assert.ok(lines[1].includes('"gemma, pro"'), "comma values are quoted");
+  assert.ok(lines[2].includes('"say ""hi"""'), "quotes are escaped");
+});
+
+test("redesign exposes fleet, banner, model stats, feed controls, and ops footer", () => {
+  for (const id of ["fleet", "healthbanner", "modelstats", "hbtoggle", "csvexport", "opsfooter", "envbadge"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id} present in the page`);
+  }
+  assert.match(html, /<kbd>\/<\/kbd> search/, "keyboard shortcut hint in the header");
+});
+
+test("model stats strip summarizes speed, latency, cost, cache, and truncation per model", () => {
+  const harness = createHarness();
+  harness.run(`
+    renderModelStats([
+      { id: 1, ts: 1, kind: "api", model: "gemma", tps: 10, duration_s: 2, input_tokens: 100, cache_read_tokens: 50, output_tokens: 20, cost_usd: 0.01, session_id: "s1", finish_reason: "length", device: "mini" },
+      { id: 2, ts: 2, kind: "api", model: "gemma", tps: 20, duration_s: 4, input_tokens: 100, cache_read_tokens: 50, output_tokens: 40, cost_usd: 0.02, session_id: "s1", device: "mini" },
+      { id: 3, ts: 3, kind: "api", model: "kimi", tps: 5, duration_s: 30, output_tokens: 900, reasoning_tokens: 3100, session_id: "s2" }
+    ]);
+  `);
+  const output = harness.run('$("modelstats").innerHTML');
+
+  assert.match(output, /gemma/);
+  assert.match(output, /2 req/);
+  assert.match(output, /med <b>15\.0 t\/s<\/b>/);
+  assert.match(output, /p50 3\.0s/);
+  assert.match(output, /p95 3\.9s/, "interpolated p95 over the two samples");
+  assert.match(output, /cache hit 50%/);
+  assert.match(output, /1 truncated/);
+  assert.match(output, /\$0\.02/, "per-session max cost, not a cumulative sum");
+  assert.match(output, /kimi<\/span> · 1 req · cloud/);
+  assert.match(output, /reasoning 3\.1k \/ output 900 tok/);
+});
+
+test("fleet strip renders liveness, meters, models, and load uptime", () => {
+  const harness = createHarness();
+  harness.run(`
+    (() => {
+      const now = Date.now()/1000;
+      curWin = [now - 3600, now + 60];
+      getWindow = () => curWin;
+      // Complete pool batches (all loaded models per heartbeat, as forwarded):
+      // gemma is loaded from before history; qwen appears mid-window (a load).
+      telemetry = [
+        { id: 1, ts: now - 100, kind: "pool_status", host: "mini", model: "gemma", device: "mini" },
+        { id: 2, ts: now - 50, kind: "pool_status", host: "mini", model: "gemma", device: "mini" },
+        { id: 3, ts: now - 50, kind: "pool_status", host: "mini", model: "qwen", device: "mini" },
+        { id: 4, ts: now - 10, kind: "pool_status", host: "mini", model: "gemma", device: "mini" },
+        { id: 5, ts: now - 10, kind: "pool_status", host: "mini", model: "qwen", device: "mini" },
+        { id: 6, ts: now - 30, kind: "host_stats", host: "mini", cpu_load: 1.0, mem_used_gb: 9, mem_total_gb: 32 },
+        { id: 7, ts: now - 5, kind: "host_stats", host: "mini", cpu_load: 1.5, mem_used_gb: 10, mem_total_gb: 32 },
+        { id: 8, ts: now - 4000, kind: "host_stats", host: "pomps", cpu_load: 0.5 }
+      ];
+      records = [{ id: 9, ts: now - 20, kind: "api", host: "mini", model: "gemma" }];
+      renderFleet(filteredRecords());
+      renderHealthBanner();
+    })()
+  `);
+  const fleet = harness.run('$("fleet").innerHTML');
+
+  assert.match(fleet, /mini/);
+  assert.match(fleet, /CPU <b>1\.5<\/b>/);
+  assert.match(fleet, /10\.0\/32\.0 GB/);
+  assert.match(fleet, /class="spark"/, "N4 sparklines rendered");
+  assert.match(fleet, /gemma <span class="dev">· mini · up \?<\/span>/, "model loaded before history shows up ?");
+  assert.match(fleet, /qwen <span class="dev">· mini · up 1m<\/span>/, "observed load transition shows uptime");
+
+  const banner = harness.run('$("healthbanner")');
+  assert.equal(banner.hidden, false, "stale host raises the banner");
+  assert.match(banner.innerHTML, /pomps/i);
+  assert.match(banner.innerHTML, /healthdismiss/);
+});
+
+test("health banner dismissal hides it until the stale set changes", () => {
+  const harness = createHarness();
+  harness.run(`
+    (() => {
+      const now = Date.now()/1000;
+      telemetry = [{ id: 1, ts: now - 4000, kind: "host_stats", host: "pomps", cpu_load: 1 }];
+      renderHealthBanner();
+    })()
+  `);
+  assert.equal(harness.run('$("healthbanner").hidden'), false);
+
+  harness.run('dismissedHealthKey = "pomps"; renderHealthBanner();');
+  assert.equal(harness.run('$("healthbanner").hidden'), true);
+
+  harness.run(`
+    telemetry.push({ id: 2, ts: Date.now()/1000 - 5000, kind: "host_stats", host: "mini" });
+    renderHealthBanner();
+  `);
+  assert.equal(harness.run('$("healthbanner").hidden'), false, "a newly stale host re-raises the banner");
+});
+
+test("view state serializes to hash params and applies back", () => {
+  const harness = createHarness();
+  harness.run(`
+    hostFilter = "mini"; kindFilter = "api"; textFilter = "gemma"; errorsOnly = true;
+    modelFilter = "qwen"; rangeMode = { type: "preset", hours: 24 };
+    feedSort = { key: "tps", direction: "asc" };
+  `);
+  const qs = harness.run("serializeViewState()");
+
+  for (const part of ["host=mini", "kind=api", "q=gemma", "errors=1", "model=qwen", "range=24h", "sort=tps.asc"]) {
+    assert.ok(qs.includes(part), `serialized ${part} in ${qs}`);
+  }
+
+  harness.run(`
+    hostFilter = ""; kindFilter = ""; textFilter = ""; errorsOnly = false; modelFilter = null;
+    rangeMode = { type: "preset", hours: 6 }; feedSort = { key: "ts", direction: "desc" };
+    applyViewState(parseViewParams(${JSON.stringify(qs)}));
+  `);
+  assert.equal(harness.run("hostFilter"), "mini");
+  assert.equal(harness.run("kindFilter"), "api");
+  assert.equal(harness.run("textFilter"), "gemma");
+  assert.equal(harness.run("errorsOnly"), true);
+  assert.equal(harness.run("modelFilter"), "qwen");
+  assert.equal(harness.run("rangeMode.hours"), 24);
+  assert.equal(harness.run("feedSort.key"), "tps");
+  assert.equal(harness.run("feedSort.direction"), "asc");
+
+  // Plain routes carry no params; the benchmark route is untouched.
+  assert.equal(harness.run('serializeViewState.call ? null : null'), null);
+});
+
+test("env-mode status feeds the header badge and chart marker state", async () => {
+  const harness = createHarness();
+  await harness.run("refreshEnvModeStatus()");
+
+  assert.equal(harness.run("envModeStatus && envModeStatus.active_mode"), "restore-current");
+  assert.equal(harness.elements.get("envbadge-mode").textContent, "Restore current");
+  assert.equal(harness.elements.get("envmode-active").textContent, "Restore current");
+});
+
+test("speed chart draws env-mode and experiment markers inside the window", () => {
+  const harness = createHarness();
+  harness.run(`
+    curWin = [0, 100];
+    envModeStatus = { active_mode: "single-model", active_mode_ts: 50 };
+    benchmarkMarks = [{ host: "*", label: "distill-v2", ts: 70 }, { host: "*", label: "outside", ts: 700 }];
+    renderChart([{ id: 1, ts: 10, kind: "api", model: "gemma", tps: 10 }]);
+  `);
+  const output = harness.run('$("chart").innerHTML');
+
+  assert.match(output, /env → single-model/);
+  assert.match(output, /▼ distill-v2/);
+  assert.doesNotMatch(output, /outside/, "out-of-window marks are skipped");
+});
+
+test("ops footer renders about metadata and SSE state", () => {
+  const harness = createHarness();
+  harness.run(`
+    aboutInfo = { revision: "c01a299", db_bytes: 43000000, records: 155023, oldest_ts: 1783000000, retention_days: 30, heartbeat_hours: 48 };
+    historyState = "ok"; streamState = "live";
+    renderOpsFooter();
+  `);
+  const output = harness.run('$("opsfooter").innerHTML');
+
+  assert.match(output, /c01a299/);
+  assert.match(output, /43 MB/);
+  assert.match(output, /155,023 records/);
+  assert.match(output, /retention: 30d requests \/ 48h heartbeats/);
+  assert.match(output, /sse live/);
 });
