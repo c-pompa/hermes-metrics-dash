@@ -224,13 +224,35 @@ $("searchfilter").addEventListener("input", () => queueTextFilter($("searchfilte
 $("kindfilter").addEventListener("change", () => { kindFilter = $("kindfilter").value; renderAll(); });
 $("errorsonly").addEventListener("change", () => { errorsOnly = $("errorsonly").checked; renderAll(); });
 $("clearfilters").addEventListener("click", clearAllFilters);
-for (const id of ["legend", "vollegend", "variance", "poolnow"]) {
+for (const id of ["vollegend", "variance", "poolnow"]) {
   $(id).addEventListener("click", ev => {
     const c = ev.target.closest("[data-model]"); if (!c) return;
     modelFilter = modelFilter === c.dataset.model ? null : c.dataset.model;
     renderAll();
   });
 }
+/* Speed-chart legend chips toggle series visibility in the chart only
+   (clean-design) — distinct from the dashboard-wide model filter above. */
+$("legend").addEventListener("click", ev => {
+  const c = ev.target.closest("[data-model]"); if (!c) return;
+  const m = c.dataset.model;
+  if (hiddenSeries.has(m)) hiddenSeries.delete(m);
+  else hiddenSeries.add(m);
+  renderChart(filteredRecords());
+});
+/* Feed row → series linking: hovering a feed row isolates its model's
+   series in the speed chart by dimming the others. */
+function setChartHighlight(model) {
+  const next = model || null;
+  if (next === chartHighlightModel) return;
+  chartHighlightModel = next;
+  renderChart(filteredRecords());
+}
+$("feedwrap").addEventListener("pointerover", ev => {
+  const tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-tip-model]") : null;
+  setChartHighlight(tr ? tr.dataset.tipModel : null);
+});
+$("feedwrap").addEventListener("pointerleave", () => setChartHighlight(null));
 function toggleConversationFilter(control) {
   if (!control || !control.dataset.root) return;
   convoFilter = convoFilter && convoFilter.root === control.dataset.root ? null
@@ -376,6 +398,7 @@ function wireThemeToggle() {
     document.documentElement.dataset.theme = b.dataset.theme;
     try { localStorage.setItem("hermesMetricsTheme", b.dataset.theme); } catch (e) {}
     syncPressedGroup(sel, b);
+    renderAll();   // canvas sparklines + chart colors derive from theme vars
   });
 }
 
@@ -433,6 +456,7 @@ function serializeViewState() {
     put("range", rangeMode.offset === 0 ? "today" : "yesterday");
   }
   if (feedSort.key !== "ts" || feedSort.direction !== "desc") put("sort", `${feedSort.key}.${feedSort.direction}`);
+  if (chartZoom) put("zoom", `${Math.round(chartZoom[0])}-${Math.round(chartZoom[1])}`);
   return parts.join("&");
 }
 function parseViewParams(search) {
@@ -456,6 +480,14 @@ function applyViewState(params) {
     const [key, dir] = params.sort.split(".");
     if (key) feedSort = { key, direction: dir === "asc" ? "asc" : "desc" };
   }
+  if (params.zoom) {
+    const zm = params.zoom.split("-").map(Number);
+    chartZoom = zm.length === 2 && zm.every(Number.isFinite) && zm[1] > zm[0] ? [zm[0], zm[1]] : null;
+  } else {
+    chartZoom = null;
+  }
+  const zoomBtn = $("chartzoomreset");
+  if (zoomBtn) zoomBtn.hidden = !chartZoom;
   let rangeChanged = false;
   if (params.range) {
     let next = null;

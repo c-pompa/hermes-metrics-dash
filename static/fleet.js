@@ -91,15 +91,24 @@ function renderFleet(rs) {
     reqCounts.set(r.host, (reqCounts.get(r.host) || 0) + 1);
   }
   const rangeLabel = windowLabel().replace(/^last /, "");
+  // Aligned CPU+RAM sample pairs per host for the dual sparkline (N4 port).
+  const hostSeries = new Map();
+  for (const host of shown) {
+    const pairs = [];
+    for (const r of tel) {
+      if (r.kind !== "host_stats" || r.host !== host) continue;
+      if (r.cpu_load != null && r.mem_used_gb != null) pairs.push([r.ts, r.cpu_load, r.mem_used_gb]);
+    }
+    const step = Math.max(1, Math.ceil(pairs.length / 60));
+    const sampled = pairs.filter((_, i) => i % step === 0);
+    hostSeries.set(host, {
+      cpu: sampled.map(([t, v]) => [t, v]),
+      ram: sampled.map(([t, , v]) => [t, v]),
+    });
+  }
   el.innerHTML = shown.map(host => {
     const stats = latest.get(host);
     const alive = stats != null && Date.now()/1000 - stats.ts < STALE_HOST_SECS;
-    const cpuSeries = [], ramSeries = [];
-    for (const r of tel) {
-      if (r.kind !== "host_stats" || r.host !== host) continue;
-      if (r.cpu_load != null) cpuSeries.push(r.cpu_load);
-      if (r.mem_used_gb != null) ramSeries.push(r.mem_used_gb);
-    }
     const memPct = stats && stats.mem_total_gb > 0 && stats.mem_used_gb != null
       ? Math.min(100, stats.mem_used_gb / stats.mem_total_gb * 100) : 0;
     const pool = pools.get(host);
@@ -113,11 +122,20 @@ function renderFleet(rs) {
       : `<span class="chip">no pool data</span>`;
     return `<div class="hostcard">
       <div class="hh"><span class="dot${alive ? "" : " stale"}" aria-hidden="true"></span><b>${esc(host)}</b><span class="age">${stats ? "last stats " + esc(fmtAgo(stats.ts)) : "no host stats"}</span></div>
-      <div class="meters"><span class="meter">CPU <b>${stats && stats.cpu_load != null ? fmt1(stats.cpu_load) : "—"}</b>${sparklineSvg(cpuSeries, "var(--s1)")}</span><span class="meter">RAM <b>${stats && stats.mem_used_gb != null ? fmt1(stats.mem_used_gb) + "/" + fmt1(stats.mem_total_gb) + " GB" : "—"}</b>${sparklineSvg(ramSeries, "var(--s2)")}</span><span class="meter">req ${esc(rangeLabel)} <b>${fmtInt(reqCounts.get(host) || 0)}</b></span></div>
+      <div class="meters"><span class="meter">CPU <b>${stats && stats.cpu_load != null ? fmt1(stats.cpu_load) : "—"}</b></span><span class="meter">RAM <b>${stats && stats.mem_used_gb != null ? fmt1(stats.mem_used_gb) + "/" + fmt1(stats.mem_total_gb) + " GB" : "—"}</b></span><span class="meter">req ${esc(rangeLabel)} <b>${fmtInt(reqCounts.get(host) || 0)}</b></span></div>
+      <canvas class="fleetspark" data-host="${esc(host)}" aria-hidden="true"></canvas>
       <div class="bar"><i style="width:${memPct.toFixed(0)}%"></i></div>
       <div class="models">${chips}</div>
     </div>`;
   }).join("");
+  // Joint-hover dual sparkline per card (CPU + RAM on one canvas).
+  for (const cv of el.querySelectorAll("canvas.fleetspark")) {
+    const series = hostSeries.get(cv.dataset.host);
+    if (!series) continue;
+    canvasDualSparkline(cv,
+      { name: "CPU", color: "var(--s1)", data: series.cpu, fmt: v => fmt1(v) },
+      { name: "RAM", color: "var(--s2)", data: series.ram, fmt: v => `${fmt1(v)} GB` });
+  }
 }
 
 /* ---------- N15: health banner (dismissible; reappears when the stale set changes) ---------- */

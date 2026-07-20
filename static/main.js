@@ -42,6 +42,52 @@ function connectSSE(onReady) {
 }
 
 /* ---------- tiles ---------- */
+const KPI_BUCKETS = 24;
+function kpiBuckets(rs) {
+  const [t0, t1] = curWin;
+  const span = Math.max(t1 - t0, 1);
+  const buckets = Array.from({ length: KPI_BUCKETS }, (_, i) => ({
+    t: t0 + (i + 0.5) * span / KPI_BUCKETS,
+    reqs: 0, errs: 0, durs: [], tpss: [], inTok: 0, outTok: 0, cacheTok: 0, roots: new Set(),
+  }));
+  for (const r of rs) {
+    const i = Math.min(KPI_BUCKETS - 1, Math.max(0, Math.floor((r.ts - t0) / span * KPI_BUCKETS)));
+    const b = buckets[i];
+    if (["api","moa_turn","moa_ref"].includes(r.kind)) {
+      b.reqs++;
+      if (r.duration_s > 0) b.durs.push(r.duration_s);
+      if (r.tps > 0) b.tpss.push(r.tps);
+      b.inTok += r.input_tokens || 0;
+      b.outTok += r.output_tokens || 0;
+      b.cacheTok += r.cache_read_tokens || 0;
+    }
+    if (r.kind === "error") b.errs++;
+    const root = rootOf(r);
+    if (root) b.roots.add(root);
+  }
+  return buckets;
+}
+/* KPI tile sparklines (clean-design): ~34px interactive canvases driven by
+   the current window — requests/hour, median t/s + latency, tokens,
+   cumulative conversations, cache-hit rate, errors. */
+function renderKpiSparklines(rs) {
+  const buckets = kpiBuckets(rs);
+  const draw = (id, series, color, fmt, opts = {}) => {
+    const cv = $(id);
+    if (cv) canvasSparkline(cv, series, color, { ...opts, fmt });
+  };
+  draw("spark-req", buckets.map(b => [b.t, b.reqs]), "var(--s1)", v => `${v} req`);
+  draw("spark-err", buckets.map(b => [b.t, b.errs]), "var(--critical)", v => `${v} err`);
+  draw("spark-tps", buckets.filter(b => b.tpss.length).map(b => [b.t, median(b.tpss)]), "var(--s2)", v => `${fmt1(v)} t/s`);
+  draw("spark-latency", buckets.filter(b => b.durs.length).map(b => [b.t, median(b.durs)]), "var(--s3)", v => fmtDuration(v));
+  draw("spark-tok", buckets.map(b => [b.t, b.inTok + b.outTok]), "var(--s1)", v => fmtTok(v));
+  const seen = new Set();
+  draw("spark-conv", buckets.map(b => {
+    for (const root of b.roots) seen.add(root);
+    return [b.t, seen.size];
+  }), "var(--s2)", v => `${v} convos`);
+  draw("spark-cache", buckets.filter(b => b.inTok + b.cacheTok > 0).map(b => [b.t, Math.round(b.cacheTok / (b.inTok + b.cacheTok) * 100)]), "var(--s3)", v => `${v}%`);
+}
 function renderTiles(rs) {
   const reqs = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind));
   const errs = rs.filter(r => r.kind === "error");
@@ -63,6 +109,7 @@ function renderTiles(rs) {
   const promptT = cacheT + inTok;
   $("t-cache").textContent = promptT > 0 && cacheT > 0 ? Math.round(cacheT/promptT*100) + "%" : "–";
   $("t-cache-sub").textContent = cacheT > 0 ? `${fmtTok(cacheT)} cached of ${fmtTok(promptT)} prompt` : "share of prompt tokens (provider-reported)";
+  renderKpiSparklines(rs);
 }
 
 /* ---------- MoA turn waterfall ---------- */
@@ -582,6 +629,8 @@ window.addEventListener("resize", () => {
     if ($("page-overview").hidden) return;  // benchmark page is up — nothing to redraw
     const rs = filteredRecords();
     renderCharts(rs);
+    renderKpiSparklines(rs);   // canvas sparklines + fleet cards are width-sensitive
+    renderFleet(rs);
     renderOpenDiagnostics(rs);
   });
 });

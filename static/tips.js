@@ -105,7 +105,7 @@ function tipFromScope(el) {
   return null;
 }
 function shouldSkipContextTipTarget(target) {
-  return Boolean(target.closest("button:not(.help-btn), [data-sort], summary, .seg, .help-btn"));
+  return Boolean(target.closest("button:not(.help-btn), [data-sort], summary, .seg, .help-btn, canvas"));
 }
 function attachPointerTip({ container, tip, selector = ".tip-target" }) {
   if (!container || !tip || container.dataset.tipBound) return;
@@ -194,7 +194,8 @@ function wireContextTips() {
 }
 
 /* ---------- accessible chart inspection ---------- */
-function attachChartInspector(wrapId, tipId, getPts, renderTip, axisOnly = false) {
+function attachChartInspector(wrapId, tipId, getPts, renderTip, axisOnly = false, opts = {}) {
+  const { pointer = true, onPoint = null } = opts;
   const wrap = $(wrapId);
   const tip = $(tipId);
   let pointerPinned = false;
@@ -227,35 +228,48 @@ function attachChartInspector(wrapId, tipId, getPts, renderTip, axisOnly = false
     }
     return best;
   }
-  wrap.addEventListener("pointermove", ev => {
-    if (ev.pointerType === "touch" && pointerPinned) return;
-    if (ev.pointerType === "mouse") { pointerPinned = false; pinnedPoint = null; }
-    show(nearest(ev), ev.clientX, ev.clientY);
-  });
-  wrap.addEventListener("pointerdown", ev => {
-    const point = nearest(ev);
-    if (!point) {
-      pointerPinned = false;
-      pinnedPoint = null;
-      tip.style.display = "none";
-      return;
-    }
-    if (ev.pointerType !== "mouse" && pointerPinned && point === pinnedPoint) {
-      pointerPinned = false;
-      pinnedPoint = null;
-      tip.style.display = "none";
-      return;
-    }
-    pointerPinned = ev.pointerType !== "mouse";
-    pinnedPoint = pointerPinned ? point : null;
-    show(point, ev.clientX, ev.clientY);
-  });
+  if (pointer) {
+    wrap.addEventListener("pointermove", ev => {
+      if (ev.pointerType === "touch" && pointerPinned) return;
+      if (ev.pointerType === "mouse") { pointerPinned = false; pinnedPoint = null; }
+      const point = nearest(ev);
+      if (onPoint) onPoint(point);
+      show(point, ev.clientX, ev.clientY);
+    });
+    wrap.addEventListener("pointerdown", ev => {
+      const point = nearest(ev);
+      if (!point) {
+        pointerPinned = false;
+        pinnedPoint = null;
+        tip.style.display = "none";
+        return;
+      }
+      if (ev.pointerType !== "mouse" && pointerPinned && point === pinnedPoint) {
+        pointerPinned = false;
+        pinnedPoint = null;
+        tip.style.display = "none";
+        return;
+      }
+      pointerPinned = ev.pointerType !== "mouse";
+      pinnedPoint = pointerPinned ? point : null;
+      show(point, ev.clientX, ev.clientY);
+    });
+    wrap.addEventListener("pointerleave", ev => {
+      if (!pointerPinned || ev.pointerType === "mouse") tip.style.display = "none";
+      if (onPoint) onPoint(null);
+    });
+  }
   wrap.addEventListener("focusin", ev => {
     const index = Number(ev.target.dataset?.pointIndex);
-    if (Number.isInteger(index)) show(getPts()[index]);
+    if (Number.isInteger(index)) {
+      const point = getPts()[index];
+      if (onPoint) onPoint(point || null);
+      show(point);
+    }
   });
   wrap.addEventListener("focusout", () => {
     if (!pointerPinned) tip.style.display = "none";
+    if (onPoint) onPoint(null);
   });
   wrap.addEventListener("keydown", ev => {
     if (ev.key === "Escape") {
@@ -278,8 +292,5 @@ function attachChartInspector(wrapId, tipId, getPts, renderTip, axisOnly = false
     const chartId = marks[next].dataset.chartId;
     if (chartId) chartRovingIndex.set(chartId, next);
     marks[next].focus({ preventScroll: true });
-  });
-  wrap.addEventListener("pointerleave", ev => {
-    if (!pointerPinned || ev.pointerType === "mouse") tip.style.display = "none";
   });
 }

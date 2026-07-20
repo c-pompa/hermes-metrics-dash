@@ -40,6 +40,12 @@ let curWin = [0, 0];
 let metric = "tps";
 let feedSort = { key: "ts", direction: "desc" };
 let volMode = "out";
+/* Speed-chart view state (clean-design ports): brush-zoom domain (absolute
+   ts, clamped to the window at render), legend-toggled hidden series, and the
+   feed-row → series highlight. */
+let chartZoom = null;       // [t0, t1] | null
+const hiddenSeries = new Set();
+let chartHighlightModel = null;
 const chartRovingIndex = new Map();
 
 /* Meta state for the redesign: env-mode marker (R6), experiment marks (N16),
