@@ -82,156 +82,6 @@ function fmtTick(ts) {
     : d.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
 }
 
-/* ---------- canvas helpers (clean-design demo ports) ----------
-   Small interactive graphs: DPR-aware setup, CSS-var → rgb triplet, and two
-   sparkline flavors (single series, dual series with joint hover). Hover
-   state lives on the canvas element so re-renders rebind cleanly. */
-function cssColorTriplet(color) {
-  let value = color;
-  if (typeof value === "string" && value.startsWith("var(")) {
-    if (typeof getComputedStyle !== "function") return "130,128,111";
-    value = getComputedStyle(document.documentElement).getPropertyValue(value.slice(4, -1)).trim();
-  }
-  const hex = /^#([0-9a-f]{6})$/i.exec(value || "");
-  if (hex) {
-    const n = parseInt(hex[1], 16);
-    return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
-  }
-  const rgb = /rgba?\(([^)]+)\)/.exec(value || "");
-  if (rgb) return rgb[1].split(",").slice(0, 3).map(v => v.trim()).join(",");
-  return "130,128,111";   // fallback: dim grey
-}
-function canvasSetup(cv) {
-  if (!cv || typeof cv.getContext !== "function") return null;
-  const ctx = cv.getContext("2d");
-  if (!ctx) return null;
-  const dpr = Math.min(typeof devicePixelRatio === "number" ? devicePixelRatio : 1, 2);
-  const rect = cv.getBoundingClientRect ? cv.getBoundingClientRect() : { width: 300, height: 34 };
-  const w = rect.width || 300, h = rect.height || 34;
-  cv.width = Math.max(1, Math.round(w * dpr));
-  cv.height = Math.max(1, Math.round(h * dpr));
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return [ctx, w, h];
-}
-function bindCanvasHover(cv) {
-  if (cv.dataset.sparkBound) return;
-  cv.dataset.sparkBound = "1";
-  cv.addEventListener("pointermove", e => {
-    const st = cv._sparkState;
-    if (!st || !st.xs || !st.xs.length) return;
-    const r = cv.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    let best = -1, bestD = Infinity;
-    st.xs.forEach((px, i) => { const d = Math.abs(px - x); if (d < bestD) { bestD = d; best = i; } });
-    if (best !== st.hover) { st.hover = best; st.redraw(); }
-  });
-  cv.addEventListener("pointerleave", () => {
-    const st = cv._sparkState;
-    if (st && st.hover !== -1) { st.hover = -1; st.redraw(); }
-  });
-}
-/* Single-series sparkline; series = [[ts, value], ...]. */
-function canvasSparkline(cv, series, color, opts = {}) {
-  const rgb = cssColorTriplet(color);
-  const state = { hover: -1, xs: [], redraw: () => draw() };
-  cv._sparkState = state;
-  bindCanvasHover(cv);
-  function draw() {
-    const setup = canvasSetup(cv);
-    if (!setup) return;
-    const [ctx, w, h] = setup;
-    ctx.clearRect(0, 0, w, h);
-    state.xs = [];
-    if (!series || series.length < 2) return;
-    const pad = 3;
-    const vals = series.map(p => p[1]);
-    const min = opts.min != null ? opts.min : Math.min(...vals);
-    const max = Math.max(...vals);
-    const span = (max - min) || 1;
-    const t0 = opts.t0 != null ? opts.t0 : series[0][0];
-    const t1 = opts.t1 != null ? opts.t1 : series[series.length - 1][0];
-    const tspan = (t1 - t0) || 1;
-    const pts = series.map(([t, v]) => [pad + (t - t0) / tspan * (w - 2 * pad), h - pad - (v - min) / span * (h - 2 * pad)]);
-    state.xs = pts.map(p => p[0]);
-    if (opts.median != null) {
-      const y = h - pad - (opts.median - min) / span * (h - 2 * pad);
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y);
-      ctx.strokeStyle = "rgba(130,128,111,.35)"; ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
-    }
-    ctx.beginPath();
-    pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-    ctx.strokeStyle = `rgba(${rgb},.9)`; ctx.lineWidth = 1.5; ctx.stroke();
-    if (opts.fill !== false) {
-      ctx.lineTo(pts[pts.length - 1][0], h); ctx.lineTo(pts[0][0], h); ctx.closePath();
-      ctx.fillStyle = `rgba(${rgb},.10)`; ctx.fill();
-    }
-    if (state.hover >= 0 && state.hover < pts.length) {
-      const [x, y] = pts[state.hover];
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h);
-      ctx.strokeStyle = "rgba(130,128,111,.3)"; ctx.lineWidth = 1; ctx.stroke();
-      ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fillStyle = `rgba(${rgb},1)`; ctx.fill();
-      ctx.fillStyle = `rgb(${cssColorTriplet("var(--ink-1)")})`; ctx.font = "600 10px system-ui";
-      ctx.textAlign = state.hover > series.length * .7 ? "right" : "left";
-      const label = opts.fmt ? opts.fmt(series[state.hover][1]) : String(series[state.hover][1]);
-      ctx.fillText(label, x + (state.hover > series.length * .7 ? -6 : 6), Math.max(10, y - 6));
-    }
-  }
-  draw();
-}
-/* Dual-series sparkline with a joint hover crosshair (fleet CPU + RAM). */
-function canvasDualSparkline(cv, seriesA, seriesB) {
-  const rgbA = cssColorTriplet(seriesA.color), rgbB = cssColorTriplet(seriesB.color);
-  const state = { hover: -1, xs: [], redraw: () => draw() };
-  cv._sparkState = state;
-  bindCanvasHover(cv);
-  function draw() {
-    const setup = canvasSetup(cv);
-    if (!setup) return;
-    const [ctx, w, h] = setup;
-    ctx.clearRect(0, 0, w, h);
-    state.xs = [];
-    const a = seriesA.data || [], b = seriesB.data || [];
-    if (a.length < 2 && b.length < 2) return;
-    const pad = 3;
-    const all = a.concat(b);
-    const t0 = Math.min(...all.map(p => p[0])), t1 = Math.max(...all.map(p => p[0]));
-    const tspan = (t1 - t0) || 1;
-    // Each series normalized to its own range — hover shows the real values.
-    const project = (data) => {
-      const vals = data.map(p => p[1]);
-      const min = Math.min(...vals), max = Math.max(...vals), span = (max - min) || 1;
-      return data.map(([t, v]) => [pad + (t - t0) / tspan * (w - 2 * pad), h - pad - (v - min) / span * (h - 2 * pad)]);
-    };
-    const ptsA = a.length >= 2 ? project(a) : [], ptsB = b.length >= 2 ? project(b) : [];
-    state.xs = (ptsA.length ? ptsA : ptsB).map(p => p[0]);
-    for (const [pts, rgb] of [[ptsA, rgbA], [ptsB, rgbB]]) {
-      if (!pts.length) continue;
-      ctx.beginPath();
-      pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-      ctx.strokeStyle = `rgba(${rgb},.9)`; ctx.lineWidth = 1.5; ctx.stroke();
-    }
-    if (state.hover >= 0) {
-      const ref = ptsA.length ? ptsA : ptsB;
-      const i = Math.min(state.hover, ref.length - 1);
-      const x = ref[i][0];
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h);
-      ctx.strokeStyle = "rgba(130,128,111,.3)"; ctx.lineWidth = 1; ctx.stroke();
-      ctx.font = "600 10px system-ui"; ctx.textAlign = "left";
-      let ty = 10;
-      for (const [cfg, pts, data, rgb] of [[seriesA, ptsA, a, rgbA], [seriesB, ptsB, b, rgbB]]) {
-        if (!pts.length) continue;
-        const j = Math.min(state.hover, pts.length - 1);
-        ctx.beginPath(); ctx.arc(pts[j][0], pts[j][1], 3, 0, 7); ctx.fillStyle = `rgba(${rgb},1)`; ctx.fill();
-        const label = `${cfg.name} ${cfg.fmt ? cfg.fmt(data[j][1]) : data[j][1]}`;
-        ctx.fillStyle = `rgba(${rgb},1)`;
-        ctx.fillText(label, Math.min(x + 6, w - 90), ty);
-        ty += 12;
-      }
-    }
-  }
-  draw();
-}
-
 /* ---------- chart (scatter over time, one y axis, per-mark tooltip) ---------- */
 let chartPts = [];
 let chartScale = null;    // last render's { x, y, t0, t1, W, H, pads } for pointer math
@@ -402,39 +252,75 @@ function chartSvgX(clientX) {
   const vb = svg.viewBox.baseVal;
   return (clientX - rect.left) * (vb.width / rect.width);
 }
-function hideMainCrosshair() {
-  const svg = $("chart");
+/* Shared SVG crosshair (main chart + context growth, P3b): vertical line,
+   nearest-point dots per series, stacked value labels. view = { scale, series,
+   fmt } where series = [{ model, color, points: [{ ts, v }] }]. */
+function svgXFor(svgId, clientX) {
+  const svg = $(svgId);
+  const rect = svg.getBoundingClientRect();
+  const vb = svg.viewBox.baseVal;
+  return (clientX - rect.left) * (vb.width / rect.width);
+}
+function hideSvgCrosshair(svgId) {
+  const svg = $(svgId);
   const g = svg && svg.querySelector ? svg.querySelector(".crosshair") : null;
   if (g) g.style.display = "none";
 }
-function updateMainCrosshair(clientX) {
-  const svg = $("chart");
-  const g = svg && svg.querySelector ? svg.querySelector(".crosshair") : null;
-  if (!g || !chartScale) return;
-  const { x, y, t0, t1, W, H, padL, padR, padT, padB } = chartScale;
-  const sx = chartSvgX(clientX);
-  if (sx < padL - 4 || sx > W - padR + 4) { hideMainCrosshair(); return; }
+function svgCrosshairFrame(view, sx) {
+  const { y, t0, t1, W, H, padL, padR, padT, padB } = view.scale;
+  if (sx < padL - 4 || sx > W - padR + 4) return null;
   const ts = t0 + (sx - padL) / (W - padL - padR) * (t1 - t0);
   const tol = (t1 - t0) / 40;
-  let html = `<line x1="${sx.toFixed(1)}" y1="${padT}" x2="${sx.toFixed(1)}" y2="${H - padB}"/>`;
-  let ty = padT + 10, shown = 0;
-  for (const s of chartSeries) {
+  const rows = [];
+  for (const s of view.series) {
     let best = null, bestD = Infinity;
     for (const p of s.points) {
       const d = Math.abs(p.ts - ts);
       if (d < bestD) { bestD = d; best = p; }
     }
     if (!best || bestD > tol) continue;
-    html += `<circle cx="${sx.toFixed(1)}" cy="${y(best.v).toFixed(1)}" r="3.5" fill="${s.color}"/>`;
-    const endAnchor = sx > W - 200;
-    html += `<text x="${(endAnchor ? sx - 7 : sx + 7).toFixed(1)}" y="${ty}" text-anchor="${endAnchor ? "end" : "start"}">${esc(s.model.length > 24 ? s.model.slice(0, 23) + "…" : s.model)} · ${esc(fmt1(best.v))} ${esc(metricLabel[metric])}</text>`;
-    ty += 12;
-    shown++;
+    const name = s.model.length > 24 ? s.model.slice(0, 23) + "…" : s.model;
+    rows.push({ color: s.color, y: y(best.v), label: `${name} · ${view.fmt(best.v)}` });
   }
-  if (!shown) { g.style.display = "none"; return; }
-  html += `<text class="chtime" x="${sx.toFixed(1)}" y="${H - 4}" text-anchor="middle">${esc(fmtTick(ts))}</text>`;
+  if (!rows.length) return null;
+  return { ts, rows, H, padT, padB, W, sx };
+}
+function svgCrosshairRender(g, frame) {
+  if (!frame) { g.style.display = "none"; return; }
+  let html = `<line x1="${frame.sx.toFixed(1)}" y1="${frame.padT}" x2="${frame.sx.toFixed(1)}" y2="${frame.H - frame.padB}"/>`;
+  let ty = frame.padT + 10;
+  for (const row of frame.rows) {
+    const endAnchor = frame.sx > frame.W - 200;
+    html += `<circle cx="${frame.sx.toFixed(1)}" cy="${row.y.toFixed(1)}" r="3.5" fill="${row.color}"/>`
+      + `<text x="${(endAnchor ? frame.sx - 7 : frame.sx + 7).toFixed(1)}" y="${ty}" text-anchor="${endAnchor ? "end" : "start"}">${esc(row.label)}</text>`;
+    ty += 12;
+  }
+  html += `<text class="chtime" x="${frame.sx.toFixed(1)}" y="${frame.H - 4}" text-anchor="middle">${esc(fmtTick(frame.ts))}</text>`;
   g.innerHTML = html;
   g.style.display = "block";
+}
+function updateSvgCrosshair(svgId, view, clientX) {
+  if (!view || !view.scale) return;
+  const svg = $(svgId);
+  const g = svg && svg.querySelector ? svg.querySelector(".crosshair") : null;
+  if (!g) return;
+  svgCrosshairRender(g, svgCrosshairFrame(view, svgXFor(svgId, clientX)));
+}
+function attachSvgCrosshair(wrapId, svgId, getView) {
+  const wrap = $(wrapId);
+  if (!wrap || wrap.dataset.crosshairBound) return;
+  wrap.dataset.crosshairBound = "1";
+  wrap.addEventListener("pointermove", ev => {
+    if (ev.pointerType === "touch") return;
+    updateSvgCrosshair(svgId, getView(), ev.clientX);
+  });
+  wrap.addEventListener("pointerleave", ev => {
+    if (ev.pointerType !== "touch") hideSvgCrosshair(svgId);
+  });
+}
+function hideMainCrosshair() { hideSvgCrosshair("chart"); }
+function updateMainCrosshair(clientX) {
+  updateSvgCrosshair("chart", { scale: chartScale, series: chartSeries, fmt: v => `${fmt1(v)} ${metricLabel[metric]}` }, clientX);
 }
 let chartBrush = null;   // { x0, x1 } in viewBox units while dragging
 function updateBrushRect() {
@@ -610,84 +496,59 @@ function setVolumeHoverBin(point) {
 }
 attachChartInspector("volwrap", "voltip", () => volBins, renderVolumeTip, true, { onPoint: setVolumeHoverBin });
 
-/* ---------- host resources (cpu load + memory, line per host) ---------- */
-let hostCpuPts = [];
-let hostMemPts = [];
+/* ---------- host resources (P3a: per-host dual joint-hover canvases) ----------
+   The two static SVGs became one canvas per host carrying CPU + RAM with the
+   fleet's joint-hover component. Canvases are focusable with an aria-label
+   summary; latest values stay visible inline next to the host name. */
 function hostColor(h, hosts) { return `var(${HOSTSLOTS[hosts.indexOf(h) % HOSTSLOTS.length]})`; }
-function hostPointLabel(r, field) {
-  const value = field === "cpu_load" ? `${fmt1(r.cpu_load)} load` : `${fmt1(r.mem_used_gb)} GB`;
-  return `${r.host || "unknown host"}, ${value}, ${fmtTime(r.ts)}`;
-}
-function renderHostTip(point) {
-  const r = point.r;
-  return `<div class="t-model">${esc(r.host || "?")}</div>`
-    + `<div class="row"><span>${fmtTime(r.ts)}</span><b>${point.field === "cpu_load" ? "CPU load" : "Memory"}</b></div>`
-    + `<div class="row"><span>${point.field === "cpu_load" ? "load (1 min)" : "used"}</span><b>${point.field === "cpu_load" ? fmt1(r.cpu_load) : fmt1(r.mem_used_gb) + " GB"}</b></div>`
-    + (r.mem_total_gb ? `<div class="row"><span>total memory</span><b>${fmt1(r.mem_total_gb)} GB</b></div>` : "");
-}
-function renderHostLine(svgId, recs, field, hosts, pointStore) {
-  const svg = $(svgId);
-  const W = svg.clientWidth || 600, H = 105;
-  const [t0, t1] = curWin;
-  const vmax = Math.max(1, ...recs.map(r => r[field] || 0)) * 1.15;
-  const axes = makeAxes({
-    svg, W, H, pad: { l: 40, r: 10, t: 6, b: 16 }, x0: t0, x1: t1, ymax: vmax,
-    yticks: [1, 2].map(i => vmax * i/2),
-    fmtY: v => Math.round(v*10)/10,
-    fontSize: "10", yLabelDx: -6,
-  });
-  const { x, y } = axes;
-  let g = axes.g;
-  pointStore.length = 0;
-  // Downsample each host's series once — the same list drives both the mark
-  // count for the roving tabindex and the rendered polyline/points.
-  const seriesByHost = hosts.map(h => downsampleRecords(
-    recs.filter(r => r.host === h && r[field] != null).sort((a,b) => a.ts - b.ts),
-    SERIES_POINT_LIMIT,
-    [field]
-  ));
-  const markCount = seriesByHost.reduce((total, list) => total + list.length, 0);
-  const activeIndex = activeChartIndex(svgId, markCount);
-  hosts.forEach((h, hi) => {
-    const list = seriesByHost[hi];
-    if (!list.length) return;
-    const col = hostColor(h, hosts);
-    if (list.length > 1) {
-      g += `<polyline points="${list.map(r => `${x(r.ts).toFixed(1)},${y(r[field]).toFixed(1)}`).join(" ")}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>`;
-    }
-    for (const r of list) {
-      const cx = x(r.ts), cy = y(r[field]);
-      const index = pointStore.length;
-      pointStore.push({ cx, cy, r, field });
-      g += `<circle ${chartMarkAttributes(svgId, index, activeIndex, hostPointLabel(r, field), `host:${svgId}:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="3.5" fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>`;
-    }
-    const last = list[list.length - 1];
-    g += `<text x="${Math.min(x(last.ts)+6, W-8)}" y="${Math.max(y(last[field])-6, 10)}" text-anchor="${x(last.ts) > W-90 ? "end" : "start"}" font-size="10" fill="var(--ink-2)" paint-order="stroke" stroke="var(--surface-1)" stroke-width="3">${Math.round(last[field]*10)/10}</text>`;
-  });
-  if (!recs.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="11.5" fill="var(--ink-3)">no host samples yet</text>`;
-  const title = field === "cpu_load" ? "CPU load by host" : "Memory use by host";
-  const description = field === "cpu_load"
-    ? "One-minute CPU load over the selected time range, with one line per host."
-    : "Memory used in gigabytes over the selected time range, with one line per host.";
-  setSvgContent(svg, svgId, title, description, g);
-}
 function renderHosts(rs) {
-  const recs = downsampleRecords(
-    rs.filter(r => r.kind === "host_stats"),
-    SVG_POINT_LIMIT,
-    ["cpu_load", "mem_used_gb"]
-  );
-  const hosts = [...new Set(recs.map(r => r.host).filter(Boolean))].sort();
+  const recs = rs.filter(r => r.kind === "host_stats" && r.host);
+  const hosts = [...new Set(recs.map(r => r.host))].sort();
   $("hostlegend").innerHTML = hosts.map(h =>
     `<span class="hchip"><span class="hsw" style="background:${hostColor(h, hosts)}"></span>${esc(h)}</span>`).join("");
-  renderHostLine("cpuchart", recs, "cpu_load", hosts, hostCpuPts);
-  renderHostLine("memchart", recs, "mem_used_gb", hosts, hostMemPts);
+  const el = $("hostres");
+  if (!el) return;
+  if (!hosts.length) {
+    el.innerHTML = `<div class="empty">no host samples yet</div>`;
+    return;
+  }
+  const seriesByHost = new Map();
+  el.innerHTML = hosts.map(h => {
+    const pairs = [];
+    for (const r of recs) {
+      if (r.host !== h) continue;
+      if (r.cpu_load != null && r.mem_used_gb != null) pairs.push([r.ts, r.cpu_load, r.mem_used_gb]);
+    }
+    pairs.sort((a, b) => a[0] - b[0]);
+    const step = Math.max(1, Math.ceil(pairs.length / 120));
+    const sampled = pairs.filter((_, i) => i % step === 0);
+    seriesByHost.set(h, {
+      cpu: sampled.map(([t, v]) => [t, v]),
+      ram: sampled.map(([t, , v]) => [t, v]),
+    });
+    const lastRec = recs.filter(r => r.host === h).slice(-1)[0] || {};
+    const label = lastRec.cpu_load != null
+      ? `latest CPU ${fmt1(lastRec.cpu_load)} · RAM ${fmt1(lastRec.mem_used_gb)}/${fmt1(lastRec.mem_total_gb)} GB`
+      : "no samples in range";
+    return `<div class="hostres-row">
+      <div class="hostres-head"><span class="hchip"><span class="hsw" style="background:${hostColor(h, hosts)}"></span>${esc(h)}</span><span class="hostres-latest">${esc(label)}</span></div>
+      <canvas class="hostres-canvas" data-host="${esc(h)}" tabindex="0" role="img"
+        aria-label="${esc(`CPU load and memory used over the selected range for ${h}; ${label}`)}"></canvas>
+    </div>`;
+  }).join("");
+  for (const cv of el.querySelectorAll("canvas.hostres-canvas")) {
+    const series = seriesByHost.get(cv.dataset.host);
+    if (!series) continue;
+    canvasDualSparkline(cv,
+      { name: "CPU", color: "var(--s1)", data: series.cpu, fmt: v => fmt1(v) },
+      { name: "RAM", color: "var(--s2)", data: series.ram, fmt: v => `${fmt1(v)} GB` });
+  }
 }
-attachChartInspector("cpuwrap", "cputip", () => hostCpuPts, renderHostTip);
-attachChartInspector("memwrap", "memtip", () => hostMemPts, renderHostTip);
 
 /* ---------- context growth (input tokens per call, line per conversation) ---------- */
 let ctxPts = [];
+let ctxScale = null;
+let ctxSeries = [];
 function renderCtx(rs) {
   const svg = $("ctxchart");
   const W = svg.clientWidth || 600, H = 220;
@@ -716,22 +577,28 @@ function renderCtx(rs) {
     fmtX: fmtTick, fmtY: fmtTok, xLabelY: H - 5,
   });
   const { x, y } = axes;
+  ctxScale = { x, y, t0, t1, W, H, padL: 48, padR: 12, padT: 10, padB: 20 };
   let g = axes.g;
   ctxPts = [];
+  ctxSeries = [];
   renderedConvos.forEach(([root, list, ci]) => {
     const op = ci === 0 ? 0.95 : 0.45;  // newest conversation highlighted
     if (list.length > 1) {
       g += `<polyline points="${list.map(r => `${x(r.ts).toFixed(1)},${y(r.input_tokens).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--s1)" stroke-width="2" opacity="${op}" stroke-linejoin="round"/>`;
     }
+    const label = list.length ? shortSess(list[0].session_title || root) : shortSess(root);
+    ctxSeries.push({ model: label, color: "var(--s1)", points: list.map(r => ({ ts: r.ts, v: r.input_tokens, r })) });
     for (const r of list) {
       const cx = x(r.ts), cy = y(r.input_tokens);
       const index = ctxPts.length;
       ctxPts.push({ cx, cy, r });
-      const label = `${shortSess(r.session_title || r.session_id)}, ${fmtTok(r.input_tokens)} input tokens, ${fmtTime(r.ts)}, ${r.model || "unknown model"}`;
-      g += `<circle ${chartMarkAttributes("ctxchart", index, activeIndex, label, `context:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="3.5" fill="var(--s1)" opacity="${op}" stroke="var(--surface-1)" stroke-width="2"/>`;
+      const pointLabel = `${shortSess(r.session_title || r.session_id)}, ${fmtTok(r.input_tokens)} input tokens, ${fmtTime(r.ts)}, ${r.model || "unknown model"}`;
+      g += `<circle ${chartMarkAttributes("ctxchart", index, activeIndex, pointLabel, `context:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="3.5" fill="var(--s1)" opacity="${op}" stroke="var(--surface-1)" stroke-width="2"/>`;
     }
   });
   if (!pts.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no requests in range</text>`;
+  // P3b: crosshair overlay (pointer), keyboard stays with the inspector marks.
+  g += `<g class="crosshair" style="display:none" aria-hidden="true"></g>`;
   setSvgContent(
     svg, "ctxchart", "Context growth by conversation",
     "Input tokens per call over time, with one line per recent conversation.", g
@@ -743,7 +610,8 @@ attachChartInspector("ctxwrap", "ctxtip", () => ctxPts, best => {
     + `<div class="row"><span>${fmtTime(r.ts)}</span><b>${esc((r.model||"?").slice(0,26))}</b></div>`
     + `<div class="row"><span>input tokens</span><b>${fmtTok(r.input_tokens)}</b></div>`
     + `<div class="row"><span>output</span><b>${fmtTok(r.output_tokens)}</b></div>`;
-});
+}, false, { pointer: false });
+attachSvgCrosshair("ctxwrap", "ctxchart", () => ({ scale: ctxScale, series: ctxSeries, fmt: v => `${fmtTok(v)} in tok` }));
 
 /* ---------- efficiency scatter (duration vs output, log-x, tok/s guides) ---------- */
 let effPts = [];
@@ -802,6 +670,8 @@ function renderEff(rs) {
     const label = `${r.model || "unknown model"}, ${fmt1(r.duration_s)} seconds, ${fmtTok(r.output_tokens)} output tokens, ${fmt1(r.tps)} tokens per second`;
     g += `<circle ${chartMarkAttributes("effchart", index, activeIndex, label, `efficiency:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="4" fill="${colorFor(r.model)}" stroke="var(--surface-1)" stroke-width="2"/>`;
   }
+  // P3c: hover enlarges the nearest point with an inline readout (overlay).
+  g += `<g class="effhover" style="display:none" aria-hidden="true"></g>`;
   setSvgContent(
     svg, "effchart", "Request efficiency",
     "Request duration versus output tokens, colored by model, with constant tokens-per-second guide curves.", g
@@ -814,7 +684,49 @@ attachChartInspector("effwrap", "efftip", () => effPts, best => {
     + `<div class="row"><span>duration</span><b>${fmtDuration(r.duration_s)}</b></div>`
     + `<div class="row"><span>output</span><b>${fmtTok(r.output_tokens)}</b></div>`
     + (r.device ? `<div class="row"><span>served by</span><b>${esc(r.device)}</b></div>` : "");
-});
+}, false, { pointer: false });
+/* P3c: efficiency hover — nearest-point hit test, enlarged dot + inline
+   readout in the .effhover overlay (keyboard tips stay with the inspector). */
+let effHoverIndex = -1;
+function attachEffHover() {
+  const wrap = $("effwrap");
+  if (!wrap || wrap.dataset.effHoverBound) return;
+  wrap.dataset.effHoverBound = "1";
+  wrap.addEventListener("pointermove", ev => {
+    if (ev.pointerType === "touch") return;
+    const svg = $("effchart");
+    const g = svg && svg.querySelector ? svg.querySelector(".effhover") : null;
+    if (!g || !effPts.length) return;
+    const rect = svg.getBoundingClientRect();
+    const vb = svg.viewBox.baseVal;
+    const sx = (ev.clientX - rect.left) * (vb.width / rect.width);
+    const sy = (ev.clientY - rect.top) * (vb.height / rect.height);
+    let best = null, bestD = 30;
+    for (const p of effPts) {
+      const d = Math.hypot(p.cx - sx, p.cy - sy);
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    if (!best) {
+      effHoverIndex = -1;
+      g.style.display = "none";
+      return;
+    }
+    effHoverIndex = effPts.indexOf(best);
+    const r = best.r;
+    const name = (r.model || "?").length > 22 ? (r.model || "?").slice(0, 21) + "…" : (r.model || "?");
+    g.innerHTML = `<circle cx="${best.cx}" cy="${best.cy}" r="7" fill="${colorFor(r.model)}" stroke="var(--surface-1)" stroke-width="2"/>`
+      + `<text x="${Math.min(best.cx + 9, 470)}" y="${Math.max(best.cy - 8, 10)}" font-size="10.5" font-weight="600" fill="var(--ink-1)" paint-order="stroke" stroke="var(--surface-1)" stroke-width="3">${esc(name)} · ${esc(fmt1(r.tps))} tok/s · ${esc(fmtDuration(r.duration_s))}</text>`;
+    g.style.display = "block";
+  });
+  wrap.addEventListener("pointerleave", ev => {
+    if (ev.pointerType === "touch") return;
+    effHoverIndex = -1;
+    const svg = $("effchart");
+    const g = svg && svg.querySelector ? svg.querySelector(".effhover") : null;
+    if (g) g.style.display = "none";
+  });
+}
+attachEffHover();
 
 /* ---------- model stats strip under the speed chart (N2/N3/N12/N13) ----------
    Per model in the current window: request count, median t/s, p50/p95 duration,

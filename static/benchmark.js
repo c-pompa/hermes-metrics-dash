@@ -72,7 +72,22 @@
 
   /* R2: lead with Current — what's loaded now per usage × host, with the
      latest measurement and its age. Honest blanks where nothing was measured;
-     t/s per W renders only when a sample carries power_w. */
+     t/s per W renders only when a sample carries power_w.
+     P1: each row carries an inline interactive t/s sparkline built from that
+     usage+host's benchmark_samples history. */
+  function currentSparkSeries(row) {
+    const usage = row.usage || "loaded", host = row.host || "";
+    const pts = [];
+    for (const s of STATE.samples) {
+      if ((s.usage || "loaded") !== usage || (s.host || "") !== host) continue;
+      const tps = Number(s.tps);
+      if (!Number.isFinite(tps) || tps <= 0 || s.ts == null) continue;
+      pts.push([Number(s.ts), tps]);
+    }
+    pts.sort((a, b) => a[0] - b[0]);
+    const step = Math.max(1, Math.ceil(pts.length / 60));
+    return pts.filter((_, i) => i % step === 0);
+  }
   function renderCurrent() {
     const rows = STATE.current.slice().sort((a, b) => {
       const ua = USAGE_ORDER.indexOf(a.usage || "loaded");
@@ -88,11 +103,12 @@
       return;
     }
     const anyPower = rows.some((r) => r.power_w != null && Number(r.power_w) > 0);
-    const head = ["Usage", "Host", "Model", "Ctx", "∥", "GB", "Last t/s", "t/s per GB"]
+    const head = ["Usage", "Host", "Model", "Ctx", "∥", "GB", "Last t/s", "t/s trend", "t/s per GB"]
       .concat(anyPower ? ["t/s per W"] : [])
       .concat(["Measured"]);
     const now = Date.now() / 1000;
     let unmeasured = 0;
+    const sparkSeries = new Map();   // "usage\0host" -> [[ts, tps], ...]
     const body = rows.map((r) => {
       const gb = resourceGb(r);
       const tps = r.tps != null && Number(r.tps) > 0 ? Number(r.tps) : null;
@@ -102,6 +118,12 @@
       const usageCell = (r.usage || "loaded") === "loaded"
         ? `<i>${esc(r.usage || "loaded")}</i> <button type="button" class="bm-setusage" data-model="${esc(r.model || "")}" title="Classify ${esc(r.model || "this model")} into a usage role">set usage →</button>`
         : esc(r.usage);
+      const key = `${r.usage || "loaded"}\0${r.host || ""}`;
+      const series = currentSparkSeries(r);
+      sparkSeries.set(key, series);
+      const sparkCell = series.length >= 2
+        ? `<canvas class="bm-curspark" data-key="${esc(key)}" aria-hidden="true"></canvas>`
+        : `<span class="bm-nomeas">no measurements yet</span>`;
       return `<tr${stale ? ' class="bm-stale-row"' : ""}>
         <td>${usageCell}</td>
         <td>${esc(r.host || "?")}</td>
@@ -110,12 +132,20 @@
         <td>${r.parallel ?? "?"}</td>
         <td>${gb != null ? esc(gb) : "?"}</td>
         <td>${tps != null ? `<b>${esc(r.tps)}</b>` : "—"}</td>
+        <td class="bm-sparkcell">${sparkCell}</td>
         <td>${tps != null && gb ? fmtYield(tps / gb) : "—"}</td>
         ${anyPower ? `<td>${tps != null && Number(r.power_w) > 0 ? fmtYield(tps / Number(r.power_w)) : "—"}</td>` : ""}
         <td class="mono">${age != null ? esc(fmtAgo(Number(r.ts))) : "never"}${stale ? ' <span class="bm-stale">stale</span>' : ""}</td>
       </tr>`;
     }).join("");
     table.innerHTML = `<thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${body}</tbody>`;
+    for (const cv of table.querySelectorAll("canvas.bm-curspark")) {
+      const series = sparkSeries.get(cv.dataset.key) || [];
+      canvasSparkline(cv, series, "var(--s2)", {
+        median: median(series.map(p => p[1])),
+        fmt: v => `${fmt1(v)} t/s`,
+      });
+    }
     if (unmeasured > 0) {
       honest.hidden = false;
       honest.innerHTML = `<b>No measured t/s yet for ${unmeasured} of ${rows.length} setup${rows.length === 1 ? "" : "s"}.</b> t/s, yield, and per-GB figures populate only when real requests flow through a loaded model.`;
@@ -123,6 +153,51 @@
       honest.hidden = true;
       honest.innerHTML = "";
     }
+  }
+
+  /* P2: samples over time — yield per sample, colored by model, with the
+     shared crosshair + brush-zoom kit (drag zooms, double-click resets). */
+  function renderScatter() {
+    const cv = $("bmScatter");
+    if (!cv) return;
+    const meta = $("bmScatterMeta");
+    let pts = [];
+    for (const r of STATE.samples) {
+      const y = Number(r.yield);
+      if (!Number.isFinite(y) || y <= 0 || r.ts == null) continue;
+      pts.push({
+        t: Number(r.ts), y,
+        color: colorFor(r.model || "?"),
+        label: `${(r.model || "?").length > 26 ? (r.model || "?").slice(0, 25) + "…" : r.model || "?"} · yield ${fmtYield(y)} · ${r.host || "?"} · ${fmtAgo(Number(r.ts))}`,
+      });
+    }
+    pts.sort((a, b) => a.t - b.t);
+    const step = Math.max(1, Math.ceil(pts.length / 2000));
+    if (step > 1) pts = pts.filter((_, i) => i % step === 0);
+    if (!pts.length) {
+      const setup = canvasSetup(cv);
+      if (setup) setup[0].clearRect(0, 0, setup[1], setup[2]);
+      if (meta) meta.textContent = "no measured yields in this range — yield populates when real requests flow";
+      return;
+    }
+    const idleText = "hover for values · drag to zoom · double-click to reset";
+    if (meta && !meta.dataset.zoomed) meta.textContent = idleText;
+    canvasBrushScatter(cv, pts, {
+      fmtY: v => v.toFixed(1),
+      fmtX: v => fmtAgo(v),
+      onZoom: () => {
+        if (meta) {
+          meta.dataset.zoomed = "1";
+          meta.textContent = "zoomed — double-click to reset";
+        }
+      },
+      onReset: () => {
+        if (meta) {
+          delete meta.dataset.zoomed;
+          meta.textContent = idleText;
+        }
+      },
+    });
   }
 
   /* N11: classify a model out of the fallback "loaded" usage without SSH —
@@ -305,6 +380,7 @@
 
   function render() {
     renderCurrent();
+    renderScatter();
     renderCats();
     renderBest();
     renderTable();
@@ -462,4 +538,6 @@
       }
     },
   };
+  // Test/debug handle — the runtime suite drives these directly.
+  window.HermesBenchmark._internals = { STATE, renderCurrent, renderScatter };
 })();

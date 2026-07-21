@@ -11,7 +11,7 @@ const html = fs.readFileSync(htmlPath, "utf8");
 // The dashboard script was extracted from inline <script> into ordered
 // modules under static/; concatenate them in the page's load order to get
 // the same shared-scope program the inline script used to provide.
-const MODULE_ORDER = ["util.js", "state.js", "tips.js", "charts.js", "fleet.js", "filters.js", "envmode.js", "main.js"];
+const MODULE_ORDER = ["util.js", "benchmark.js", "state.js", "tips.js", "charts.js", "fleet.js", "filters.js", "envmode.js", "main.js"];
 const inlineSource = MODULE_ORDER
   .map((f) => fs.readFileSync(path.resolve(__dirname, "..", "static", f), "utf8"))
   .join("\n");
@@ -39,12 +39,23 @@ function element(overrides = {}) {
   const attributes = new Map();
   let textContent = "";
   let textWrites = 0;
-  return {
+  const el = {
     addEventListener(name, listener) {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(listener);
     },
-    classList: { add() {}, remove() {}, toggle() {} },
+    classList: {
+      add(...cs) { cs.forEach(c => el.__classes.add(c)); },
+      remove(...cs) { cs.forEach(c => el.__classes.delete(c)); },
+      toggle(c, force) {
+        const want = force === undefined ? !el.__classes.has(c) : Boolean(force);
+        if (want) el.__classes.add(c);
+        else el.__classes.delete(c);
+        return want;
+      },
+      contains(c) { return el.__classes.has(c); },
+    },
+    __classes: new Set(),
     children: [],
     clientWidth: 900,
     dataset: {},
@@ -103,6 +114,7 @@ function element(overrides = {}) {
     height: 150,
     ...overrides,
   };
+  return el;
 }
 
 function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
@@ -859,18 +871,18 @@ test("all interactive charts render focusable, labelled marks without extra data
 
 test("chart inspectors expose details on keyboard focus and touch pointer input", () => {
   const harness = createHarness();
-  const wrap = harness.elements.get("ctxwrap");
-  const tip = harness.elements.get("ctxtip");
+  const wrap = harness.elements.get("volwrap");
+  const tip = harness.elements.get("voltip");
   harness.run(`
-    ctxPts = [{
-      cx: 10, cy: 10,
-      r: { id: 7, ts: 10, kind: "api", model: "gemma", session_id: "root", input_tokens: 100, output_tokens: 50 }
+    volBins = [{
+      cx: 10, cy: 10, t: 10, binSec: 60, binIndex: 0,
+      parts: [["gemma", 100]], total: 100
     }];
   `);
 
   wrap.emit("focusin", { target: element({ dataset: { pointIndex: "0" } }) });
   assert.equal(tip.style.display, "block");
-  assert.match(tip.innerHTML, /input tokens/i);
+  assert.match(tip.innerHTML, /gemma/);
 
   tip.style.display = "none";
   wrap.emit("pointerdown", {
@@ -1444,4 +1456,153 @@ test("volume bins render as isolatable groups and model stats show latency whisk
   const stats = harness.run('$("modelstats").innerHTML');
   assert.match(stats, /class="latplot"/, "latency dot-whisker rendered");
   assert.match(stats, /<circle[^>]+r="3.5" fill=/, "p50 dot present");
+});
+
+/* ---------- ops-sections pass (P1–P6) ---------- */
+
+test("P1: benchmark Current rows carry inline t/s sparklines and honest unmeasured states", () => {
+  const harness = createHarness();
+  harness.run(`
+    (() => {
+      const b = window.HermesBenchmark._internals;
+      b.STATE.current = [
+        { usage: "aggregator", host: "mini", model: "m-one", ctx_k: 64, parallel: 1, model_gb: 19.8, tps: 45.4, ts: 100, yield: 2.29 },
+        { usage: "loaded", host: "mini", model: "m-two", ts: 90 }
+      ];
+      b.STATE.samples = [
+        { usage: "aggregator", host: "mini", model: "m-one", tps: 40, ts: 10, yield: 2.0 },
+        { usage: "aggregator", host: "mini", model: "m-one", tps: 45.4, ts: 100, yield: 2.29 }
+      ];
+      b.renderCurrent();
+    })()
+  `);
+  const output = harness.run('$("bmCurrentTable").innerHTML');
+
+  assert.match(output, /class="bm-curspark"/, "sparkline canvas in the measured row");
+  assert.match(output, /no measurements yet/, "unmeasured row gets the honest state");
+  assert.match(output, /bm-setusage/, "set-usage affordance intact on the fallback row");
+});
+
+test("P2: samples scatter brushes a new domain and double-click resets", () => {
+  const harness = createHarness();
+  harness.context.samplePts = [
+    { t: 0, y: 1.0, color: "#111111", label: "a" },
+    { t: 25, y: 2.0, color: "#111111", label: "b" },
+    { t: 50, y: 1.5, color: "#111111", label: "c" },
+    { t: 75, y: 2.2, color: "#111111", label: "d" },
+    { t: 100, y: 1.2, color: "#111111", label: "e" },
+  ];
+  harness.run('canvasBrushScatter($("bmScatter"), samplePts, {})');
+  const cv = harness.elements.get("bmScatter");
+
+  assert.equal(harness.run('$("bmScatter")._brushScatter.domain'), null);
+  cv.emit("pointerdown", { clientX: 100, pointerId: 1, pointerType: "mouse", button: 0, preventDefault() {} });
+  cv.emit("pointermove", { clientX: 500, pointerType: "mouse" });
+  cv.emit("pointerup", { clientX: 500, pointerType: "mouse" });
+
+  const domain = Array.from(harness.run('$("bmScatter")._brushScatter.domain') || []);
+  assert.equal(domain.length, 2, "brush committed a zoom domain");
+  assert.ok(domain[0] > 3 && domain[0] < 15, `domain start ≈ 7.7, got ${domain[0]}`);
+  assert.ok(domain[1] > 48 && domain[1] < 62, `domain end ≈ 54, got ${domain[1]}`);
+
+  cv.emit("dblclick");
+  assert.equal(harness.run('$("bmScatter")._brushScatter.domain'), null, "double-click resets the domain");
+});
+
+test("P3a: host resources render a dual joint-hover canvas per host", () => {
+  const harness = createHarness();
+  harness.run(`
+    (() => {
+      const now = Date.now()/1000;
+      curWin = [now - 3600, now + 60];
+      getWindow = () => curWin;
+      telemetry = [
+        { id: 1, ts: now - 40, kind: "host_stats", host: "mini", cpu_load: 1.0, mem_used_gb: 9, mem_total_gb: 32 },
+        { id: 2, ts: now - 10, kind: "host_stats", host: "mini", cpu_load: 1.5, mem_used_gb: 10, mem_total_gb: 32 },
+        { id: 3, ts: now - 20, kind: "host_stats", host: "mbp", cpu_load: 0.5, mem_used_gb: 17, mem_total_gb: 24 },
+        { id: 4, ts: now - 5, kind: "host_stats", host: "mbp", cpu_load: 0.8, mem_used_gb: 17.1, mem_total_gb: 24 }
+      ];
+      renderHosts(filteredTelemetry());
+    })()
+  `);
+  const output = harness.run('$("hostres").innerHTML');
+
+  assert.equal((output.match(/class="hostres-canvas"/g) || []).length, 2, "one canvas per host");
+  assert.match(output, /aria-label="CPU load and memory used[^"]*mini/);
+  assert.match(output, /latest CPU 1\.5 · RAM 10\.0\/32\.0 GB/);
+});
+
+test("P5: waterfall turns show summary chips and rows isolate on hover", () => {
+  const harness = createHarness();
+  harness.run(`
+    renderWaterfall([
+      { id: 1, kind: "moa_turn", session_id: "root", session_title: "Deploy", model: "test", ts: 10, duration_s: 125, output_tokens: 1100 },
+      { id: 2, kind: "moa_ref", parent_session_id: "root", session_id: "c1", model: "gemma", ts: 12, duration_s: 44.1, tps: 10, output_tokens: 20 },
+      { id: 3, kind: "moa_ref", parent_session_id: "root", session_id: "c2", model: "qwen", ts: 12, duration_s: 20, tps: 5 },
+      { id: 4, kind: "moa_agg", parent_session_id: "root", session_id: "c3", model: "agg", ts: 60, duration_s: 10 }
+    ]);
+  `);
+  const output = harness.run('$("waterfall").innerHTML');
+
+  assert.match(output, /fan-out <b>44\.1s<\/b>/, "fan-out chip = slowest proposer");
+  assert.match(output, /agg est <b>~1m 20\.9s<\/b>/, "aggregation estimate chip");
+  assert.match(output, /out <b>1\.1k<\/b>/, "output tokens chip");
+  assert.match(output, /total <b>2m 5\.0s<\/b>/, "total chip");
+  assert.ok(harness.elements.get("moaspark").getContext().__calls.length > 0,
+    "P5a turn-latency sparkline drew");
+
+  const wrap = harness.elements.get("waterfall");
+  const turn = element();
+  const row = element();
+  row.closest = sel => (sel === ".wturn" ? turn : null);
+  wrap.emit("pointerover", { target: { closest: sel => (sel === ".wrow" ? row : null) } });
+  assert.ok(turn.classList.contains("has-hover"), "turn gets the dimming class");
+  assert.ok(row.classList.contains("hover"), "row gets the highlight class");
+  assert.equal(row.style.background, "var(--grid)");
+
+  wrap.emit("pointerleave");
+  assert.ok(!turn.classList.contains("has-hover"), "hover clears on leave");
+  assert.ok(!row.classList.contains("hover"));
+});
+
+test("P6: variance rows gain a p25–p75 box and click-to-filter gesture", () => {
+  const harness = createHarness();
+  harness.run(`
+    metric = "tps";
+    renderVariance([
+      { id: 1, ts: 1, kind: "api", model: "gemma", tps: 10 },
+      { id: 2, ts: 2, kind: "api", model: "gemma", tps: 20 },
+      { id: 3, ts: 3, kind: "api", model: "gemma", tps: 30 },
+      { id: 4, ts: 4, kind: "api", model: "gemma", tps: 40 }
+    ]);
+  `);
+  const output = harness.run('$("variance").innerHTML');
+
+  assert.match(output, /class="vbox"/, "p25–p75 box layer present");
+  assert.match(output, /data-model="gemma"/, "row carries the model for click-to-filter");
+
+  const variance = harness.elements.get("variance");
+  const row = { dataset: { model: "gemma", tipScope: "variance", vmin: "10", vmed: "25", vmax: "40", vlast: "40" }, closest: () => null };
+  variance.emit("click", { target: { closest: () => row } });
+  assert.equal(harness.run("modelFilter"), "gemma");
+  variance.emit("click", { target: { closest: () => row } });
+  assert.equal(harness.run("modelFilter"), null, "second click toggles the filter off");
+});
+
+test("P4: conversation cards carry a per-conversation t/s sparkline", () => {
+  const harness = createHarness();
+  harness.run(`
+    curWin = [0, 1000];
+    renderConvos([
+      { id: 1, ts: 100, kind: "api", model: "gemma", tps: 10, session_id: "root-1", session_title: "Deploy", host: "mini" },
+      { id: 2, ts: 200, kind: "api", model: "gemma", tps: 12, session_id: "root-1", session_title: "Deploy", host: "mini" },
+      { id: 3, ts: 300, kind: "api", model: "gemma", tps: 14, session_id: "root-1", session_title: "Deploy", host: "mini" }
+    ]);
+  `);
+  const output = harness.run('$("convos").innerHTML');
+
+  assert.match(output, /class="convospark" data-root="root-1"/, "sparkline canvas in the conversation card");
+
+  harness.run('renderConvos([{ id: 9, ts: 100, kind: "error", model: "gemma", session_id: "root-2", host: "mini" }])');
+  assert.doesNotMatch(harness.run('$("convos").innerHTML'), /convospark/, "no sparkline without a t/s series");
 });

@@ -143,7 +143,21 @@ function associateMoARecords(turns, refs) {
 }
 function renderWaterfall(rs) {
   const turns = rs.filter(r => r.kind === "moa_turn" && r.duration_s > 0);
-  if (!turns.length) { $("waterfall").innerHTML = '<div class="empty">no MoA turns in range</div>'; return; }
+  const spark = $("moaspark");
+  if (!turns.length) {
+    $("waterfall").innerHTML = '<div class="empty">no MoA turns in range</div>';
+    if (spark) spark.style.display = "none";   // P5 UI appears only with data
+    return;
+  }
+  // P5a: per-turn total-duration sparkline above the turns (last 14 turns).
+  if (spark) {
+    spark.style.display = "";
+    const series = turns.slice(-14).sort((a, b) => a.ts - b.ts).map(t => [t.ts, t.duration_s]);
+    canvasSparkline(spark, series, "var(--s5)", {
+      median: median(series.map(p => p[1])),
+      fmt: v => fmtDuration(v),
+    });
+  }
   const refs = rs.filter(r => (r.kind === "moa_ref" || r.kind === "moa_agg"));
   // Index candidates by conversation root and binary-search nearest time.
   const byTurn = associateMoARecords(turns, refs);
@@ -170,15 +184,43 @@ function renderWaterfall(rs) {
         <div class="wtrack"><div class="wbar" style="left:${(maxRef/total*100).toFixed(1)}%;width:${(aggDur/total*100).toFixed(1)}%;background:${colorFor(aggModel)}"></div></div>
         <div class="wval">~${fmtDuration(aggDur)} · ${fmtTok(t.output_tokens)} out</div>
       </div>`;
+    // P5c: turn-head summary chips — fan-out (slowest proposer), aggregation
+    // estimate, output tokens, total wall time.
+    const chips = `<span class="wchip">fan-out <b>${fmtDuration(maxRef)}</b></span>`
+      + `<span class="wchip">agg est <b>~${fmtDuration(aggDur)}</b></span>`
+      + `<span class="wchip">out <b>${fmtTok(t.output_tokens)}</b></span>`
+      + `<span class="wchip">total <b>${fmtDuration(total)}</b></span>`;
     return `<div class="wturn">
       <div class="whead tip-target" data-tip-scope="waterfall-turn" data-tip-title="${esc(shortSess(t.session_title || t.session_id))}"
         data-tip-time="${esc(fmtTime(t.ts))}" data-tip-preset="${esc(t.model||"?")}" data-tip-duration="${Number(total) || 0}">
         <b>${esc(shortSess(t.session_title || t.session_id))}</b>
-        <span>${fmtTime(t.ts)} · preset ${esc(t.model||"?")} · total <b>${fmtDuration(total)}</b></span></div>
+        <span>${fmtTime(t.ts)} · preset ${esc(t.model||"?")}</span>${chips}</div>
       ${rows}${aggRow}
     </div>`;
   }).join("");
 }
+/* P5b: hovering a waterfall row isolates the call — siblings in that turn
+   dim (CSS classes), the row highlights. Tooltips are untouched. */
+let waterfallHover = null;
+function clearWaterfallHover() {
+  if (!waterfallHover) return;
+  waterfallHover.turn.classList.remove("has-hover");
+  waterfallHover.row.classList.remove("hover");
+  waterfallHover.row.style.background = "";
+  waterfallHover = null;
+}
+$("waterfall").addEventListener("pointerover", ev => {
+  const row = ev.target && ev.target.closest ? ev.target.closest(".wrow") : null;
+  const turn = row && row.closest ? row.closest(".wturn") : null;
+  if (waterfallHover && waterfallHover.row === row) return;
+  clearWaterfallHover();
+  if (!row || !turn) return;
+  waterfallHover = { turn, row };
+  turn.classList.add("has-hover");
+  row.classList.add("hover");
+  row.style.background = "var(--grid)";
+});
+$("waterfall").addEventListener("pointerleave", clearWaterfallHover);
 
 /* ---------- live pool strip (which models are loaded right now, and where) ---------- */
 function loadedNow(rs) {
@@ -206,10 +248,11 @@ function renderPool(rs) {
       `<button class="chip mchip${m === modelFilter ? " active" : ""}" type="button" data-model="${esc(m)}" ${focusKeyAttribute("pool-model", m)} aria-pressed="${m === modelFilter}"><span class="msw" style="background:${colorFor(m)}"></span>${esc(m)}${d ? ` <span class="pool-dev">@ ${esc(d)}</span>` : ""}</button>`).join("");
 }
 
-/* ---------- per-model variance (range band · median tick · latest dot) ---------- */
+/* ---------- per-model variance (range band · p25–p75 box · median tick · latest dot) ---------- */
+const varianceStatsHtml = new Map();   // model -> default .vstats html (restored on hover-out)
 function renderVariance(rs) {
   const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0);
-  $("vartitle").textContent = `${metricLabel[metric]} — min–max band, | median, ● latest call`;
+  $("vartitle").textContent = `${metricLabel[metric]} — min–max band, box p25–p75, | median, ● latest call`;
   const byModel = new Map();
   for (const r of pts) {
     const key = r.model || "?";
@@ -221,26 +264,62 @@ function renderVariance(rs) {
     list.sort((a,b) => a.ts - b.ts);
     const vals = list.map(r => r[metric]);
     return { m, n: vals.length, min: Math.min(...vals), max: Math.max(...vals),
+             p25: quantile(vals, 0.25), p75: quantile(vals, 0.75),
              med: median(vals), last: vals[vals.length - 1] };
   }).sort((a,b) => b.med - a.med).slice(0, 12);
   const gmax = Math.max(...stats.map(s => s.max)) * 1.04 || 1;
   const pc = v => (v / gmax * 100).toFixed(2) + "%";
   const fmtV = metric === "output_tokens" ? fmtTok : metric === "duration_s" ? fmtDuration : fmt1;
   const pool = loadedNow(filteredTelemetry());
-  $("variance").innerHTML = stats.map(s => `
-    <div class="vrow tip-target"${pool.size && !pool.has(s.m) ? ' style="opacity:.55"' : ""}
+  varianceStatsHtml.clear();
+  $("variance").innerHTML = stats.map(s => {
+    const defaultStats = `last <b>${fmtV(s.last)}</b> · med ${fmtV(s.med)} · ${fmtV(s.min)}–${fmtV(s.max)} · n ${s.n}`;
+    varianceStatsHtml.set(s.m, defaultStats);
+    const box = s.p75 > s.p25
+      ? `<div class="vbox" style="left:${pc(s.p25)};width:${((s.p75 - s.p25) / gmax * 100).toFixed(2)};background:color-mix(in srgb, ${colorFor(s.m)} 18%, transparent);border-color:color-mix(in srgb, ${colorFor(s.m)} 45%, transparent)"></div>`
+      : "";
+    return `
+    <div class="vrow tip-target" data-model="${esc(s.m)}"${pool.size && !pool.has(s.m) ? ' style="opacity:.55"' : ""}
       data-tip-scope="variance" data-tip-model="${esc(s.m)}" data-tip-metric="${esc(metricLabel[metric])}" data-tip-metric-kind="${esc(metric)}"
       data-tip-last="${Number(s.last) || 0}" data-tip-med="${Number(s.med) || 0}" data-tip-min="${Number(s.min) || 0}" data-tip-max="${Number(s.max) || 0}" data-tip-n="${Number(s.n) || 0}"
+      data-vmin="${Number(s.min) || 0}" data-vmed="${Number(s.med) || 0}" data-vmax="${Number(s.max) || 0}" data-vlast="${Number(s.last) || 0}"
       data-tip-loaded="${pool.has(s.m) ? esc(pool.get(s.m) || "?") : ""}" data-tip-pool-active="${pool.size ? "1" : "0"}">
       <button class="vname" type="button" data-model="${esc(s.m)}" ${focusKeyAttribute("variance-model", s.m)} aria-pressed="${s.m === modelFilter}" aria-label="Filter by model ${esc(s.m)}"><span class="msw" style="background:${colorFor(s.m)}"></span>${esc(s.m)}${pool.has(s.m) ? "" : pool.size ? ' <span class="chip" style="font-size:9.5px">unloaded</span>' : ""}</button>
       <div class="vtrack">
         <div class="vband" style="left:${pc(s.min)};width:${(Math.max(s.max - s.min, 0) / gmax * 100).toFixed(2)}%"></div>
+        ${box}
         <div class="vtick" style="left:${pc(s.med)}"></div>
         <div class="vdot" style="left:${pc(s.last)};background:${colorFor(s.m)}"></div>
       </div>
-      <div class="vstats">last <b>${fmtV(s.last)}</b> · med ${fmtV(s.med)} · ${fmtV(s.min)}–${fmtV(s.max)} · n ${s.n}</div>
-    </div>`).join("");
+      <div class="vstats">${defaultStats}</div>
+    </div>`;
+  }).join("");
 }
+/* P6: hovering a variance row highlights it and prints the exact
+   min/median/max/latest inline; the default stats restore on leave. */
+let varianceHoverRow = null;
+function clearVarianceHover() {
+  if (!varianceHoverRow) return;
+  const { row } = varianceHoverRow;
+  row.classList.remove("hover");
+  const statsEl = row.querySelector(".vstats");
+  if (statsEl) statsEl.innerHTML = varianceStatsHtml.get(row.dataset.model) || "";
+  varianceHoverRow = null;
+}
+$("variance").addEventListener("pointerover", ev => {
+  const row = ev.target && ev.target.closest ? ev.target.closest(".vrow") : null;
+  if (varianceHoverRow && varianceHoverRow.row === row) return;
+  clearVarianceHover();
+  if (!row || !row.dataset || row.dataset.tipScope !== "variance") return;
+  varianceHoverRow = { row };
+  row.classList.add("hover");
+  const statsEl = row.querySelector(".vstats");
+  if (statsEl) {
+    const fmtV = metric === "output_tokens" ? fmtTok : metric === "duration_s" ? fmtDuration : fmt1;
+    statsEl.textContent = `min ${fmtV(Number(row.dataset.vmin))} · med ${fmtV(Number(row.dataset.vmed))} · max ${fmtV(Number(row.dataset.vmax))} · last ${fmtV(Number(row.dataset.vlast))}`;
+  }
+});
+$("variance").addEventListener("pointerleave", clearVarianceHover);
 
 /* ---------- conversations ---------- */
 const openConvos = new Set();
@@ -271,6 +350,7 @@ function renderConvos(rs) {
   const roots = [...byRoot.entries()].sort((a,b) => Math.max(...b[1].map(r=>r.ts)) - Math.max(...a[1].map(r=>r.ts)));
   if (!roots.length) { $("convos").innerHTML = '<div class="empty">no conversations in range</div>'; return; }
   let html = "";
+  const convoSeries = new Map();   // root -> { series, color } for P4 sparklines
   for (const [root, rl] of roots.slice(0, 40)) {
     const { title, suffix } = convoLabel(rl, root);
     const host = [...new Set(rl.map(r => r.host).filter(Boolean))].join(", ");
@@ -317,6 +397,21 @@ function renderConvos(rs) {
     const outSum = [...byModelOut.values()].reduce((a,v) => a+v, 0);
     const strip = outSum > 0 ? `<div class="cbar">` + [...byModelOut.entries()].sort((a,b) => b[1]-a[1]).map(([m, v]) =>
       `<span style="width:${(v/outSum*100).toFixed(2)}%;background:${colorFor(m)}" title="${esc(m)}: ${fmtTok(v)} out (${Math.round(v/outSum*100)}%)"></span>`).join("") + `</div>` : "";
+    // P4: per-conversation t/s sparkline from this root's request records,
+    // colored by the conversation's dominant model.
+    const tpsPts = [];
+    for (const r of rl) {
+      if (!["api","moa_turn","moa_ref"].includes(r.kind) || !(r.tps > 0)) continue;
+      tpsPts.push([r.ts, r.tps]);
+    }
+    tpsPts.sort((a, b) => a[0] - b[0]);
+    const topModel = outSum > 0 ? [...byModelOut.entries()].sort((a, b) => b[1] - a[1])[0][0] : "?";
+    let sparkHtml = "";
+    if (tpsPts.length >= 2) {
+      const step = Math.max(1, Math.ceil(tpsPts.length / 60));
+      convoSeries.set(root, { series: tpsPts.filter((_, i) => i % step === 0), color: colorFor(topModel) });
+      sparkHtml = `<canvas class="convospark" data-root="${esc(root)}" aria-hidden="true"></canvas>`;
+    }
     const focused = convoFilter && convoFilter.root === root;
     html += `<div class="convo${focused ? " focused" : ""}">
       <div class="convo-controls">
@@ -327,6 +422,7 @@ function renderConvos(rs) {
         </button>
         <button class="chip focusbtn${focused ? " active" : ""}" type="button" data-root="${esc(root)}" data-label="${esc(title)}" ${focusKeyAttribute("convo-focus", root)} aria-pressed="${focused}">${focused ? "focused ✕" : "focus"}</button>
       </div>
+      ${sparkHtml}
       ${strip}
       ${open ? `<div class="scroll-x"><table>
         <thead><tr><th>agent / model</th><th>kind</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">med duration</th><th class="num">med tok/s</th></tr></thead>
@@ -334,6 +430,10 @@ function renderConvos(rs) {
     </div>`;
   }
   $("convos").innerHTML = html;
+  for (const cv of $("convos").querySelectorAll("canvas.convospark")) {
+    const entry = convoSeries.get(cv.dataset.root);
+    if (entry) canvasSparkline(cv, entry.series, entry.color, { fmt: v => `${fmt1(v)} t/s` });
+  }
 }
 // One delegated listener for the whole conversation list (survives re-renders).
 $("convos").addEventListener("click", ev => {

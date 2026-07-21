@@ -51,7 +51,7 @@ test("dynamic clickable content uses controls or complete keyboard behavior", ()
 });
 
 test("every SVG chart has a meaningful title and description contract", () => {
-  for (const id of ["chart", "volchart", "cpuchart", "memchart", "ctxchart", "effchart"]) {
+  for (const id of ["chart", "volchart", "ctxchart", "effchart"]) {
     assert.match(
       html,
       new RegExp(`<svg[^>]+id="${id}"[^>]+role="(?:img|group)"[^>]+aria-labelledby="${id}-title ${id}-desc"`)
