@@ -47,6 +47,15 @@ setups by **resource yield** (`t/s ÷ (resource_GB × parallel)`), grouped by us
 
 See `docs/superpowers/specs/2026-07-13-infra-benchmark-design.md`.
 
+## Desktop plugin
+
+`desktop-plugin/` — a Hermes desktop app disk plugin that surfaces this
+dashboard inside the app: a statusbar chip with rolling t/s plus a `metrics`
+pane with per-model stats. One file, no build step:
+
+    cd desktop-plugin && ./install.sh http://YOUR_DASHBOARD_HOST:8899
+
+See `desktop-plugin/README.md` for manual install and configuration.
 
 ## Hermes-side configuration (both machines)
 
