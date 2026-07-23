@@ -658,10 +658,63 @@ function renderOpenDiagnostics(rs) {
     if (detail.open) renderDiagnostic(detail, rs);
   }
 }
+const diagnosticUserToggled = new Set();  // sections the user manually toggled this session
 for (const detail of diagnosticElements) {
+  const chip = document.createElement("span");
+  chip.className = "diagsum";
+  detail.querySelector("summary").appendChild(chip);
   detail.addEventListener("toggle", () => {
     if (detail.open) renderDiagnostic(detail, filteredRecords());
   });
+  detail.querySelector("summary").addEventListener("click", () => {
+    diagnosticUserToggled.add(detail.dataset.diagnostic);
+  });
+}
+function diagnosticSummary(name, rs, telemetry) {
+  const reqs = rs.filter(r => ["api", "moa_turn", "moa_ref"].includes(r.kind));
+  switch (name) {
+    case "pool": {
+      const n = loadedNow(telemetry).size;
+      return n ? [`${n} loaded`, true] : ["none loaded", false];
+    }
+    case "moa": {
+      const n = rs.filter(r => r.kind === "moa_turn").length;
+      return n ? [`${n} turns`, true] : ["no turns", false];
+    }
+    case "host": {
+      const hosts = new Set(telemetry.filter(r => r.kind === "host_stats").map(r => r.host));
+      return hosts.size ? [`${hosts.size} hosts`, true] : ["no stats", false];
+    }
+    case "context":
+    case "efficiency":
+      return reqs.length ? [`${reqs.length} calls`, true] : ["no calls", false];
+    case "variance": {
+      const models = new Set(reqs.map(r => r.model).filter(Boolean));
+      return models.size ? [`${models.size} models`, true] : ["no calls", false];
+    }
+    case "conversations": {
+      const roots = new Set(reqs.map(r => rootOf(r)).filter(Boolean));
+      return roots.size ? [`${roots.size} convos`, true] : ["no convos", false];
+    }
+  }
+  return ["", false];
+}
+// Keep diagnostic summary chips current, and auto-open sections that have
+// data so they're discoverable (until the user toggles them manually).
+function refreshDiagnosticSummaries(rs) {
+  const telemetry = filteredTelemetry();
+  for (const detail of diagnosticElements) {
+    const name = detail.dataset.diagnostic;
+    const [text, hasData] = diagnosticSummary(name, rs, telemetry);
+    const chip = detail.querySelector(".diagsum");
+    if (chip) {
+      chip.textContent = text;
+      chip.classList.toggle("has-data", hasData);
+    }
+    if (hasData && !detail.open && !diagnosticUserToggled.has(name)) {
+      detail.open = true;  // toggle listener renders the section
+    }
+  }
 }
 function renderAll() {
   const focusKey = captureFocusKey();
@@ -676,6 +729,7 @@ function renderAll() {
   renderErrors(rs);
   renderFeed(rs);
   renderOpenDiagnostics(rs);
+  refreshDiagnosticSummaries(rs);
   renderOpsFooter();
   writeHashState();
   restoreFocusKey(focusKey);

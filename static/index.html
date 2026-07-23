@@ -154,7 +154,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   background: var(--surface-1); border: 1px solid var(--ring); border-radius: var(--radius);
   margin-bottom: 10px; overflow: clip; box-shadow: var(--card-shadow);
 }
-.diagnostic > summary { cursor: pointer; padding: 11px 14px; font-weight: 600; color: var(--ink-2); }
+.diagnostic > summary { cursor: pointer; padding: 11px 14px; font-weight: 600; color: var(--ink-2); display: flex; align-items: baseline; }
+.diagnostic > summary .diagsum { margin-left: auto; font-weight: 400; font-size: var(--fs-xs); color: var(--ink-3); border: 1px solid var(--ring); border-radius: 999px; padding: 1px 8px; }
+.diagnostic > summary .diagsum.has-data { color: var(--s2); border-color: color-mix(in srgb, var(--s2) 40%, var(--ring)); }
 .diagnostic > .diagnostic-body { padding: 2px 14px 14px; }
 .diagnostic .card { border: 0; padding: 0; margin: 0; border-radius: 0; }
 #legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--ink-2); font-weight: 400; }

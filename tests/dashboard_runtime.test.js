@@ -34,6 +34,26 @@ function response(records) {
   };
 }
 
+function findIn(root, sel) {
+  const match = (node) => {
+    if (sel.startsWith(".")) {
+      const cls = sel.slice(1);
+      return (node.className || "").split(/\s+/).includes(cls) || Boolean(node.__classes?.has(cls));
+    }
+    if (sel.startsWith("#")) return node.id === sel.slice(1);
+    return (node.tagName || "").toLowerCase() === sel.toLowerCase();
+  };
+  const walk = (node) => {
+    for (const child of node.children || []) {
+      if (match(child)) return child;
+      const hit = walk(child);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return walk(root);
+}
+
 function element(overrides = {}) {
   const listeners = new Map();
   const attributes = new Map();
@@ -102,7 +122,8 @@ function element(overrides = {}) {
       return textWrites;
     },
     open: false,
-    querySelector: () => element(),
+    appendChild(child) { el.children.push(child); return child; },
+    querySelector(sel) { return findIn(el, sel) || element(); },
     querySelectorAll: () => [],
     setAttribute(name, value) {
       attributes.set(name, String(value));
@@ -121,10 +142,28 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
   const elements = new Map();
   const focusTargets = [];
   const diagnostics = new Map(
-    ["pool", "moa", "host", "context", "efficiency", "variance", "conversations"].map(name => [
-      name,
-      element({ dataset: { diagnostic: name }, open: Boolean(diagnosticState[name]) }),
-    ])
+    ["pool", "moa", "host", "context", "efficiency", "variance", "conversations"].map(name => {
+      const summary = element({ tagName: "SUMMARY" });
+      const detail = element({
+        dataset: { diagnostic: name },
+        open: Boolean(diagnosticState[name]),
+        children: [summary],
+      });
+      // Keep open assignment observable for auto-open tests (real <details>
+      // fire "toggle" when .open flips; the harness mirrors that).
+      let openVal = Boolean(diagnosticState[name]);
+      Object.defineProperty(detail, "open", {
+        get() { return openVal; },
+        set(v) {
+          const next = Boolean(v);
+          if (next === openVal) return;
+          openVal = next;
+          detail.emit("toggle");
+        },
+        configurable: true,
+      });
+      return [name, detail];
+    })
   );
   const fetches = [];
   const eventSources = [];
@@ -156,6 +195,7 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
     activeElement: null,
     body,
     documentElement: element({ dataset: {} }),
+    createElement: (tag) => element({ tagName: tag }),
     addEventListener(name, listener) {
       if (!documentListeners.has(name)) documentListeners.set(name, []);
       documentListeners.get(name).push(listener);
@@ -660,10 +700,44 @@ test("collapsed diagnostics render lazily with stable toggle listeners and persi
   assert.equal(moa.listenerCount("toggle"), 1);
 
   moa.open = true;
-  moa.emit("toggle");
   assert.match(harness.run('$("waterfall").innerHTML'), /no MoA turns/i);
   harness.run("renderOpenDiagnostics([])");
   assert.equal(moa.open, true);
+});
+
+test("diagnostic chips summarize data and auto-open sections until user toggles", () => {
+  const harness = createHarness({ diagnosticState: { pool: true } });
+  const host = harness.diagnostics.get("host");
+  const convos = harness.diagnostics.get("conversations");
+  const moa = harness.diagnostics.get("moa");
+
+  assert.ok(host.querySelector(".diagsum"), "chip injected at boot");
+  assert.equal(host.open, false);
+
+  harness.run(`
+    const now = Date.now() / 1000;
+    curWin = [now - 3600, now + 60];
+    getWindow = () => curWin;
+    records.length = 0;
+    telemetry.length = 0;
+    appendLiveRecord({ id: 1, ts: now - 10, kind: "host_stats", host: "mbp", cpu: 12, mem: 40 });
+    appendLiveRecord({ id: 2, ts: now - 9, kind: "api", host: "mbp", model: "qwen", session_id: "r1", tps: 40 });
+    appendLiveRecord({ id: 3, ts: now - 8, kind: "api", host: "mbp", model: "qwen", session_id: "r1", tps: 42 });
+    refreshDiagnosticSummaries(filteredRecords());
+  `);
+
+  assert.equal(host.open, true, "host auto-opens when telemetry exists");
+  assert.equal(convos.open, true, "conversations auto-open when roots exist");
+  assert.equal(moa.open, false, "moa stays closed without turns");
+  assert.match(host.querySelector(".diagsum").textContent, /1 hosts/);
+  assert.match(convos.querySelector(".diagsum").textContent, /1 convos/);
+  assert.ok(host.querySelector(".diagsum").classList.contains("has-data"));
+
+  // Manual toggle locks the section closed for the rest of the session.
+  harness.run(`diagnosticUserToggled.add("host");`);
+  host.open = false;
+  harness.run(`refreshDiagnosticSummaries(filteredRecords());`);
+  assert.equal(host.open, false, "user-closed section stays closed");
 });
 
 test("20k chart records stay within deterministic SVG budget and preserve critical points", () => {
