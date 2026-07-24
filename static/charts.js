@@ -595,13 +595,35 @@ function renderCtx(rs) {
       const pointLabel = `${shortSess(r.session_title || r.session_id)}, ${fmtTok(r.input_tokens)} input tokens, ${fmtTime(r.ts)}, ${r.model || "unknown model"}`;
       g += `<circle ${chartMarkAttributes("ctxchart", index, activeIndex, pointLabel, `context:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="3.5" fill="var(--s1)" opacity="${op}" stroke="var(--surface-1)" stroke-width="2"/>`;
     }
+    // Compaction markers, computed on the full record list so downsampling
+    // can't hide a drop: context shrank >=15% and >=4k between calls.
+    const full = [...byConvo.get(root)].sort((a, b) => a.ts - b.ts);
+    for (let i = 1; i < full.length; i++) {
+      const prev = full[i - 1], cur = full[i];
+      if (cur.input_tokens < prev.input_tokens * 0.85 && prev.input_tokens - cur.input_tokens >= 4000) {
+        const mx = x(cur.ts), my = y(cur.input_tokens);
+        g += `<path d="M${(mx - 5).toFixed(1)} ${(my - 11).toFixed(1)} L${(mx + 5).toFixed(1)} ${(my - 11).toFixed(1)} L${mx.toFixed(1)} ${(my - 3).toFixed(1)} Z" fill="var(--good)" stroke="var(--surface-1)" stroke-width="1" opacity="${op}"><title>compaction ${fmtTok(prev.input_tokens)} \u2192 ${fmtTok(cur.input_tokens)} \u00b7 ${fmtTime(cur.ts)}</title></path>`;
+      }
+    }
   });
+  // Failed requests: \u2715 at the conversation's nearest context level.
+  const renderedRoots = new Map(renderedConvos.map(([root, list]) => [root, list]));
+  for (const e of rs) {
+    if (e.kind !== "error") continue;
+    const eroot = e.parent_session_id || e.session_id;
+    const list = renderedRoots.get(eroot);
+    if (!list || !list.length) continue;
+    let near = list[0];
+    for (const r of list) if (Math.abs(r.ts - e.ts) < Math.abs(near.ts - e.ts)) near = r;
+    const ex = x(Math.min(Math.max(e.ts, t0), t1)), ey = y(near.input_tokens);
+    g += `<g stroke="var(--critical)" stroke-width="2" opacity="0.9"><line x1="${(ex - 4).toFixed(1)}" y1="${(ey - 4).toFixed(1)}" x2="${(ex + 4).toFixed(1)}" y2="${(ey + 4).toFixed(1)}"/><line x1="${(ex - 4).toFixed(1)}" y1="${(ey + 4).toFixed(1)}" x2="${(ex + 4).toFixed(1)}" y2="${(ey - 4).toFixed(1)}"/><title>${esc(e.error || "request failed")} \u00b7 ${fmtTime(e.ts)}</title></g>`;
+  }
   if (!pts.length) g += `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no requests in range</text>`;
   // P3b: crosshair overlay (pointer), keyboard stays with the inspector marks.
   g += `<g class="crosshair" style="display:none" aria-hidden="true"></g>`;
   setSvgContent(
     svg, "ctxchart", "Context growth by conversation",
-    "Input tokens per call over time, with one line per recent conversation.", g
+    "Input tokens per call over time, one line per recent conversation. Green triangles mark compactions; red crosses mark failed requests.", g
   );
 }
 attachChartInspector("ctxwrap", "ctxtip", () => ctxPts, best => {
@@ -612,6 +634,98 @@ attachChartInspector("ctxwrap", "ctxtip", () => ctxPts, best => {
     + `<div class="row"><span>output</span><b>${fmtTok(r.output_tokens)}</b></div>`;
 }, false, { pointer: false });
 attachSvgCrosshair("ctxwrap", "ctxchart", () => ({ scale: ctxScale, series: ctxSeries, fmt: v => `${fmtTok(v)} in tok` }));
+
+/* ---------- KV pool pressure (concurrent in-flight context vs loaded ctx) ---------- */
+/* LM Studio doesn't stream load settings; these mirror `lms ps` (ctx = the KV
+   pool shared by all parallel slots). Update when a model is reloaded with
+   different settings. */
+const MODEL_POOL_CAPS = {
+  "qwen3.6-35b-a3b-uncensored-genesis-hermes-v5": { ctx: 103424, parallel: 2 },
+  "supergemma4-26b-uncensored-mlx-v2": { ctx: 64000, parallel: 1 },
+};
+function shortModelName(m) {
+  return String(m || "?").replace("qwen3.6-35b-a3b-", "q35-").replace("-uncensored", "").replace("-mlx-v2", "");
+}
+function poolRequestsByModel(rs) {
+  // Each request holds input_tokens of KV for its duration [ts-dur, ts].
+  const byModel = new Map();
+  for (const r of rs) {
+    if (!["api", "moa_turn", "moa_ref"].includes(r.kind)) continue;
+    if (!r.model || !(r.input_tokens > 0)) continue;
+    if (!byModel.has(r.model)) byModel.set(r.model, []);
+    byModel.get(r.model).push({ start: r.ts - (r.duration_s || 0), end: r.ts, tok: r.input_tokens });
+  }
+  return byModel;
+}
+function poolDemandSamples(reqs, t0, t1, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = t0 + (t1 - t0) * i / n;
+    let demand = 0, active = 0;
+    for (const q of reqs) if (q.start <= t && t <= q.end) { demand += q.tok; active++; }
+    out.push({ ts: t, v: demand, active });
+  }
+  return out;
+}
+function poolPressurePeak(rs, t0, t1) {
+  // Worst peak-vs-cap across models with known caps; null when no such traffic.
+  let worst = null;
+  for (const [model, reqs] of poolRequestsByModel(rs)) {
+    const cap = MODEL_POOL_CAPS[model]?.ctx;
+    if (!cap || reqs.length < 2) continue;
+    const samples = poolDemandSamples(reqs, t0, t1, 160);
+    const peak = samples.reduce((a, s) => (s.v > a.v ? s : a), samples[0]);
+    const pct = peak.v / cap * 100;
+    if (!worst || pct > worst.pct) worst = { model, cap, peak: peak.v, ts: peak.ts, pct, samples };
+  }
+  return worst;
+}
+let kvScale = null;
+let kvSeries = [];
+function renderKv(rs) {
+  const svg = $("kvchart");
+  if (!svg) return;
+  const W = svg.clientWidth || 600, H = 220;
+  const [t0, t1] = curWin;
+  const models = [...poolRequestsByModel(rs).entries()]
+    .filter(([, reqs]) => reqs.length >= 2)
+    .map(([model, reqs]) => {
+      const cap = MODEL_POOL_CAPS[model]?.ctx || null;
+      const samples = poolDemandSamples(reqs, t0, t1, 160);
+      const peak = Math.max(...samples.map(s => s.v));
+      return { model, cap, samples, peak, ratio: cap ? peak / cap : 0 };
+    })
+    .sort((a, b) => b.ratio - a.ratio || b.peak - a.peak)
+    .slice(0, 2);
+  const ymax = Math.max(1, ...models.flatMap(m => [m.peak, m.cap || 0])) * 1.12;
+  const axes = makeAxes({
+    svg, W, H, pad: { l: 48, r: 12, t: 10, b: 20 }, x0: t0, x1: t1, ymax,
+    xticks: Array.from({ length: 5 }, (_, i) => t0 + (t1 - t0) * i / 4),
+    yticks: [1, 2, 3].map(i => ymax * i / 3),
+    fmtX: fmtTick, fmtY: fmtTok, xLabelY: H - 5,
+  });
+  const { x, y } = axes;
+  kvScale = { x, y, t0, t1, W, H, padL: 48, padR: 12, padT: 10, padB: 20 };
+  let g = axes.g;
+  kvSeries = [];
+  models.forEach((m, i) => {
+    const color = i === 0 ? "var(--s1)" : "var(--s2)";
+    if (m.cap) {
+      const cy = y(m.cap);
+      g += `<line x1="48" x2="${W - 12}" y1="${cy.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${color}" stroke-dasharray="3 5" opacity="0.5"/>`;
+      g += `<text x="${W - 14}" y="${(cy - 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${color}" opacity="0.85">${esc(shortModelName(m.model))} pool ${fmtTok(m.cap)}</text>`;
+    }
+    g += `<polyline points="${m.samples.map(s => `${x(s.ts).toFixed(1)},${y(s.v).toFixed(1)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+    kvSeries.push({ model: shortModelName(m.model), color, points: m.samples.map(s => ({ ts: s.ts, v: s.v })) });
+  });
+  if (!models.length) g += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">no model traffic in range</text>`;
+  g += `<g class="crosshair" style="display:none" aria-hidden="true"></g>`;
+  setSvgContent(
+    svg, "kvchart", "KV pool pressure",
+    "Concurrent in-flight context per model over time against its loaded context pool.", g
+  );
+}
+attachSvgCrosshair("kvwrap", "kvchart", () => ({ scale: kvScale, series: kvSeries, fmt: v => `${fmtTok(v)} in flight` }));
 
 /* ---------- efficiency scatter (duration vs output, log-x, tok/s guides) ---------- */
 let effPts = [];

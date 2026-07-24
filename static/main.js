@@ -87,6 +87,8 @@ function renderKpiSparklines(rs) {
     return [b.t, seen.size];
   }), "var(--s2)", v => `${v} convos`);
   draw("spark-cache", buckets.filter(b => b.inTok + b.cacheTok > 0).map(b => [b.t, Math.round(b.cacheTok / (b.inTok + b.cacheTok) * 100)]), "var(--s3)", v => `${v}%`);
+  const pool = poolPressurePeak(rs, curWin[0], curWin[1]);
+  draw("spark-pool", pool ? pool.samples.map(s => [s.ts, s.v]) : [], "var(--s1)", v => fmtTok(v));
 }
 function renderTiles(rs) {
   const reqs = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind));
@@ -109,6 +111,16 @@ function renderTiles(rs) {
   const promptT = cacheT + inTok;
   $("t-cache").textContent = promptT > 0 && cacheT > 0 ? Math.round(cacheT/promptT*100) + "%" : "–";
   $("t-cache-sub").textContent = cacheT > 0 ? `${fmtTok(cacheT)} cached of ${fmtTok(promptT)} prompt` : "share of prompt tokens (provider-reported)";
+  const pressure = poolPressurePeak(rs, curWin[0], curWin[1]);
+  if (pressure) {
+    $("t-pool").textContent = Math.round(pressure.pct) + "%";
+    $("t-pool").style.color = pressure.pct >= 100 ? "var(--critical)" : pressure.pct >= 85 ? "var(--warn)" : "";
+    $("t-pool-sub").textContent = `${shortModelName(pressure.model)} ${fmtTok(pressure.peak)}/${fmtTok(pressure.cap)} at ${fmtTime(pressure.ts)}`;
+  } else {
+    $("t-pool").textContent = "\u2013";
+    $("t-pool").style.color = "";
+    $("t-pool-sub").textContent = "concurrent context vs loaded ctx";
+  }
   renderKpiSparklines(rs);
 }
 
@@ -649,6 +661,7 @@ function renderDiagnostic(detail, rs) {
   else if (name === "moa") renderWaterfall(rs);
   else if (name === "host") renderHosts(filteredTelemetry());
   else if (name === "context") renderCtx(rs);
+  else if (name === "compression") renderKv(rs);
   else if (name === "efficiency") renderEff(rs);
   else if (name === "variance") renderVariance(rs);
   else if (name === "conversations") renderConvos(rs);

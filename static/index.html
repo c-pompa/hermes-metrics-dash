@@ -171,7 +171,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 #poolnow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: var(--fs-sm); color: var(--ink-3); }
 #poolnow .pool-now { font-weight: 600; color: var(--ink-2); }
 #poolnow .pool-dev { color: var(--ink-3); }
-#chartwrap, #volwrap, #cpuwrap, #memwrap, #ctxwrap, #effwrap { position: relative; }
+#chartwrap, #volwrap, #cpuwrap, #memwrap, #ctxwrap, #effwrap, #kvwrap { position: relative; }
 #chart { width: 100%; height: 260px; display: block; }
 .tipbox {
   position: absolute; pointer-events: none; display: none; z-index: var(--z-chart-tip);
@@ -190,7 +190,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .help-btn:focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; }
 .tip-target { cursor: default; }
 .chart-mark:focus { outline: none; stroke: var(--ink-1); stroke-width: 4px; }
-#chartwrap, #volwrap, #ctxwrap, #effwrap { touch-action: pan-y; }
+#chartwrap, #volwrap, #ctxwrap, #effwrap, #kvwrap { touch-action: pan-y; }
 table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 th { text-align: left; color: var(--ink-3); font-weight: 500; font-size: var(--fs-sm); padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 td { padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -485,6 +485,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     <div class="tile tip-target" id="tile-tok" data-tip-scope="tile" data-tip-key="tok"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div><canvas class="kspark" id="spark-tok" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-conv" data-tip-scope="tile" data-tip-key="conv"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div><canvas class="kspark" id="spark-conv" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-cache" data-tip-scope="tile" data-tip-key="cache"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div><canvas class="kspark" id="spark-cache" aria-hidden="true"></canvas></div>
+    <div class="tile tip-target" id="tile-pool" data-tip-scope="tile" data-tip-key="pool"><div class="k">Peak pool pressure</div><div class="v" id="t-pool">–</div><div class="sub" id="t-pool-sub">concurrent context vs loaded ctx</div><canvas class="kspark" id="spark-pool" aria-hidden="true"></canvas></div>
   </div>
 </section>
 
@@ -586,13 +587,25 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   <div class="diagnostic-body"><div class="card">
     <h2>Context growth
       <button type="button" class="help-btn" data-help="context" aria-label="What does context growth show?">ⓘ</button>
-      <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation</span></h2>
+      <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation · ▼ compaction · ✕ error</span></h2>
     <div id="ctxwrap">
       <svg id="ctxchart" role="group" aria-labelledby="ctxchart-title ctxchart-desc" style="width:100%;height:220px;display:block"><title id="ctxchart-title">Context growth by conversation</title><desc id="ctxchart-desc">Input tokens per call over time, with one line per recent conversation.</desc></svg>
       <div id="ctxtip" class="tipbox"></div>
     </div>
   </div>
 </div></details>
+<details class="diagnostic" data-diagnostic="compression">
+  <summary>Compression &amp; KV pool</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>KV pool pressure
+      <button type="button" class="help-btn" data-help="compression" aria-label="What does KV pool pressure show?">ⓘ</button>
+      <span class="meta" style="font-weight:400;color:var(--ink-3)">tokens in flight per model vs its loaded context pool</span></h2>
+    <div id="kvwrap">
+      <svg id="kvchart" role="group" aria-labelledby="kvchart-title kvchart-desc" style="width:100%;height:220px;display:block"><title id="kvchart-title">KV pool pressure</title><desc id="kvchart-desc">Concurrent in-flight context per model over time against its loaded context pool.</desc></svg>
+      <div id="kvtip" class="tipbox"></div>
+    </div>
+  </div></div>
+</details>
 <details class="diagnostic" data-diagnostic="efficiency">
   <summary>Efficiency</summary>
   <div class="diagnostic-body"><div class="card">
