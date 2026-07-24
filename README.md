@@ -158,3 +158,25 @@ if missing (no gateway restart).
 - The launchd plists contain hard-coded interpreter, checkout, user, and log
   paths for the current hosts. Review and edit those paths before deployment
   under another account or checkout location.
+
+## Compression & Memory page
+
+`static/compression.html` (linked from the top nav) is a self-contained page over
+the same `/api/recent` endpoint: per-machine RAM vs capacity (`host_stats`),
+KV-pool pressure (concurrent in-flight context per model vs its loaded ctx),
+per-session context growth with compaction (▼) and error (✕) markers, and
+LM Link model residency. Model size/ctx/parallel are a `LOAD_SETTINGS` constant
+in the file — update it when models are reloaded with different settings.
+
+## Roadmap — more detail
+
+1. **Failed compression attempts** — currently only successful compactions are
+   visible (as token drops between consecutive api records). The "Compression
+   summary failed" events live only in the agent logs; teaching `forwarder.py`
+   to emit a `compression` event from the hooks pipeline would let the page
+   show attempts vs. successes directly.
+2. **True KV cache memory** — model weight sizes are static constants;
+   LM Studio doesn't report actual KV allocation. A tiny sampler hitting
+   `lms ps` on an interval could stream real per-model footprints.
+3. **Cross-links** — click-a-session on the compression page → jump to that
+   conversation in the overview's convo view.

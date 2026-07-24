@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compression &amp; Memory — Hermes LAN</title>
+<style>
+  /* Dark terminal look, matching the metrics dashboard. Palette validated
+     (dataviz six checks, dark surface #1a1a19): blue/orange/aqua + status set. */
+  :root {
+    color-scheme: dark;
+    --surface-0: #111110;
+    --surface-1: #1a1a19;
+    --surface-2: #242422;
+    --border:    #33332f;
+    --text-primary:   #ffffff;
+    --text-secondary: #c3c2b7;
+    --text-muted:     #807f76;
+    --series-1: #3987e5;  /* mini */
+    --series-2: #d95926;  /* mbp */
+    --series-3: #199e70;  /* pomps / third machine */
+    --seq-400:  #3987e5;
+    --seq-600:  #184f95;
+    --status-good:     #0ca30c;
+    --status-warning:  #fab219;
+    --status-critical: #d03b3b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 18px 22px 40px;
+    background: var(--surface-0); color: var(--text-primary);
+    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  a { color: var(--series-1); }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 4px; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+              background: var(--status-good); margin-right: 6px; }
+  .live-dot.stale { background: var(--status-warning); }
+  #meta { color: var(--text-muted); font-size: 12px; }
+  .filters { display: flex; gap: 8px; margin: 10px 0 18px; align-items: center; }
+  .filters button {
+    background: var(--surface-1); color: var(--text-secondary);
+    border: 1px solid var(--border); border-radius: 6px;
+    font: inherit; font-size: 12px; padding: 4px 12px; cursor: pointer;
+  }
+  .filters button[aria-pressed="true"] { background: var(--surface-2); color: var(--text-primary); border-color: var(--text-muted); }
+  .filters .spacer { flex: 1; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .tile .label { color: var(--text-muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  .tile .value { font-size: 22px; font-weight: 600; margin-top: 2px; }
+  .tile .sub { color: var(--text-secondary); font-size: 11px; margin-top: 2px; }
+  section { margin-bottom: 26px; }
+  section > h2 { font-size: 13px; font-weight: 600; color: var(--text-secondary);
+                 text-transform: uppercase; letter-spacing: .07em; margin: 0 0 10px; }
+  .panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--text-secondary); margin: 0 0 6px 6px; }
+  .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  svg text { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--text-muted); }
+  svg .axis line, svg .grid line { stroke: var(--border); stroke-width: 1; }
+  .sess-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+  .sess-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 4px; }
+  .sess-head .sid { color: var(--text-primary); font-weight: 600; }
+  .sess-head .mdl { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess-stats { font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+  .residency { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .dev h3 { margin: 0 0 8px; font-size: 12px; color: var(--text-primary); }
+  .dev h3 .ram { color: var(--text-muted); font-weight: 400; }
+  .model-row { margin: 8px 0; }
+  .model-row .name { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .model-row .bar-wrap { background: var(--surface-2); border-radius: 4px; height: 14px; margin-top: 3px; position: relative; overflow: hidden; }
+  .model-row .bar { height: 100%; border-radius: 4px 0 0 4px; background: var(--seq-400); }
+  .model-row .detail { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+  .note { color: var(--text-muted); font-size: 11px; margin-top: 8px; }
+  #tooltip {
+    position: fixed; pointer-events: none; display: none; z-index: 10;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 9px; font-size: 12px; color: var(--text-primary); max-width: 320px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.5);
+  }
+  #tooltip .t-muted { color: var(--text-muted); }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--border); }
+  th { color: var(--text-muted); font-weight: 400; }
+  td.good { color: var(--status-good); }
+  td.bad { color: var(--status-critical); }
+  .empty { color: var(--text-muted); padding: 20px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="live-dot" id="livedot"></span>Compression &amp; Memory</h1>
+  <span id="meta">loading…</span>
+  <span style="flex:1"></span>
+  <a href="/">← operations</a>
+</header>
+<div class="filters" role="group" aria-label="time range">
+  <button data-hours="1">1h</button>
+  <button data-hours="6" aria-pressed="true">6h</button>
+  <button data-hours="24">24h</button>
+  <span class="spacer"></span>
+  <button id="tableToggle" aria-pressed="false">table view</button>
+</div>
+
+<div class="tiles" id="tiles"></div>
+
+<section>
+  <h2>Machine memory — used GB over time</h2>
+  <div class="panel">
+    <div class="legend" id="memLegend"></div>
+    <div id="memChart"></div>
+  </div>
+</section>
+
+<section id="poolSection" hidden>
+  <h2>KV pool pressure — concurrent context vs loaded ctx</h2>
+  <div class="sess-grid" id="pool"></div>
+  <p class="note">Sum of input tokens across requests in flight at the same moment on one model (each request active for its measured duration). All parallel slots share one KV pool of ctx tokens — when this line crosses the cap, LM Studio returns "Context size has been exceeded" for every request on the model.</p>
+</section>
+
+<section>
+  <h2>Agent sessions — context size per request <span style="text-transform:none">(▼ = compaction, ✕ = API error)</span></h2>
+  <div class="sess-grid" id="sessions"></div>
+</section>
+
+<section>
+  <h2>Model residency (LM Link pool)</h2>
+  <div class="residency" id="residency"></div>
+  <p class="note">Sizes / context / parallel are the load settings captured 2026-07-24 (LM Studio doesn't stream them); residency itself is live from pool_status.</p>
+</section>
+
+<section id="tableSection" hidden>
+  <h2>Events table</h2>
+  <div class="panel" id="eventsTable"></div>
+</section>
+
+<div id="tooltip" role="status"></div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- constants
+const HOSTS = {
+  mini: { label: "mini",  color: "var(--series-1)", hex: "#3987e5" },
+  mbp:  { label: "mbp",   color: "var(--series-2)", hex: "#d95926" },
+  pomps:{ label: "pomps", color: "var(--series-3)", hex: "#199e70" },
+};
+const DEVICE_HOST = { "Christians-Mini": "mini", "Christians-MBP": "mbp", "Pomps": "pomps" };
+// Load settings snapshot (2026-07-24): update when models are reloaded differently.
+const LOAD_SETTINGS = {
+  "qwen3.6-35b-a3b-uncensored-genesis-hermes-v5": { gb: 18.23, ctx: 103424, parallel: 2 },
+  "supergemma4-26b-uncensored-mlx-v2":            { gb: 14.23, ctx: 64000,  parallel: 1 },
+  "text-embedding-nomic-embed-text-v1.5":         { gb: 0.08,  ctx: 2048,   parallel: null },
+};
+const COMPACT_DROP_RATIO = 0.85;   // next < 85% of prev → compaction
+const COMPACT_MIN_TOKENS = 4000;   // …and at least this many tokens freed
+const REFRESH_MS = 30000;
+
+let hours = 6;
+let records = [];
+let lastFetch = 0;
+
+// ---------------------------------------------------------------- utils
+const $ = (sel) => document.querySelector(sel);
+const fmtTok = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n);
+const fmtTime = (ts) => new Date(ts * 1000).toTimeString().slice(0, 5);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const shortModel = (m) => String(m || "?").replace("qwen3.6-35b-a3b-", "q35-").replace("-uncensored", "").replace("-mlx-v2", "");
+
+function el(tag, attrs, children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+  for (const c of children || []) node.appendChild(c);
+  return node;
+}
+function txt(x, y, content, attrs) {
+  const t = el("text", Object.assign({ x, y }, attrs || {}));
+  t.textContent = content;
+  return t;
+}
+
+const tooltip = $("#tooltip");
+function showTip(html, evt) {
+  tooltip.innerHTML = html;
+  tooltip.style.display = "block";
+  const pad = 14;
+  let x = evt.clientX + pad, y = evt.clientY + pad;
+  const r = tooltip.getBoundingClientRect();
+  if (x + r.width > innerWidth - 8) x = evt.clientX - r.width - pad;
+  if (y + r.height > innerHeight - 8) y = evt.clientY - r.height - pad;
+  tooltip.style.left = x + "px";
+  tooltip.style.top = y + "px";
+}
+function hideTip() { tooltip.style.display = "none"; }
+
+// ---------------------------------------------------------------- data
+async function fetchData() {
+  const res = await fetch(`/api/recent?hours=${hours}&limit=20000`);
+  const body = await res.json();
+  records = (body.records || []).slice().sort((a, b) => a.ts - b.ts);
+  lastFetch = Date.now();
+  render();
+}
+
+function analyse() {
+  const memSeries = {};        // host -> [{ts, used, total, cpu}]
+  const pool = new Map();      // device -> Map(model -> lastTs)
+  const sessions = new Map();  // session_id -> {points:[], errors:[], model, platform}
+  let latestPoolTs = 0;
+
+  for (const r of records) {
+    if (r.kind === "host_stats" && r.mem_used_gb != null) {
+      (memSeries[r.host] ||= []).push({ ts: r.ts, used: r.mem_used_gb, total: r.mem_total_gb, cpu: r.cpu_load });
+    } else if (r.kind === "pool_status" && r.model && r.device) {
+      if (!pool.has(r.device)) pool.set(r.device, new Map());
+      pool.get(r.device).set(r.model, r.ts);
+      latestPoolTs = Math.max(latestPoolTs, r.ts);
+    } else if (r.kind === "api" && r.session_id && r.input_tokens != null) {
+      const s = sessions.get(r.session_id) || { points: [], errors: [], model: r.model, platform: r.platform };
+      s.points.push({ ts: r.ts, tokens: r.input_tokens, out: r.output_tokens, dur: r.duration_s, tps: r.tps, model: r.model });
+      s.model = r.model || s.model;
+      sessions.set(r.session_id, s);
+    } else if (r.kind === "error" && r.session_id) {
+      const s = sessions.get(r.session_id) || { points: [], errors: [], model: r.model, platform: r.platform };
+      s.errors.push({ ts: r.ts, error: r.error || r.event || "error" });
+      sessions.set(r.session_id, s);
+    }
+  }
+
+  const compactions = [];
+  for (const [sid, s] of sessions) {
+    s.compactions = [];
+    for (let i = 1; i < s.points.length; i++) {
+      const prev = s.points[i - 1], cur = s.points[i];
+      if (cur.tokens < prev.tokens * COMPACT_DROP_RATIO && prev.tokens - cur.tokens >= COMPACT_MIN_TOKENS) {
+        const ev = { ts: cur.ts, sid, before: prev.tokens, after: cur.tokens };
+        s.compactions.push(ev);
+        compactions.push(ev);
+      }
+    }
+  }
+  // Residency: models seen in the last 2 sampling intervals (~2 min slack)
+  const live = new Map();
+  for (const [device, models] of pool) {
+    const keep = [...models].filter(([, ts]) => latestPoolTs - ts < 120);
+    if (keep.length) live.set(device, keep.map(([m]) => m));
+  }
+  return { memSeries, live, sessions, compactions, poolPressure: poolPressure(sessions) };
+}
+
+// Concurrent-context demand per model: each request occupies its input_tokens
+// in the model's shared KV pool for its measured duration [ts-dur, ts].
+function poolDemand(reqs, t0, t1, samples) {
+  const pts = [];
+  for (let i = 0; i <= samples; i++) {
+    const t = t0 + (t1 - t0) / samples * i;
+    let demand = 0; const sids = [];
+    for (const q of reqs) if (q.start <= t && t <= q.end) { demand += q.tok; sids.push(q.sid); }
+    pts.push({ ts: t, val: demand, meta: { active: sids.length, sids: [...new Set(sids)] } });
+  }
+  return pts;
+}
+function poolPressure(sessions) {
+  const byModel = new Map();
+  for (const [sid, s] of sessions) for (const p of s.points) {
+    if (!p.model) continue;
+    if (!byModel.has(p.model)) byModel.set(p.model, []);
+    byModel.get(p.model).push({ start: p.ts - (p.dur || 0), end: p.ts, tok: p.tokens, sid });
+  }
+  const out = [];
+  for (const [model, reqs] of byModel) {
+    if (reqs.length < 2) continue;
+    const t0 = Math.min(...reqs.map(q => q.start)), t1 = Math.max(...reqs.map(q => q.end));
+    const pts = poolDemand(reqs, t0, t1, 240);
+    const cap = (LOAD_SETTINGS[model] || {}).ctx || null;
+    const peak = pts.reduce((a, p) => p.val > a.val ? p : a, pts[0]);
+    out.push({ model, pts, cap, peak });
+  }
+  return out.sort((a, b) => (b.peak.val / (b.cap || 1e9)) - (a.peak.val / (a.cap || 1e9)));
+}
+
+// ---------------------------------------------------------------- charts
+function lineChart(container, seriesList, opts) {
+  // seriesList: [{name, color, pts:[{ts, val, meta}], guides:[{val,label}]}]
+  const W = container.clientWidth || 600, H = opts.height || 180;
+  const M = { top: 10, right: 64, bottom: 22, left: 44 };
+  const iw = W - M.left - M.right, ih = H - M.top - M.bottom;
+  const allPts = seriesList.flatMap(s => s.pts);
+  if (!allPts.length) { container.innerHTML = '<div class="empty">no data in range</div>'; return; }
+  const t0 = Math.min(...allPts.map(p => p.ts)), t1 = Math.max(...allPts.map(p => p.ts), t0 + 60);
+  let vMax = Math.max(...allPts.map(p => p.val), ...seriesList.flatMap(s => (s.guides || []).map(g => g.val)));
+  vMax = opts.vMax || vMax * 1.08;
+  const X = ts => M.left + (ts - t0) / (t1 - t0) * iw;
+  const Y = v => M.top + ih - (v / vMax) * ih;
+
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", height: H });
+  const grid = el("g", { class: "grid" });
+  const yticks = 4;
+  for (let i = 0; i <= yticks; i++) {
+    const v = vMax / yticks * i, y = Y(v);
+    grid.appendChild(el("line", { x1: M.left, x2: W - M.right, y1: y, y2: y }));
+    svg.appendChild(txt(M.left - 6, y + 4, opts.fmtY(v), { "text-anchor": "end" }));
+  }
+  svg.appendChild(grid);
+  const xticks = Math.min(6, Math.round(iw / 90));
+  for (let i = 0; i <= xticks; i++) {
+    const ts = t0 + (t1 - t0) / xticks * i;
+    svg.appendChild(txt(X(ts), H - 6, fmtTime(ts), { "text-anchor": "middle" }));
+  }
+  for (const s of seriesList) {
+    for (const g of s.guides || []) {
+      svg.appendChild(el("line", { x1: M.left, x2: W - M.right, y1: Y(g.val), y2: Y(g.val),
+        stroke: s.color, "stroke-dasharray": "3 5", "stroke-opacity": .45, "stroke-width": 1 }));
+      svg.appendChild(txt(W - M.right + 4, Y(g.val) + 4, g.label, { fill: s.color, "fill-opacity": .8 }));
+    }
+    if (!s.pts.length) continue;
+    const d = s.pts.map((p, i) => (i ? "L" : "M") + X(p.ts).toFixed(1) + " " + Y(p.val).toFixed(1)).join(" ");
+    svg.appendChild(el("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round" }));
+    const last = s.pts[s.pts.length - 1];
+    svg.appendChild(txt(Math.min(X(last.ts) + 5, W - M.right + 4), Y(last.val) + 4, s.name, { fill: s.color }));
+  }
+  for (const mk of opts.markers || []) {
+    const x = X(mk.ts), y = Y(mk.val);
+    if (mk.type === "compact") {
+      svg.appendChild(el("path", { d: `M${x - 5} ${y - 9} L${x + 5} ${y - 9} L${x} ${y - 1} Z`,
+        fill: "var(--status-good)", stroke: "var(--surface-1)", "stroke-width": 1 }));
+    } else {
+      const g = el("g", { stroke: "var(--status-critical)", "stroke-width": 2 });
+      g.appendChild(el("line", { x1: x - 4, x2: x + 4, y1: y - 4, y2: y + 4 }));
+      g.appendChild(el("line", { x1: x - 4, x2: x + 4, y1: y + 4, y2: y - 4 }));
+      svg.appendChild(g);
+    }
+  }
+  // hover: nearest point across series
+  const hot = el("circle", { r: 4.5, fill: "none", stroke: "var(--text-primary)", "stroke-width": 1.5, visibility: "hidden" });
+  const xline = el("line", { y1: M.top, y2: H - M.bottom, stroke: "var(--text-muted)", "stroke-dasharray": "2 4", visibility: "hidden" });
+  svg.appendChild(xline); svg.appendChild(hot);
+  svg.addEventListener("mousemove", evt => {
+    const box = svg.getBoundingClientRect();
+    const mx = (evt.clientX - box.left) * (W / box.width);
+    let best = null;
+    for (const s of seriesList) for (const p of s.pts) {
+      const dx = Math.abs(X(p.ts) - mx);
+      if (!best || dx < best.dx) best = { dx, p, s };
+    }
+    if (!best || best.dx > 40) { hot.setAttribute("visibility", "hidden"); xline.setAttribute("visibility", "hidden"); hideTip(); return; }
+    const { p, s } = best;
+    hot.setAttribute("cx", X(p.ts)); hot.setAttribute("cy", Y(p.val));
+    hot.setAttribute("stroke", s.color); hot.setAttribute("visibility", "visible");
+    xline.setAttribute("x1", X(p.ts)); xline.setAttribute("x2", X(p.ts)); xline.setAttribute("visibility", "visible");
+    showTip(opts.tip(p, s), evt);
+  });
+  svg.addEventListener("mouseleave", () => { hot.setAttribute("visibility", "hidden"); xline.setAttribute("visibility", "hidden"); hideTip(); });
+  container.innerHTML = "";
+  container.appendChild(svg);
+}
+
+// ---------------------------------------------------------------- render
+function render() {
+  const { memSeries, live, sessions, compactions, poolPressure: pressure } = analyse();
+  const now = Date.now() / 1000;
+
+  // meta + liveness
+  const newest = records.length ? records[records.length - 1].ts : 0;
+  const age = now - newest;
+  $("#livedot").classList.toggle("stale", age > 180);
+  $("#meta").textContent = records.length
+    ? `${records.length} records · newest ${Math.round(age)}s ago · refreshes every 30s`
+    : "no data";
+
+  // tiles
+  const tiles = [];
+  for (const [host, pts] of Object.entries(memSeries)) {
+    const last = pts[pts.length - 1];
+    const meta = HOSTS[host] || { label: host, color: "var(--text-secondary)" };
+    tiles.push(`<div class="tile"><div class="label"><span class="swatch" style="background:${meta.color};display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px"></span>${esc(meta.label)} memory</div>
+      <div class="value">${last.used.toFixed(1)} <span style="font-size:13px;color:var(--text-muted)">/ ${last.total.toFixed(0)} GB</span></div>
+      <div class="sub">cpu load ${last.cpu != null ? last.cpu.toFixed(2) : "–"}</div></div>`);
+  }
+  const activeSessions = [...sessions.values()].filter(s => s.points.length && now - s.points[s.points.length - 1].ts < hours * 3600);
+  tiles.push(`<div class="tile"><div class="label">sessions in range</div><div class="value">${activeSessions.length}</div>
+    <div class="sub">${[...sessions.values()].reduce((a, s) => a + s.points.length, 0)} api calls</div></div>`);
+  const lastC = compactions[compactions.length - 1];
+  tiles.push(`<div class="tile"><div class="label">compactions</div><div class="value">${compactions.length}</div>
+    <div class="sub">${lastC ? `last ${fmtTime(lastC.ts)}: ${fmtTok(lastC.before)}→${fmtTok(lastC.after)}` : "none in range"}</div></div>`);
+  const worst = pressure.find(p => p.cap);
+  if (worst) {
+    const pct = worst.peak.val / worst.cap * 100;
+    const state = pct >= 100 ? ["var(--status-critical)", "✕ overflow"] :
+                  pct >= 85  ? ["var(--status-warning)", "⚠ near cap"] :
+                               ["var(--status-good)", "✓ ok"];
+    tiles.push(`<div class="tile"><div class="label">peak pool pressure</div>
+      <div class="value" style="color:${state[0]}">${pct.toFixed(0)}%</div>
+      <div class="sub">${state[1]} · ${esc(shortModel(worst.model))} ${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)} at ${fmtTime(worst.peak.ts)}</div></div>`);
+  }
+  $("#tiles").innerHTML = tiles.join("");
+
+  // KV pool pressure panels
+  const poolSec = $("#poolSection"), poolGrid = $("#pool");
+  const shownPressure = pressure.slice(0, 4);
+  poolSec.hidden = !shownPressure.length;
+  poolGrid.innerHTML = "";
+  for (const pr of shownPressure) {
+    const panel = document.createElement("div");
+    panel.className = "panel";
+    const pct = pr.cap ? (pr.peak.val / pr.cap * 100).toFixed(0) + "% of pool" : "cap unknown";
+    panel.innerHTML = `<div class="sess-head"><span class="sid">${esc(shortModel(pr.model))}</span>
+      <span class="mdl">peak ${fmtTok(pr.peak.val)} · ${pct}</span></div><div class="pp-chart"></div>`;
+    poolGrid.appendChild(panel);
+    lineChart(panel.querySelector(".pp-chart"), [{
+      name: "", color: "var(--series-1)", pts: pr.pts,
+      guides: pr.cap ? [{ val: pr.cap, label: `pool ${fmtTok(pr.cap)}` }] : [],
+    }], {
+      height: 150, vMax: Math.max(pr.cap ? pr.cap * 1.15 : 0, pr.peak.val * 1.1), fmtY: fmtTok,
+      tip: p => `${fmtTime(p.ts)} · <b>${fmtTok(p.val)} tok</b> in flight<br><span class="t-muted">${p.meta.active} request${p.meta.active === 1 ? "" : "s"} · ${p.meta.sids.length} session${p.meta.sids.length === 1 ? "" : "s"}</span>`,
+    });
+  }
+
+  // memory chart
+  const memList = Object.entries(memSeries).map(([host, pts]) => {
+    const meta = HOSTS[host] || { label: host, color: "var(--text-secondary)" };
+    return {
+      name: meta.label, color: meta.color,
+      pts: pts.map(p => ({ ts: p.ts, val: p.used, meta: p })),
+      guides: [{ val: pts[pts.length - 1].total, label: `cap ${pts[pts.length - 1].total.toFixed(0)}` }],
+    };
+  });
+  $("#memLegend").innerHTML = memList.map(s =>
+    `<span><span class="swatch" style="background:${s.color}"></span>${esc(s.name)}</span>`).join("");
+  lineChart($("#memChart"), memList, {
+    height: 200, fmtY: v => v.toFixed(0),
+    tip: (p, s) => `<b>${esc(s.name)}</b> · ${fmtTime(p.ts)}<br>${p.val.toFixed(2)} / ${p.meta.total} GB<br><span class="t-muted">cpu load ${p.meta.cpu != null ? p.meta.cpu.toFixed(2) : "–"}</span>`,
+  });
+
+  // session panels — shared y-scale for comparability
+  const shown = [...sessions.entries()]
+    .filter(([, s]) => s.points.length >= 2)
+    .sort((a, b) => b[1].points[b[1].points.length - 1].ts - a[1].points[a[1].points.length - 1].ts)
+    .slice(0, 6);
+  const yMax = Math.max(10000, ...shown.flatMap(([, s]) => s.points.map(p => p.tokens))) * 1.1;
+  const grid = $("#sessions");
+  grid.innerHTML = "";
+  if (!shown.length) grid.innerHTML = '<div class="panel empty">no agent api calls in range</div>';
+  for (const [sid, s] of shown) {
+    const panel = document.createElement("div");
+    panel.className = "panel";
+    const short = sid.length > 26 ? sid.slice(0, 26) + "…" : sid;
+    const totIn = s.points.reduce((a, p) => a + p.tokens, 0);
+    const totOut = s.points.reduce((a, p) => a + (p.out || 0), 0);
+    const tpsVals = s.points.map(p => p.tps).filter(v => v != null);
+    const avgTps = tpsVals.length ? (tpsVals.reduce((a, v) => a + v, 0) / tpsVals.length).toFixed(1) : null;
+    const freed = s.compactions.reduce((a, c) => a + (c.before - c.after), 0);
+    const bits = [
+      `${s.points.length} calls`,
+      `Σin ${fmtTok(totIn)} · Σout ${fmtTok(totOut)}`,
+      avgTps ? `~${avgTps} tps` : null,
+      s.compactions.length ? `compacted ${s.compactions.length}× (−${fmtTok(freed)})` : null,
+      s.errors.length ? `${s.errors.length} error${s.errors.length === 1 ? "" : "s"}` : null,
+    ].filter(Boolean).join(" · ");
+    panel.innerHTML = `<div class="sess-head"><span class="sid">${esc(short)}</span>
+      <span class="mdl">${esc(shortModel(s.model))}${s.platform ? " · " + esc(s.platform) : ""}</span></div>
+      <div class="sess-stats">${esc(bits)}</div>
+      <div class="sess-chart"></div>`;
+    grid.appendChild(panel);
+    const markers = [
+      ...s.compactions.map(c => ({ type: "compact", ts: c.ts, val: c.after, before: c.before, after: c.after })),
+      ...s.errors.map(e => ({ type: "error", ts: e.ts, val: nearestTokens(s, e.ts), error: e.error })),
+    ];
+    lineChart(panel.querySelector(".sess-chart"), [{
+      name: "", color: "var(--series-1)",
+      pts: s.points.map(p => ({ ts: p.ts, val: p.tokens, meta: p })),
+    }], {
+      height: 150, vMax: yMax, fmtY: fmtTok, markers,
+      tip: p => `${fmtTime(p.ts)} · <b>${fmtTok(p.val)} tok</b> context<br><span class="t-muted">out ${p.meta.out ?? "–"} tok · ${p.meta.dur ? p.meta.dur.toFixed(1) + "s" : "–"}</span>`,
+    });
+  }
+
+  // residency
+  const resWrap = $("#residency");
+  resWrap.innerHTML = "";
+  if (!live.size) resWrap.innerHTML = '<div class="panel empty">no pool_status data</div>';
+  for (const [device, models] of live) {
+    const host = DEVICE_HOST[device];
+    const mem = host && memSeries[host] ? memSeries[host][memSeries[host].length - 1] : null;
+    const card = document.createElement("div");
+    card.className = "panel dev";
+    const swatch = host && HOSTS[host] ? `<span class="swatch" style="background:${HOSTS[host].color};display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px"></span>` : "";
+    card.innerHTML = `<h3>${swatch}${esc(device)} ${mem ? `<span class="ram">· ${mem.used.toFixed(1)}/${mem.total.toFixed(0)} GB used</span>` : ""}</h3>`;
+    resWrap.appendChild(card);
+    const denom = mem ? mem.total : 64;
+    for (const m of models.sort()) {
+      const cfg = LOAD_SETTINGS[m] || {};
+      const pct = cfg.gb ? Math.min(100, cfg.gb / denom * 100) : 2;
+      const row = document.createElement("div");
+      row.className = "model-row";
+      row.innerHTML = `<div class="name" title="${esc(m)}">${esc(m)}</div>
+        <div class="bar-wrap"><div class="bar" style="width:${pct.toFixed(1)}%"></div></div>
+        <div class="detail">${cfg.gb != null ? cfg.gb + " GB" : "size ?"}${cfg.ctx ? ` · ctx ${cfg.ctx.toLocaleString()}` : ""}${cfg.parallel ? ` · parallel ${cfg.parallel} <span title="all parallel slots share one KV pool of ctx tokens">(shared KV pool)</span>` : ""}</div>`;
+      card.appendChild(row);
+    }
+  }
+
+  // events table
+  const rows = [
+    ...compactions.map(c => ({ ts: c.ts, kind: "compaction", detail: `${c.sid}: ${fmtTok(c.before)} → ${fmtTok(c.after)} (−${fmtTok(c.before - c.after)})`, cls: "good" })),
+    ...[...sessions.entries()].flatMap(([sid, s]) => s.errors.map(e => ({ ts: e.ts, kind: "error", detail: `${sid}: ${e.error}`, cls: "bad" }))),
+  ].sort((a, b) => b.ts - a.ts).slice(0, 60);
+  $("#eventsTable").innerHTML = rows.length
+    ? `<table><thead><tr><th>time</th><th>event</th><th>detail</th></tr></thead><tbody>` +
+      rows.map(r => `<tr><td>${fmtTime(r.ts)}</td><td class="${r.cls}">${esc(r.kind)}</td><td>${esc(r.detail)}</td></tr>`).join("") +
+      `</tbody></table>`
+    : '<div class="empty">no compaction or error events in range</div>';
+}
+
+function nearestTokens(s, ts) {
+  let best = null;
+  for (const p of s.points) if (!best || Math.abs(p.ts - ts) < Math.abs(best.ts - ts)) best = p;
+  return best ? best.tokens : 0;
+}
+
+// ---------------------------------------------------------------- wiring
+for (const b of document.querySelectorAll(".filters button[data-hours]")) {
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".filters button[data-hours]").forEach(x => x.setAttribute("aria-pressed", "false"));
+    b.setAttribute("aria-pressed", "true");
+    hours = Number(b.dataset.hours);
+    fetchData().catch(console.error);
+  });
+}
+$("#tableToggle").addEventListener("click", () => {
+  const sec = $("#tableSection");
+  sec.hidden = !sec.hidden;
+  $("#tableToggle").setAttribute("aria-pressed", String(!sec.hidden));
+});
+addEventListener("resize", () => { if (records.length) render(); });
+
+fetchData().catch(err => { $("#meta").textContent = "fetch failed: " + err; });
+setInterval(() => fetchData().catch(console.error), REFRESH_MS);
+</script>
+</body>
+</html>
