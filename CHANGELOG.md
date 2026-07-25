@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-07-25 — Health & Recommendations card (compression page)
+
+Repo commit: see `git log` (follows ce0a9d5)
+
+- New card at the top of `static/compression.html`: a client-side rules
+  engine (`healthFindings`) producing evidence-backed findings sorted by
+  severity, plus an **error breakdown** bucketing error strings (context
+  exceeded / model load failed / timeout / connection / empty response /
+  api request error / other).
+- Rules: summarizer-not-loaded (the 2026-07-24 outage as a standing check),
+  session-over-threshold-without-compaction, pool-overflow forecast from
+  growth slope, token-waste ratio (Σin:Σout > 50:1), pool pressure peak,
+  `parallel × p95 session > pool` capacity math, host memory headroom,
+  15-minute error bursts, residency churn (pool_status gaps), idle residency.
+- Constants mirrored from Hermes config for the checks:
+  `COMPRESSION_SUMMARIZER`, `COMPRESSION_THRESHOLD_TOKENS` (keep in sync with
+  the mini's config.yaml, same rule as LOAD_SETTINGS).
+- First run immediately flagged real signal: genesis-hermes-v5 flapping
+  in/out of the LM Link pool on the MBP (5× in 6h) — the half-open-link /
+  sleep pattern, invisible before.
+
 Newest first. Each entry lists the repo commits plus any **infrastructure
 changes made outside this repo** in the same work session, so an agent picking
 this up sees the whole system state, not just the code. Machine-readable

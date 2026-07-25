@@ -87,6 +87,13 @@
     "compaction detection is derived client-side: input_tokens drop >=15% AND >=4k between consecutive api records of a session"
   ],
 
+  "health_rules": {
+    "location": "static/compression.html healthFindings() — client-side, evidence in every finding",
+    "constants_to_sync": ["COMPRESSION_SUMMARIZER", "COMPRESSION_THRESHOLD_TOKENS (mirror mini ~/.hermes config)", "LOAD_SETTINGS"],
+    "rules": ["summarizer-not-loaded (crit)", "session>threshold with 0 compactions", "pool overflow ETA from growth slope", "token waste Σin:Σout>50:1", "pool pressure peak >=85/100%", "parallel×p95-session > pool", "host memory >=90/97%", ">=3 errors in 15min", "residency churn (pool_status gaps >180s ×2)", "idle residency >5GB (range>=6h)"],
+    "error_buckets": "errorBuckets(): context exceeded / model load failed / timeout / connection / empty response / api request error / other"
+  },
+
   "roadmap": [
     {"id": 1, "status": "open", "title": "Failed compression attempts as first-class events", "detail": "Only successful compactions are visible (token drops). 'Compression summary failed' lives only in agent logs; teach forwarder.py/hooks to emit a compression event so the pages show attempts vs successes."},
     {"id": 2, "status": "open", "title": "Stream real load settings / KV memory", "detail": "Sample `lms ps` on an interval into a record kind, then delete the hard-coded MODEL_POOL_CAPS + LOAD_SETTINGS constants."},

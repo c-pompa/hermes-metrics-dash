@@ -94,6 +94,20 @@ a:hover { text-decoration: underline; }
 .model-row .bar { height: 100%; background: var(--mid); }
 .model-row .detail { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--mid-55); margin-top: 4px; }
 .note { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--mid-55); margin-top: 10px; }
+.finding { display: flex; gap: 10px; align-items: baseline; padding: 7px 0; border-bottom: 1px dotted var(--mid-16); font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .04em; color: var(--mid-90); }
+.finding:last-child { border-bottom: 0; }
+.finding .fico { width: 16px; text-align: center; flex: none; }
+.finding.crit .fico { color: var(--red); }
+.finding.warn .fico { color: var(--amber); }
+.finding.ok .fico { color: var(--green); }
+.finding.info .fico { color: var(--mid-55); }
+.finding .faction { color: var(--mid-55); }
+.bucketrow { display: flex; align-items: center; gap: 12px; padding: 4px 0; font-family: var(--font-mono); font-size: 11px; letter-spacing: .06em; }
+.bucketrow .blab { width: 180px; flex: none; text-transform: uppercase; color: var(--mid-75); }
+.bucketrow .bbar { height: 8px; background: var(--mid); flex: none; }
+.bucketrow.crit .bbar { background: var(--red); }
+.bucketrow.warn .bbar { background: var(--amber); }
+.bucketrow .bcount { color: var(--mid-90); }
 .clickable { cursor: pointer; border-bottom: 1px dotted var(--mid-30); }
 .clickable:hover { border-bottom-color: var(--mid); }
 .sess-name { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--mid); margin: 2px 0 5px; }
@@ -148,6 +162,13 @@ td.bad { color: var(--red); }
 <div class="card" id="ledger"></div>
 
 <div class="card">
+  <div class="sect-head"><h2>Health &amp; Recommendations</h2><span class="meta">rule checks over the selected range</span></div>
+  <div id="findings"></div>
+  <div class="sect-head" style="margin-top:16px"><h2 style="font-size:13px">Error Breakdown</h2><span class="meta" id="errtotal"></span></div>
+  <div id="errbuckets"></div>
+</div>
+
+<div class="card">
   <div class="sect-head"><h2>Machine Memory</h2><span class="meta">used GB over time · dashed lines are capacity</span></div>
   <div class="legend" id="memLegend"></div>
   <div id="memChart"></div>
@@ -195,6 +216,10 @@ const LOAD_SETTINGS = {
 const COMPACT_DROP_RATIO = 0.85;   // next < 85% of prev → compaction
 const COMPACT_MIN_TOKENS = 4000;   // …and at least this many tokens freed
 const REFRESH_MS = 30000;
+// Hermes compression config mirrored for health checks (mini config.yaml +
+// hitl-v1 profile as of 2026-07-25): summarizer model and trigger threshold.
+const COMPRESSION_SUMMARIZER = "supergemma4-26b-uncensored-mlx-v2";
+const COMPRESSION_THRESHOLD_TOKENS = 40000;
 
 let hours = 6;
 let records = [];
@@ -252,7 +277,9 @@ async function fetchData() {
 function analyse() {
   const memSeries = {};        // host -> [{ts, used, total, cpu}]
   const pool = new Map();      // device -> Map(model -> lastTs)
+  const poolHist = new Map();  // "device|model" -> [ts, ...] for churn detection
   const sessions = new Map();  // session_id -> {points:[], errors:[], model, platform}
+  const allErrors = [];        // every error record, with or without a session
   let latestPoolTs = 0;
 
   for (const r of records) {
@@ -261,16 +288,22 @@ function analyse() {
     } else if (r.kind === "pool_status" && r.model && r.device) {
       if (!pool.has(r.device)) pool.set(r.device, new Map());
       pool.get(r.device).set(r.model, r.ts);
+      const hk = r.device + "|" + r.model;
+      if (!poolHist.has(hk)) poolHist.set(hk, []);
+      poolHist.get(hk).push(r.ts);
       latestPoolTs = Math.max(latestPoolTs, r.ts);
     } else if (r.kind === "api" && r.session_id && r.input_tokens != null) {
       const s = sessions.get(r.session_id) || { points: [], errors: [], model: r.model, platform: r.platform };
       s.points.push({ ts: r.ts, tokens: r.input_tokens, out: r.output_tokens, dur: r.duration_s, tps: r.tps, model: r.model, fin: r.finish_reason });
       s.model = r.model || s.model;
       sessions.set(r.session_id, s);
-    } else if (r.kind === "error" && r.session_id) {
-      const s = sessions.get(r.session_id) || { points: [], errors: [], model: r.model, platform: r.platform };
-      s.errors.push({ ts: r.ts, error: r.error || r.event || "error", model: r.model, host: r.host, turn: r.turn_id, req: r.api_request_id });
-      sessions.set(r.session_id, s);
+    } else if (r.kind === "error") {
+      allErrors.push({ ts: r.ts, error: r.error || r.event || "error", sid: r.session_id || "", model: r.model });
+      if (r.session_id) {
+        const s = sessions.get(r.session_id) || { points: [], errors: [], model: r.model, platform: r.platform };
+        s.errors.push({ ts: r.ts, error: r.error || r.event || "error", model: r.model, host: r.host, turn: r.turn_id, req: r.api_request_id });
+        sessions.set(r.session_id, s);
+      }
     }
   }
 
@@ -292,7 +325,7 @@ function analyse() {
     const keep = [...models].filter(([, ts]) => latestPoolTs - ts < 120);
     if (keep.length) live.set(device, keep.map(([m]) => m));
   }
-  return { memSeries, live, sessions, compactions, pressure: poolPressure(sessions) };
+  return { memSeries, live, sessions, compactions, allErrors, poolHist, pressure: poolPressure(sessions) };
 }
 
 // Concurrent-context demand per model: each request occupies its input_tokens
@@ -324,6 +357,135 @@ function poolPressure(sessions) {
     out.push({ model, pts, cap, peak });
   }
   return out.sort((a, b) => (b.peak.val / (b.cap || 1e9)) - (a.peak.val / (a.cap || 1e9)));
+}
+
+// ---------------------------------------------------------------- health rules
+// Each rule returns findings {sev: crit|warn|info|ok, text, action?}. Evidence
+// travels in the text so a reader never has to trust a bare verdict.
+function healthFindings(A, now) {
+  const F = [];
+  const liveModels = new Set([...A.live.values()].flat());
+
+  // R1 — compression summarizer must be resident, or compactions silently no-op
+  // (the 2026-07-24 outage mode).
+  if (liveModels.size && !liveModels.has(COMPRESSION_SUMMARIZER)) {
+    F.push({ sev: "crit", text: `compression summarizer ${shortModel(COMPRESSION_SUMMARIZER)} is not loaded in the pool`, action: "load it (or repoint agents.compression) — compactions will fail as silent no-ops" });
+  }
+
+  // R2 — sessions past the compression threshold with no compaction yet.
+  for (const [sid, s] of A.sessions) {
+    if (!s.points.length) continue;
+    const last = s.points[s.points.length - 1];
+    if (now - last.ts > 1800) continue; // only currently-active sessions
+    const cap = (LOAD_SETTINGS[s.model] || {}).ctx;
+    if (last.tokens >= COMPRESSION_THRESHOLD_TOKENS && !s.compactions.length) {
+      const sev = cap && last.tokens >= cap * 0.7 ? "crit" : "warn";
+      F.push({ sev, text: `session ${sid.slice(0, 24)}… at ${fmtTok(last.tokens)} tok (threshold ${fmtTok(COMPRESSION_THRESHOLD_TOKENS)}) with 0 compactions`, action: "verify compression is firing for this profile" });
+    }
+    // R3 — overflow forecast from recent growth (needs ≥3 points, positive slope).
+    if (cap && s.points.length >= 3) {
+      const recent = s.points.slice(-5);
+      const dt = recent[recent.length - 1].ts - recent[0].ts;
+      const dtok = recent[recent.length - 1].tokens - recent[0].tokens;
+      if (dt > 60 && dtok > 0) {
+        const etaMin = (cap * 0.95 - last.tokens) / (dtok / dt) / 60;
+        if (etaMin > 0 && etaMin < 45) {
+          F.push({ sev: "warn", text: `session ${sid.slice(0, 24)}… growing ${fmtTok(dtok / dt * 60)} tok/min — reaches ${fmtTok(cap)} pool in ~${Math.round(etaMin)} min`, action: "expect compression or errors soon" });
+        }
+      }
+    }
+    // R4 — token waste: huge input for almost no output = a retry/failure loop.
+    const totIn = s.points.reduce((a, p) => a + p.tokens, 0);
+    const totOut = s.points.reduce((a, p) => a + (p.out || 0), 0);
+    if (totIn > 200000 && totOut > 0 && totIn / totOut > 50) {
+      F.push({ sev: "warn", text: `session ${sid.slice(0, 24)}… burned Σin ${fmtTok(totIn)} for Σout ${fmtTok(totOut)} (${Math.round(totIn / totOut)}:1)`, action: "check for a retry loop" });
+    }
+  }
+
+  // R5 — pool pressure peak.
+  const worst = A.pressure.find(p => p.cap);
+  if (worst) {
+    const pct = worst.peak.val / worst.cap * 100;
+    if (pct >= 100) F.push({ sev: "crit", text: `${shortModel(worst.model)} pool overflowed: ${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)} at ${fmtTime(worst.peak.ts)}`, action: "lower parallel, shrink sessions, or raise ctx" });
+    else if (pct >= 85) F.push({ sev: "warn", text: `${shortModel(worst.model)} pool peaked at ${pct.toFixed(0)}% (${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)})`, action: "watch concurrent sessions on this model" });
+  }
+  // R6 — capacity math: parallel × p95 session peak vs the pool.
+  const peaksByModel = new Map();
+  for (const [, s] of A.sessions) {
+    if (!s.model || !s.points.length) continue;
+    if (!peaksByModel.has(s.model)) peaksByModel.set(s.model, []);
+    peaksByModel.get(s.model).push(Math.max(...s.points.map(p => p.tokens)));
+  }
+  for (const [model, peaks] of peaksByModel) {
+    const cfg = LOAD_SETTINGS[model];
+    if (!cfg || !cfg.ctx || !cfg.parallel || peaks.length < 3) continue;
+    const p95 = peaks.sort((a, b) => a - b)[Math.floor((peaks.length - 1) * 0.95)];
+    if (cfg.parallel * p95 > cfg.ctx) {
+      F.push({ sev: "warn", text: `${shortModel(model)}: parallel ${cfg.parallel} × p95 session ${fmtTok(p95)} = ${fmtTok(cfg.parallel * p95)} > pool ${fmtTok(cfg.ctx)}`, action: "lower parallel or raise loaded ctx" });
+    }
+  }
+
+  // R7 — host memory headroom.
+  for (const [host, pts] of Object.entries(A.memSeries)) {
+    const last = pts[pts.length - 1];
+    const pct = last.used / last.total * 100;
+    if (pct >= 97) F.push({ sev: "crit", text: `${host} memory at ${pct.toFixed(0)}% (${last.used.toFixed(1)}/${last.total.toFixed(0)} GB)`, action: "model loads will fail; unload something" });
+    else if (pct >= 90) F.push({ sev: "warn", text: `${host} memory at ${pct.toFixed(0)}% (${last.used.toFixed(1)}/${last.total.toFixed(0)} GB)` });
+  }
+
+  // R8 — error burst in the last 15 minutes.
+  const recentErrs = A.allErrors.filter(e => now - e.ts < 900);
+  if (recentErrs.length >= 3) {
+    F.push({ sev: "warn", text: `${recentErrs.length} errors in the last 15 min`, action: "see error breakdown / events table" });
+  }
+
+  // R9 — residency churn: repeated gaps in a model's pool_status trail.
+  for (const [key, tss] of A.poolHist) {
+    if (tss.length < 5) continue;
+    let gaps = 0;
+    for (let i = 1; i < tss.length; i++) if (tss[i] - tss[i - 1] > 180) gaps++;
+    if (gaps >= 2) {
+      const [device, model] = key.split("|");
+      F.push({ sev: "warn", text: `${shortModel(model)} flapped in/out of the pool ${gaps}× on ${device}`, action: "check TTL eviction or LM Link stability" });
+    }
+  }
+
+  // R10 — idle residency (only judged on longer ranges).
+  if (hours >= 6) {
+    const used = new Set(peaksByModel.keys());
+    for (const m of liveModels) {
+      const cfg = LOAD_SETTINGS[m] || {};
+      if (!used.has(m) && cfg.gb > 5) {
+        F.push({ sev: "info", text: `${shortModel(m)} loaded (${cfg.gb} GB) but served no requests in range`, action: "unload if idle persists" });
+      }
+    }
+  }
+
+  const order = { crit: 0, warn: 1, info: 2 };
+  F.sort((a, b) => order[a.sev] - order[b.sev]);
+  if (!F.some(f => f.sev === "crit" || f.sev === "warn")) {
+    F.unshift({ sev: "ok", text: "all health checks passing — compression, pool pressure, capacity math, memory, errors, residency" });
+  }
+  return F;
+}
+
+const ERROR_BUCKETS = [
+  { label: "context exceeded", sev: "crit", re: /context.*exceed|context size/i },
+  { label: "model load failed", sev: "crit", re: /load|insufficient.*resources/i },
+  { label: "timeout", sev: "warn", re: /timeout|timed out/i },
+  { label: "connection", sev: "warn", re: /connect|refused|unreachable|socket|network/i },
+  { label: "empty response", sev: "warn", re: /empty.*response/i },
+  { label: "api request error", sev: "warn", re: /api_request_error/i },
+];
+function errorBuckets(allErrors) {
+  const counts = new Map();
+  for (const e of allErrors) {
+    const bucket = ERROR_BUCKETS.find(b => b.re.test(e.error)) || { label: "other", sev: "info" };
+    const c = counts.get(bucket.label) || { label: bucket.label, sev: bucket.sev, count: 0 };
+    c.count++;
+    counts.set(bucket.label, c);
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count);
 }
 
 // ---------------------------------------------------------------- charts
@@ -413,9 +575,22 @@ function lineChart(container, seriesList, opts) {
 
 // ---------------------------------------------------------------- render
 function render() {
-  const { memSeries, live, sessions, compactions, pressure } = analyse();
+  const A = analyse();
+  const { memSeries, live, sessions, compactions, pressure } = A;
   lastSessions = sessions;
   const now = Date.now() / 1000;
+
+  // health & recommendations
+  const icons = { crit: "✕", warn: "⚠", info: "◦", ok: "✓" };
+  $("#findings").innerHTML = healthFindings(A, now).map(f =>
+    `<div class="finding ${f.sev}"><span class="fico">${icons[f.sev]}</span><span>${esc(f.text)}${f.action ? ` <span class="faction">→ ${esc(f.action)}</span>` : ""}</span></div>`
+  ).join("");
+  const buckets = errorBuckets(A.allErrors);
+  const maxCount = Math.max(1, ...buckets.map(b => b.count));
+  $("#errtotal").textContent = A.allErrors.length ? `${A.allErrors.length} errors in range` : "";
+  $("#errbuckets").innerHTML = buckets.length
+    ? buckets.map(b => `<div class="bucketrow ${b.sev}"><span class="blab">${esc(b.label)}</span><span class="bbar" style="width:${(b.count / maxCount * 220).toFixed(0)}px"></span><span class="bcount">${b.count}</span></div>`).join("")
+    : '<div class="empty">no errors in range</div>';
 
   const newest = records.length ? records[records.length - 1].ts : 0;
   const age = now - newest;
