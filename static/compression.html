@@ -1,149 +1,168 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Compression &amp; Memory — Hermes LAN</title>
+<title>Compression &amp; Memory — Hermes LLM Metrics</title>
 <style>
-  /* Dark terminal look, matching the metrics dashboard. Palette validated
-     (dataviz six checks, dark surface #1a1a19): blue/orange/aqua + status set. */
-  :root {
-    color-scheme: dark;
-    --surface-0: #111110;
-    --surface-1: #1a1a19;
-    --surface-2: #242422;
-    --border:    #33332f;
-    --text-primary:   #ffffff;
-    --text-secondary: #c3c2b7;
-    --text-muted:     #807f76;
-    --series-1: #3987e5;  /* mini */
-    --series-2: #d95926;  /* mbp */
-    --series-3: #199e70;  /* pomps / third machine */
-    --seq-400:  #3987e5;
-    --seq-600:  #184f95;
-    --status-good:     #0ca30c;
-    --status-warning:  #fab219;
-    --status-critical: #d03b3b;
+/* Theme + components mirror static/index.html so this page reads as part of
+   the same dashboard. Keep the variable blocks in sync with index.html. */
+:root {
+  --surface-1: #ffffff; --page: #f7f7f4;
+  --ink-1: #1c1c1a; --ink-2: #52514e; --ink-3: #82806f;
+  --grid: #efeee8; --axis: #b5b3a6; --ring: #e7e6e0;
+  --good: #006300; --critical: #e05c5c; --warn: #8a6300;
+  --s1: #4f7cf0; --s2: #12b5a5; --s3: #f0a04f;
+  --fs-xs: 10.5px; --fs-sm: 11.5px; --fs-md: 12.5px; --fs-lg: 14px;
+  --radius: 12px;
+  --card-shadow: 0 1px 2px rgba(0,0,0,.03);
+}
+html[data-theme="dark"] {
+  --surface-1: #1d1d1a; --page: #141412;
+  --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
+  --grid: #262622; --axis: #5c5a50; --ring: #2c2c27;
+  --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
+  --s1: #7b9bf5; --s2: #2dd4c3; --s3: #f5b567;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-theme="auto"] {
+    --surface-1: #1d1d1a; --page: #141412;
+    --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
+    --grid: #262622; --axis: #5c5a50; --ring: #2c2c27;
+    --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
+    --s1: #7b9bf5; --s2: #2dd4c3; --s3: #f5b567;
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 18px 22px 40px;
-    background: var(--surface-0); color: var(--text-primary);
-    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-  a { color: var(--series-1); }
-  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 4px; }
-  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
-  .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-              background: var(--status-good); margin-right: 6px; }
-  .live-dot.stale { background: var(--status-warning); }
-  #meta { color: var(--text-muted); font-size: 12px; }
-  .filters { display: flex; gap: 8px; margin: 10px 0 18px; align-items: center; }
-  .filters button {
-    background: var(--surface-1); color: var(--text-secondary);
-    border: 1px solid var(--border); border-radius: 6px;
-    font: inherit; font-size: 12px; padding: 4px 12px; cursor: pointer;
-  }
-  .filters button[aria-pressed="true"] { background: var(--surface-2); color: var(--text-primary); border-color: var(--text-muted); }
-  .filters .spacer { flex: 1; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
-  .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
-  .tile .label { color: var(--text-muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
-  .tile .value { font-size: 22px; font-weight: 600; margin-top: 2px; }
-  .tile .sub { color: var(--text-secondary); font-size: 11px; margin-top: 2px; }
-  section { margin-bottom: 26px; }
-  section > h2 { font-size: 13px; font-weight: 600; color: var(--text-secondary);
-                 text-transform: uppercase; letter-spacing: .07em; margin: 0 0 10px; }
-  .panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
-  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--text-secondary); margin: 0 0 6px 6px; }
-  .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
-  svg text { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--text-muted); }
-  svg .axis line, svg .grid line { stroke: var(--border); stroke-width: 1; }
-  .sess-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
-  .sess-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 4px; }
-  .sess-head .sid { color: var(--text-primary); font-weight: 600; }
-  .sess-head .mdl { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sess-stats { font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
-  .residency { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
-  .dev h3 { margin: 0 0 8px; font-size: 12px; color: var(--text-primary); }
-  .dev h3 .ram { color: var(--text-muted); font-weight: 400; }
-  .model-row { margin: 8px 0; }
-  .model-row .name { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .model-row .bar-wrap { background: var(--surface-2); border-radius: 4px; height: 14px; margin-top: 3px; position: relative; overflow: hidden; }
-  .model-row .bar { height: 100%; border-radius: 4px 0 0 4px; background: var(--seq-400); }
-  .model-row .detail { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
-  .note { color: var(--text-muted); font-size: 11px; margin-top: 8px; }
-  #tooltip {
-    position: fixed; pointer-events: none; display: none; z-index: 10;
-    background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
-    padding: 6px 9px; font-size: 12px; color: var(--text-primary); max-width: 320px;
-    box-shadow: 0 4px 14px rgba(0,0,0,.5);
-  }
-  #tooltip .t-muted { color: var(--text-muted); }
-  table { border-collapse: collapse; width: 100%; font-size: 12px; }
-  th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--border); }
-  th { color: var(--text-muted); font-weight: 400; }
-  td.good { color: var(--status-good); }
-  td.bad { color: var(--status-critical); }
-  .empty { color: var(--text-muted); padding: 20px; text-align: center; }
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  background: var(--page); color: var(--ink-1);
+  font: var(--fs-lg)/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: 0 16px 24px; max-width: 1500px; margin: 0 auto;
+}
+a { color: var(--s1); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-md); }
+header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 0 10px; }
+header h1 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; }
+#conn { font-size: var(--fs-sm); color: var(--ink-3); display: inline-flex; align-items: center; gap: 5px; }
+#conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; }
+#conn.stale .dot { background: var(--warn); }
+.spacer { flex: 1; }
+.controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; font-size: var(--fs-sm); color: var(--ink-3); }
+.seg { display: inline-flex; border: 1px solid var(--ring); border-radius: 8px; overflow: hidden; }
+.seg button {
+  border: 0; padding: 5px 12px; background: transparent; color: var(--ink-2);
+  font: inherit; font-size: var(--fs-sm); cursor: pointer;
+}
+.seg button.on { background: var(--surface-1); color: var(--ink-1); font-weight: 600; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.tile { background: var(--surface-1); border: 1px solid var(--ring); border-radius: var(--radius); padding: 12px 14px 10px; box-shadow: var(--card-shadow); }
+.tile .k { font-size: var(--fs-sm); color: var(--ink-3); display: flex; align-items: center; gap: 6px; }
+.tile .v { font-size: 24px; font-weight: 650; letter-spacing: -.02em; margin-top: 2px; }
+.tile .v .unit { font-size: var(--fs-md); font-weight: 400; color: var(--ink-3); }
+.tile .sub { font-size: var(--fs-sm); color: var(--ink-2); margin-top: 2px; }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 3px; }
+.card { min-width: 0; max-width: 100%; background: var(--surface-1); border: 1px solid var(--ring); border-radius: var(--radius); padding: 14px; margin-bottom: 14px; box-shadow: var(--card-shadow); }
+.card h2 { font-size: var(--fs-md); font-weight: 600; color: var(--ink-2); margin-bottom: 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.card h2 .meta { font-weight: 400; color: var(--ink-3); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; margin-bottom: 14px; }
+.grid2 .card { margin-bottom: 0; }
+.sess-head { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-md); margin-bottom: 2px; }
+.sess-head .sid { font-weight: 600; color: var(--ink-1); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.sess-head .mdl { color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-stats { font-size: var(--fs-sm); color: var(--ink-3); margin-bottom: 4px; }
+.model-row { margin: 8px 0; }
+.model-row .name { font-size: var(--fs-md); color: var(--ink-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-row .bar-wrap { background: var(--grid); border-radius: 4px; height: 12px; margin-top: 4px; overflow: hidden; }
+.model-row .bar { height: 100%; border-radius: 4px 0 0 4px; background: var(--s1); }
+.model-row .detail { font-size: var(--fs-sm); color: var(--ink-3); margin-top: 3px; }
+.note { color: var(--ink-3); font-size: var(--fs-sm); margin-top: 8px; }
+svg text { font: 10.5px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink-3); }
+svg .grid line { stroke: var(--grid); stroke-width: 1; }
+#tooltip {
+  position: fixed; pointer-events: none; display: none; z-index: 10;
+  background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.18); padding: 8px 10px; font-size: var(--fs-sm); min-width: 170px; max-width: 320px;
+}
+#tooltip .t-model { font-weight: 600; margin-bottom: 3px; }
+#tooltip .row { display: flex; justify-content: space-between; gap: 14px; color: var(--ink-2); }
+#tooltip .row b { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+#tooltip .tip-note { margin-top: 4px; color: var(--ink-3); font-size: var(--fs-xs); }
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
+th { text-align: left; color: var(--ink-3); font-weight: 500; font-size: var(--fs-sm); padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+td { padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.good { color: var(--good); }
+td.bad { color: var(--critical); }
+.empty { color: var(--ink-3); padding: 20px; text-align: center; font-size: var(--fs-md); }
+@media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid2 { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <header>
-  <h1><span class="live-dot" id="livedot"></span>Compression &amp; Memory</h1>
-  <span id="meta">loading…</span>
-  <span style="flex:1"></span>
-  <a href="/">← operations</a>
-</header>
-<div class="filters" role="group" aria-label="time range">
-  <button data-hours="1">1h</button>
-  <button data-hours="6" aria-pressed="true">6h</button>
-  <button data-hours="24">24h</button>
+  <h1>Compression &amp; Memory</h1>
+  <span id="conn"><span class="dot"></span><span id="meta">loading…</span></span>
   <span class="spacer"></span>
-  <button id="tableToggle" aria-pressed="false">table view</button>
+  <a href="/">← Overview</a>
+</header>
+<div class="controls">
+  <span>Range</span>
+  <span class="seg" role="group" aria-label="time range">
+    <button data-hours="1">1h</button>
+    <button data-hours="6" class="on">6h</button>
+    <button data-hours="24">24h</button>
+  </span>
+  <span>Theme</span>
+  <span class="seg" id="themesel" role="group" aria-label="Color theme">
+    <button data-theme="light">Light</button>
+    <button data-theme="dark">Dark</button>
+    <button data-theme="auto" class="on">Auto</button>
+  </span>
+  <span class="spacer"></span>
+  <span class="seg"><button id="tableToggle" aria-pressed="false">Events table</button></span>
 </div>
 
 <div class="tiles" id="tiles"></div>
 
-<section>
-  <h2>Machine memory — used GB over time</h2>
-  <div class="panel">
-    <div class="legend" id="memLegend"></div>
-    <div id="memChart"></div>
-  </div>
-</section>
+<div class="card">
+  <h2>Machine memory <span class="meta">used GB over time, dashed lines are capacity</span></h2>
+  <div id="memLegend" style="display:flex;gap:16px;font-size:var(--fs-sm);color:var(--ink-2);margin-bottom:6px"></div>
+  <div id="memChart"></div>
+</div>
 
-<section id="poolSection" hidden>
-  <h2>KV pool pressure — concurrent context vs loaded ctx</h2>
-  <div class="sess-grid" id="pool"></div>
-  <p class="note">Sum of input tokens across requests in flight at the same moment on one model (each request active for its measured duration). All parallel slots share one KV pool of ctx tokens — when this line crosses the cap, LM Studio returns "Context size has been exceeded" for every request on the model.</p>
-</section>
+<div class="card">
+  <h2>KV pool pressure <span class="meta">tokens in flight per model vs its loaded context pool</span></h2>
+  <div class="grid2" id="pool" style="margin-bottom:0"></div>
+  <p class="note">Every parallel slot shares one KV pool of the loaded context length — requests fail when a line crosses its dashed cap.</p>
+</div>
 
-<section>
-  <h2>Agent sessions — context size per request <span style="text-transform:none">(▼ = compaction, ✕ = API error)</span></h2>
-  <div class="sess-grid" id="sessions"></div>
-</section>
+<div class="card">
+  <h2>Agent sessions <span class="meta">context size per request · ▼ compaction · ✕ error</span></h2>
+  <div class="grid2" id="sessions" style="margin-bottom:0"></div>
+</div>
 
-<section>
-  <h2>Model residency (LM Link pool)</h2>
-  <div class="residency" id="residency"></div>
+<div class="card">
+  <h2>Model residency <span class="meta">LM Link pool</span></h2>
+  <div class="grid2" id="residency" style="margin-bottom:0"></div>
   <p class="note">Sizes / context / parallel are the load settings captured 2026-07-24 (LM Studio doesn't stream them); residency itself is live from pool_status.</p>
-</section>
+</div>
 
-<section id="tableSection" hidden>
-  <h2>Events table</h2>
-  <div class="panel" id="eventsTable"></div>
-</section>
+<div class="card" id="tableSection" hidden>
+  <h2>Events</h2>
+  <div id="eventsTable"></div>
+</div>
 
 <div id="tooltip" role="status"></div>
 
 <script>
 "use strict";
+// Shared theme with the main dashboard (same origin, same localStorage key).
+try { document.documentElement.dataset.theme = localStorage.getItem("hermesMetricsTheme") || "auto"; } catch (e) {}
+
 // ---------------------------------------------------------------- constants
 const HOSTS = {
-  mini: { label: "mini",  color: "var(--series-1)", hex: "#3987e5" },
-  mbp:  { label: "mbp",   color: "var(--series-2)", hex: "#d95926" },
-  pomps:{ label: "pomps", color: "var(--series-3)", hex: "#199e70" },
+  mini: { label: "mini",  color: "var(--s1)" },
+  mbp:  { label: "mbp",   color: "var(--s3)" },
+  pomps:{ label: "pomps", color: "var(--s2)" },
 };
 const DEVICE_HOST = { "Christians-Mini": "mini", "Christians-MBP": "mbp", "Pomps": "pomps" };
 // Load settings snapshot (2026-07-24): update when models are reloaded differently.
@@ -158,11 +177,10 @@ const REFRESH_MS = 30000;
 
 let hours = 6;
 let records = [];
-let lastFetch = 0;
 
 // ---------------------------------------------------------------- utils
 const $ = (sel) => document.querySelector(sel);
-const fmtTok = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n);
+const fmtTok = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(Math.round(n));
 const fmtTime = (ts) => new Date(ts * 1000).toTimeString().slice(0, 5);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const shortModel = (m) => String(m || "?").replace("qwen3.6-35b-a3b-", "q35-").replace("-uncensored", "").replace("-mlx-v2", "");
@@ -198,7 +216,6 @@ async function fetchData() {
   const res = await fetch(`/api/recent?hours=${hours}&limit=20000`);
   const body = await res.json();
   records = (body.records || []).slice().sort((a, b) => a.ts - b.ts);
-  lastFetch = Date.now();
   render();
 }
 
@@ -245,7 +262,7 @@ function analyse() {
     const keep = [...models].filter(([, ts]) => latestPoolTs - ts < 120);
     if (keep.length) live.set(device, keep.map(([m]) => m));
   }
-  return { memSeries, live, sessions, compactions, poolPressure: poolPressure(sessions) };
+  return { memSeries, live, sessions, compactions, pressure: poolPressure(sessions) };
 }
 
 // Concurrent-context demand per model: each request occupies its input_tokens
@@ -281,7 +298,6 @@ function poolPressure(sessions) {
 
 // ---------------------------------------------------------------- charts
 function lineChart(container, seriesList, opts) {
-  // seriesList: [{name, color, pts:[{ts, val, meta}], guides:[{val,label}]}]
   const W = container.clientWidth || 600, H = opts.height || 180;
   const M = { top: 10, right: 64, bottom: 22, left: 44 };
   const iw = W - M.left - M.right, ih = H - M.top - M.bottom;
@@ -307,33 +323,43 @@ function lineChart(container, seriesList, opts) {
     const ts = t0 + (t1 - t0) / xticks * i;
     svg.appendChild(txt(X(ts), H - 6, fmtTime(ts), { "text-anchor": "middle" }));
   }
+  const rightLabelYs = [];
+  const placeRightLabel = (y) => {
+    // Nudge right-edge labels apart so guide caps and line-end names never overlap.
+    let ly = y;
+    while (rightLabelYs.some(o => Math.abs(o - ly) < 11)) ly += 11;
+    rightLabelYs.push(ly);
+    return ly;
+  };
   for (const s of seriesList) {
     for (const g of s.guides || []) {
       svg.appendChild(el("line", { x1: M.left, x2: W - M.right, y1: Y(g.val), y2: Y(g.val),
-        stroke: s.color, "stroke-dasharray": "3 5", "stroke-opacity": .45, "stroke-width": 1 }));
-      svg.appendChild(txt(W - M.right + 4, Y(g.val) + 4, g.label, { fill: s.color, "fill-opacity": .8 }));
+        stroke: s.color, "stroke-dasharray": "3 5", "stroke-opacity": .5, "stroke-width": 1 }));
+      svg.appendChild(txt(W - M.right + 4, placeRightLabel(Y(g.val) + 4), g.label, { fill: s.color, "fill-opacity": .85 }));
     }
     if (!s.pts.length) continue;
     const d = s.pts.map((p, i) => (i ? "L" : "M") + X(p.ts).toFixed(1) + " " + Y(p.val).toFixed(1)).join(" ");
     svg.appendChild(el("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round" }));
-    const last = s.pts[s.pts.length - 1];
-    svg.appendChild(txt(Math.min(X(last.ts) + 5, W - M.right + 4), Y(last.val) + 4, s.name, { fill: s.color }));
+    if (s.name) {
+      const last = s.pts[s.pts.length - 1];
+      svg.appendChild(txt(W - M.right + 4, placeRightLabel(Y(last.val) + 4), s.name, { fill: s.color }));
+    }
   }
   for (const mk of opts.markers || []) {
     const x = X(mk.ts), y = Y(mk.val);
     if (mk.type === "compact") {
-      svg.appendChild(el("path", { d: `M${x - 5} ${y - 9} L${x + 5} ${y - 9} L${x} ${y - 1} Z`,
-        fill: "var(--status-good)", stroke: "var(--surface-1)", "stroke-width": 1 }));
+      svg.appendChild(el("path", { d: `M${x - 5} ${y - 11} L${x + 5} ${y - 11} L${x} ${y - 3} Z`,
+        fill: "var(--good)", stroke: "var(--surface-1)", "stroke-width": 1 }));
     } else {
-      const g = el("g", { stroke: "var(--status-critical)", "stroke-width": 2 });
+      const g = el("g", { stroke: "var(--critical)", "stroke-width": 2 });
       g.appendChild(el("line", { x1: x - 4, x2: x + 4, y1: y - 4, y2: y + 4 }));
       g.appendChild(el("line", { x1: x - 4, x2: x + 4, y1: y + 4, y2: y - 4 }));
       svg.appendChild(g);
     }
   }
   // hover: nearest point across series
-  const hot = el("circle", { r: 4.5, fill: "none", stroke: "var(--text-primary)", "stroke-width": 1.5, visibility: "hidden" });
-  const xline = el("line", { y1: M.top, y2: H - M.bottom, stroke: "var(--text-muted)", "stroke-dasharray": "2 4", visibility: "hidden" });
+  const hot = el("circle", { r: 4.5, fill: "none", stroke: "var(--ink-1)", "stroke-width": 1.5, visibility: "hidden" });
+  const xline = el("line", { y1: M.top, y2: H - M.bottom, stroke: "var(--axis)", "stroke-dasharray": "2 4", visibility: "hidden" });
   svg.appendChild(xline); svg.appendChild(hot);
   svg.addEventListener("mousemove", evt => {
     const box = svg.getBoundingClientRect();
@@ -357,13 +383,12 @@ function lineChart(container, seriesList, opts) {
 
 // ---------------------------------------------------------------- render
 function render() {
-  const { memSeries, live, sessions, compactions, poolPressure: pressure } = analyse();
+  const { memSeries, live, sessions, compactions, pressure } = analyse();
   const now = Date.now() / 1000;
 
-  // meta + liveness
   const newest = records.length ? records[records.length - 1].ts : 0;
   const age = now - newest;
-  $("#livedot").classList.toggle("stale", age > 180);
+  $("#conn").classList.toggle("stale", age > 180);
   $("#meta").textContent = records.length
     ? `${records.length} records · newest ${Math.round(age)}s ago · refreshes every 30s`
     : "no data";
@@ -372,53 +397,31 @@ function render() {
   const tiles = [];
   for (const [host, pts] of Object.entries(memSeries)) {
     const last = pts[pts.length - 1];
-    const meta = HOSTS[host] || { label: host, color: "var(--text-secondary)" };
-    tiles.push(`<div class="tile"><div class="label"><span class="swatch" style="background:${meta.color};display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px"></span>${esc(meta.label)} memory</div>
-      <div class="value">${last.used.toFixed(1)} <span style="font-size:13px;color:var(--text-muted)">/ ${last.total.toFixed(0)} GB</span></div>
-      <div class="sub">cpu load ${last.cpu != null ? last.cpu.toFixed(2) : "–"}</div></div>`);
+    const meta = HOSTS[host] || { label: host, color: "var(--ink-3)" };
+    tiles.push(`<div class="tile"><div class="k"><span class="swatch" style="background:${meta.color}"></span>${esc(meta.label)} memory</div>
+      <div class="v">${last.used.toFixed(1)} <span class="unit">/ ${last.total.toFixed(0)} GB</span></div>
+      <div class="sub">CPU load ${last.cpu != null ? last.cpu.toFixed(2) : "–"}</div></div>`);
   }
   const activeSessions = [...sessions.values()].filter(s => s.points.length && now - s.points[s.points.length - 1].ts < hours * 3600);
-  tiles.push(`<div class="tile"><div class="label">sessions in range</div><div class="value">${activeSessions.length}</div>
+  tiles.push(`<div class="tile"><div class="k">Sessions in range</div><div class="v">${activeSessions.length}</div>
     <div class="sub">${[...sessions.values()].reduce((a, s) => a + s.points.length, 0)} api calls</div></div>`);
   const lastC = compactions[compactions.length - 1];
-  tiles.push(`<div class="tile"><div class="label">compactions</div><div class="value">${compactions.length}</div>
-    <div class="sub">${lastC ? `last ${fmtTime(lastC.ts)}: ${fmtTok(lastC.before)}→${fmtTok(lastC.after)}` : "none in range"}</div></div>`);
+  tiles.push(`<div class="tile"><div class="k">Compactions</div><div class="v">${compactions.length}</div>
+    <div class="sub">${lastC ? `last ${fmtTime(lastC.ts)}: ${fmtTok(lastC.before)} → ${fmtTok(lastC.after)}` : "none in range"}</div></div>`);
   const worst = pressure.find(p => p.cap);
   if (worst) {
     const pct = worst.peak.val / worst.cap * 100;
-    const state = pct >= 100 ? ["var(--status-critical)", "✕ overflow"] :
-                  pct >= 85  ? ["var(--status-warning)", "⚠ near cap"] :
-                               ["var(--status-good)", "✓ ok"];
-    tiles.push(`<div class="tile"><div class="label">peak pool pressure</div>
-      <div class="value" style="color:${state[0]}">${pct.toFixed(0)}%</div>
-      <div class="sub">${state[1]} · ${esc(shortModel(worst.model))} ${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)} at ${fmtTime(worst.peak.ts)}</div></div>`);
+    const color = pct >= 100 ? "var(--critical)" : pct >= 85 ? "var(--warn)" : "";
+    const state = pct >= 100 ? "✕ overflow" : pct >= 85 ? "⚠ near cap" : "✓ ok";
+    tiles.push(`<div class="tile"><div class="k">Peak pool pressure</div>
+      <div class="v" style="color:${color}">${pct.toFixed(0)}<span class="unit">%</span></div>
+      <div class="sub">${state} · ${esc(shortModel(worst.model))} ${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)} at ${fmtTime(worst.peak.ts)}</div></div>`);
   }
   $("#tiles").innerHTML = tiles.join("");
 
-  // KV pool pressure panels
-  const poolSec = $("#poolSection"), poolGrid = $("#pool");
-  const shownPressure = pressure.slice(0, 4);
-  poolSec.hidden = !shownPressure.length;
-  poolGrid.innerHTML = "";
-  for (const pr of shownPressure) {
-    const panel = document.createElement("div");
-    panel.className = "panel";
-    const pct = pr.cap ? (pr.peak.val / pr.cap * 100).toFixed(0) + "% of pool" : "cap unknown";
-    panel.innerHTML = `<div class="sess-head"><span class="sid">${esc(shortModel(pr.model))}</span>
-      <span class="mdl">peak ${fmtTok(pr.peak.val)} · ${pct}</span></div><div class="pp-chart"></div>`;
-    poolGrid.appendChild(panel);
-    lineChart(panel.querySelector(".pp-chart"), [{
-      name: "", color: "var(--series-1)", pts: pr.pts,
-      guides: pr.cap ? [{ val: pr.cap, label: `pool ${fmtTok(pr.cap)}` }] : [],
-    }], {
-      height: 150, vMax: Math.max(pr.cap ? pr.cap * 1.15 : 0, pr.peak.val * 1.1), fmtY: fmtTok,
-      tip: p => `${fmtTime(p.ts)} · <b>${fmtTok(p.val)} tok</b> in flight<br><span class="t-muted">${p.meta.active} request${p.meta.active === 1 ? "" : "s"} · ${p.meta.sids.length} session${p.meta.sids.length === 1 ? "" : "s"}</span>`,
-    });
-  }
-
   // memory chart
   const memList = Object.entries(memSeries).map(([host, pts]) => {
-    const meta = HOSTS[host] || { label: host, color: "var(--text-secondary)" };
+    const meta = HOSTS[host] || { label: host, color: "var(--ink-3)" };
     return {
       name: meta.label, color: meta.color,
       pts: pts.map(p => ({ ts: p.ts, val: p.used, meta: p })),
@@ -426,11 +429,32 @@ function render() {
     };
   });
   $("#memLegend").innerHTML = memList.map(s =>
-    `<span><span class="swatch" style="background:${s.color}"></span>${esc(s.name)}</span>`).join("");
+    `<span><span class="swatch" style="background:${s.color};margin-right:5px"></span>${esc(s.name)}</span>`).join("");
   lineChart($("#memChart"), memList, {
     height: 200, fmtY: v => v.toFixed(0),
-    tip: (p, s) => `<b>${esc(s.name)}</b> · ${fmtTime(p.ts)}<br>${p.val.toFixed(2)} / ${p.meta.total} GB<br><span class="t-muted">cpu load ${p.meta.cpu != null ? p.meta.cpu.toFixed(2) : "–"}</span>`,
+    tip: (p, s) => `<div class="t-model">${esc(s.name)}</div><div class="row"><span>${fmtTime(p.ts)}</span><b>${p.val.toFixed(2)} / ${p.meta.total} GB</b></div><div class="tip-note">CPU load ${p.meta.cpu != null ? p.meta.cpu.toFixed(2) : "–"}</div>`,
   });
+
+  // KV pool pressure panels
+  const poolGrid = $("#pool");
+  poolGrid.innerHTML = "";
+  const shownPressure = pressure.slice(0, 4);
+  if (!shownPressure.length) poolGrid.innerHTML = '<div class="empty">no model traffic in range</div>';
+  for (const pr of shownPressure) {
+    const panel = document.createElement("div");
+    panel.className = "card";
+    const pct = pr.cap ? (pr.peak.val / pr.cap * 100).toFixed(0) + "% of pool" : "cap unknown";
+    panel.innerHTML = `<div class="sess-head"><span class="sid">${esc(shortModel(pr.model))}</span>
+      <span class="mdl">peak ${fmtTok(pr.peak.val)} · ${pct}</span></div><div class="pp-chart"></div>`;
+    poolGrid.appendChild(panel);
+    lineChart(panel.querySelector(".pp-chart"), [{
+      name: "", color: "var(--s1)", pts: pr.pts,
+      guides: pr.cap ? [{ val: pr.cap, label: `pool ${fmtTok(pr.cap)}` }] : [],
+    }], {
+      height: 150, vMax: Math.max(pr.cap ? pr.cap * 1.15 : 0, pr.peak.val * 1.1), fmtY: fmtTok,
+      tip: p => `<div class="row"><span>${fmtTime(p.ts)}</span><b>${fmtTok(p.val)} tok in flight</b></div><div class="tip-note">${p.meta.active} request${p.meta.active === 1 ? "" : "s"} · ${p.meta.sids.length} session${p.meta.sids.length === 1 ? "" : "s"}</div>`,
+    });
+  }
 
   // session panels — shared y-scale for comparability
   const shown = [...sessions.entries()]
@@ -440,10 +464,10 @@ function render() {
   const yMax = Math.max(10000, ...shown.flatMap(([, s]) => s.points.map(p => p.tokens))) * 1.1;
   const grid = $("#sessions");
   grid.innerHTML = "";
-  if (!shown.length) grid.innerHTML = '<div class="panel empty">no agent api calls in range</div>';
+  if (!shown.length) grid.innerHTML = '<div class="empty">no agent api calls in range</div>';
   for (const [sid, s] of shown) {
     const panel = document.createElement("div");
-    panel.className = "panel";
+    panel.className = "card";
     const short = sid.length > 26 ? sid.slice(0, 26) + "…" : sid;
     const totIn = s.points.reduce((a, p) => a + p.tokens, 0);
     const totOut = s.points.reduce((a, p) => a + (p.out || 0), 0);
@@ -463,29 +487,30 @@ function render() {
       <div class="sess-chart"></div>`;
     grid.appendChild(panel);
     const markers = [
-      ...s.compactions.map(c => ({ type: "compact", ts: c.ts, val: c.after, before: c.before, after: c.after })),
-      ...s.errors.map(e => ({ type: "error", ts: e.ts, val: nearestTokens(s, e.ts), error: e.error })),
+      ...s.compactions.map(c => ({ type: "compact", ts: c.ts, val: c.after })),
+      ...s.errors.map(e => ({ type: "error", ts: e.ts, val: nearestTokens(s, e.ts) })),
     ];
     lineChart(panel.querySelector(".sess-chart"), [{
-      name: "", color: "var(--series-1)",
+      name: "", color: "var(--s1)",
       pts: s.points.map(p => ({ ts: p.ts, val: p.tokens, meta: p })),
     }], {
       height: 150, vMax: yMax, fmtY: fmtTok, markers,
-      tip: p => `${fmtTime(p.ts)} · <b>${fmtTok(p.val)} tok</b> context<br><span class="t-muted">out ${p.meta.out ?? "–"} tok · ${p.meta.dur ? p.meta.dur.toFixed(1) + "s" : "–"}</span>`,
+      tip: p => `<div class="row"><span>${fmtTime(p.ts)}</span><b>${fmtTok(p.val)} tok context</b></div><div class="tip-note">out ${p.meta.out ?? "–"} tok · ${p.meta.dur ? p.meta.dur.toFixed(1) + "s" : "–"}</div>`,
     });
   }
 
   // residency
   const resWrap = $("#residency");
   resWrap.innerHTML = "";
-  if (!live.size) resWrap.innerHTML = '<div class="panel empty">no pool_status data</div>';
+  if (!live.size) resWrap.innerHTML = '<div class="empty">no pool_status data</div>';
   for (const [device, models] of live) {
     const host = DEVICE_HOST[device];
     const mem = host && memSeries[host] ? memSeries[host][memSeries[host].length - 1] : null;
     const card = document.createElement("div");
-    card.className = "panel dev";
-    const swatch = host && HOSTS[host] ? `<span class="swatch" style="background:${HOSTS[host].color};display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px"></span>` : "";
-    card.innerHTML = `<h3>${swatch}${esc(device)} ${mem ? `<span class="ram">· ${mem.used.toFixed(1)}/${mem.total.toFixed(0)} GB used</span>` : ""}</h3>`;
+    card.className = "card";
+    const swatch = host && HOSTS[host] ? `<span class="swatch" style="background:${HOSTS[host].color};margin-right:6px"></span>` : "";
+    card.innerHTML = `<div class="sess-head"><span class="sid" style="font-family:inherit">${swatch}${esc(device)}</span>
+      ${mem ? `<span class="mdl">${mem.used.toFixed(1)}/${mem.total.toFixed(0)} GB used</span>` : ""}</div>`;
     resWrap.appendChild(card);
     const denom = mem ? mem.total : 64;
     for (const m of models.sort()) {
@@ -506,7 +531,7 @@ function render() {
     ...[...sessions.entries()].flatMap(([sid, s]) => s.errors.map(e => ({ ts: e.ts, kind: "error", detail: `${sid}: ${e.error}`, cls: "bad" }))),
   ].sort((a, b) => b.ts - a.ts).slice(0, 60);
   $("#eventsTable").innerHTML = rows.length
-    ? `<table><thead><tr><th>time</th><th>event</th><th>detail</th></tr></thead><tbody>` +
+    ? `<table><thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead><tbody>` +
       rows.map(r => `<tr><td>${fmtTime(r.ts)}</td><td class="${r.cls}">${esc(r.kind)}</td><td>${esc(r.detail)}</td></tr>`).join("") +
       `</tbody></table>`
     : '<div class="empty">no compaction or error events in range</div>';
@@ -519,18 +544,31 @@ function nearestTokens(s, ts) {
 }
 
 // ---------------------------------------------------------------- wiring
-for (const b of document.querySelectorAll(".filters button[data-hours]")) {
+for (const b of document.querySelectorAll(".seg button[data-hours]")) {
   b.addEventListener("click", () => {
-    document.querySelectorAll(".filters button[data-hours]").forEach(x => x.setAttribute("aria-pressed", "false"));
-    b.setAttribute("aria-pressed", "true");
+    document.querySelectorAll(".seg button[data-hours]").forEach(x => x.classList.remove("on"));
+    b.classList.add("on");
     hours = Number(b.dataset.hours);
     fetchData().catch(console.error);
+  });
+}
+const themeButtons = document.querySelectorAll("#themesel button");
+function markTheme(mode) {
+  themeButtons.forEach(b => b.classList.toggle("on", b.dataset.theme === mode));
+}
+markTheme(document.documentElement.dataset.theme || "auto");
+for (const b of themeButtons) {
+  b.addEventListener("click", () => {
+    document.documentElement.dataset.theme = b.dataset.theme;
+    try { localStorage.setItem("hermesMetricsTheme", b.dataset.theme); } catch (e) {}
+    markTheme(b.dataset.theme);
   });
 }
 $("#tableToggle").addEventListener("click", () => {
   const sec = $("#tableSection");
   sec.hidden = !sec.hidden;
   $("#tableToggle").setAttribute("aria-pressed", String(!sec.hidden));
+  $("#tableToggle").classList.toggle("on", !sec.hidden);
 });
 addEventListener("resize", () => { if (records.length) render(); });
 
