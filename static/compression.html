@@ -94,6 +94,18 @@ a:hover { text-decoration: underline; }
 .model-row .bar { height: 100%; background: var(--mid); }
 .model-row .detail { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--mid-55); margin-top: 4px; }
 .note { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--mid-55); margin-top: 10px; }
+.clickable { cursor: pointer; border-bottom: 1px dotted var(--mid-30); }
+.clickable:hover { border-bottom-color: var(--mid); }
+.sess-name { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--mid); margin: 2px 0 5px; }
+tr.evrow { cursor: pointer; }
+tr.evrow:hover td { background: rgba(255,230,203,.05); }
+tr.evdetail td { white-space: normal; padding: 10px 12px; background: rgba(4,28,28,.65); border-bottom: 1px solid var(--mid-16); }
+.evname { color: var(--mid); }
+.everr { color: var(--red); word-break: break-word; display: block; margin: 4px 0; }
+.evtl { margin-top: 6px; }
+.evtl div { padding: 1px 0; color: var(--mid-75); }
+.evtl .err { color: var(--red); }
+.evtl .cmp { color: var(--green); }
 svg text { font: 10px var(--font-mono); fill: var(--mid-55); letter-spacing: .05em; }
 svg .grid line { stroke: var(--mid-08); stroke-width: 1; }
 #tooltip {
@@ -186,6 +198,9 @@ const REFRESH_MS = 30000;
 
 let hours = 6;
 let records = [];
+let sessionNames = {};   // id -> title (from /api/session-names; cron titles carry the job name)
+let lastSessions = null; // sessions map from the latest analyse(), for event drill-downs
+let lastEvents = [];     // events table rows, for click-to-expand
 
 // ---------------------------------------------------------------- utils
 const $ = (sel) => document.querySelector(sel);
@@ -222,9 +237,15 @@ function hideTip() { tooltip.style.display = "none"; }
 
 // ---------------------------------------------------------------- data
 async function fetchData() {
-  const res = await fetch(`/api/recent?hours=${hours}&limit=20000`);
-  const body = await res.json();
+  const [recRes, nameRes] = await Promise.all([
+    fetch(`/api/recent?hours=${hours}&limit=20000`),
+    fetch("/api/session-names").catch(() => null),
+  ]);
+  const body = await recRes.json();
   records = (body.records || []).slice().sort((a, b) => a.ts - b.ts);
+  if (nameRes && nameRes.ok) {
+    try { sessionNames = await nameRes.json(); } catch (e) { /* keep previous */ }
+  }
   render();
 }
 
@@ -243,12 +264,12 @@ function analyse() {
       latestPoolTs = Math.max(latestPoolTs, r.ts);
     } else if (r.kind === "api" && r.session_id && r.input_tokens != null) {
       const s = sessions.get(r.session_id) || { points: [], errors: [], model: r.model, platform: r.platform };
-      s.points.push({ ts: r.ts, tokens: r.input_tokens, out: r.output_tokens, dur: r.duration_s, tps: r.tps, model: r.model });
+      s.points.push({ ts: r.ts, tokens: r.input_tokens, out: r.output_tokens, dur: r.duration_s, tps: r.tps, model: r.model, fin: r.finish_reason });
       s.model = r.model || s.model;
       sessions.set(r.session_id, s);
     } else if (r.kind === "error" && r.session_id) {
       const s = sessions.get(r.session_id) || { points: [], errors: [], model: r.model, platform: r.platform };
-      s.errors.push({ ts: r.ts, error: r.error || r.event || "error" });
+      s.errors.push({ ts: r.ts, error: r.error || r.event || "error", model: r.model, host: r.host, turn: r.turn_id, req: r.api_request_id });
       sessions.set(r.session_id, s);
     }
   }
@@ -393,6 +414,7 @@ function lineChart(container, seriesList, opts) {
 // ---------------------------------------------------------------- render
 function render() {
   const { memSeries, live, sessions, compactions, pressure } = analyse();
+  lastSessions = sessions;
   const now = Date.now() / 1000;
 
   const newest = records.length ? records[records.length - 1].ts : 0;
@@ -487,10 +509,16 @@ function render() {
       s.compactions.length ? `compacted ${s.compactions.length}× (−${fmtTok(freed)})` : null,
       s.errors.length ? `${s.errors.length} error${s.errors.length === 1 ? "" : "s"}` : null,
     ].filter(Boolean).join(" · ");
-    panel.innerHTML = `<div class="sess-head"><span class="sid">${esc(short)}</span>
+    const name = sessionNames[sid];
+    panel.innerHTML = `<div class="sess-head"><span class="sid clickable" title="show session name">${esc(short)}</span>
       <span class="mdl">${esc(shortModel(s.model))}${s.platform ? " · " + esc(s.platform) : ""}</span></div>
+      <div class="sess-name" hidden>${name ? esc(name) : "no name recorded"} · ${esc(sid)}</div>
       <div class="sess-stats">${esc(bits)}</div>
       <div class="sess-chart"></div>`;
+    panel.querySelector(".sid").addEventListener("click", () => {
+      const n = panel.querySelector(".sess-name");
+      n.hidden = !n.hidden;
+    });
     grid.appendChild(panel);
     const markers = [
       ...s.compactions.map(c => ({ type: "compact", ts: c.ts, val: c.after })),
@@ -531,16 +559,44 @@ function render() {
     }
   }
 
-  // events table
-  const evRows = [
-    ...compactions.map(c => ({ ts: c.ts, kind: "compaction", detail: `${c.sid}: ${fmtTok(c.before)} → ${fmtTok(c.after)} (−${fmtTok(c.before - c.after)})`, cls: "good" })),
-    ...[...sessions.entries()].flatMap(([sid, s]) => s.errors.map(e => ({ ts: e.ts, kind: "error", detail: `${sid}: ${e.error}`, cls: "bad" }))),
+  // events table — rows expand to the session's full request chain
+  lastEvents = [
+    ...compactions.map(c => ({ ts: c.ts, sid: c.sid, kind: "compaction", detail: `${c.sid}: ${fmtTok(c.before)} → ${fmtTok(c.after)} (−${fmtTok(c.before - c.after)})`, cls: "good" })),
+    ...[...sessions.entries()].flatMap(([sid, s]) => s.errors.map(e => ({ ts: e.ts, sid, kind: "error", detail: `${sid}: ${e.error}`, cls: "bad", err: e }))),
   ].sort((a, b) => b.ts - a.ts).slice(0, 60);
-  $("#eventsTable").innerHTML = evRows.length
+  $("#eventsTable").innerHTML = lastEvents.length
     ? `<table><thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead><tbody>` +
-      evRows.map(r => `<tr><td>${fmtTime(r.ts)}</td><td class="${r.cls}">${esc(r.kind)}</td><td>${esc(r.detail)}</td></tr>`).join("") +
+      lastEvents.map((r, i) => `<tr class="evrow" data-i="${i}" title="show request chain"><td>${fmtTime(r.ts)}</td><td class="${r.cls}">${esc(r.kind)}</td><td>${esc(r.detail.length > 160 ? r.detail.slice(0, 160) + "…" : r.detail)}</td></tr>`).join("") +
       `</tbody></table>`
     : '<div class="empty">no compaction or error events in range</div>';
+}
+
+// Chronological request chain for one session: every api call, with
+// compactions and errors interleaved where they happened.
+function sessionTimeline(s) {
+  const items = [];
+  s.points.forEach((p, i) => items.push({ ts: p.ts, cls: "", text: `#${i + 1}  ${fmtTime(p.ts)} · in ${fmtTok(p.tokens)} · out ${p.out ?? "–"} · ${p.dur ? p.dur.toFixed(1) + "s" : "–"}${p.fin ? " · " + p.fin : ""}` }));
+  (s.compactions || []).forEach(c => items.push({ ts: c.ts + 0.001, cls: "cmp", text: `▼ compaction ${fmtTok(c.before)} → ${fmtTok(c.after)}` }));
+  (s.errors || []).forEach(e => items.push({ ts: e.ts, cls: "err", text: `✕ ${fmtTime(e.ts)} · ${e.error}` }));
+  return items.sort((a, b) => a.ts - b.ts);
+}
+function eventDetailHtml(ev) {
+  const s = lastSessions && lastSessions.get(ev.sid);
+  const name = sessionNames[ev.sid];
+  let html = `<span class="evname">${name ? esc(name) : "no name recorded"}</span> · ${esc(ev.sid)}`;
+  if (s) html += ` · ${esc(shortModel(s.model))}${s.platform ? " · " + esc(s.platform) : ""}`;
+  if (ev.err) {
+    html += `<span class="everr">${esc(ev.err.error)}</span>`;
+    if (ev.err.turn || ev.err.req) html += `<div>${ev.err.req ? "req " + esc(ev.err.req) : "turn " + esc(ev.err.turn)}</div>`;
+  }
+  if (s) {
+    const lines = sessionTimeline(s);
+    html += `<div class="evtl">` + lines.slice(-40).map(l => `<div class="${l.cls}">${esc(l.text)}</div>`).join("") + `</div>`;
+    if (lines.length > 40) html += `<div>… showing last 40 of ${lines.length} entries</div>`;
+  } else {
+    html += `<div>no api calls for this session in the selected range</div>`;
+  }
+  return html;
 }
 
 function nearestTokens(s, ts) {
@@ -558,6 +614,18 @@ for (const b of document.querySelectorAll(".chip[data-hours]")) {
     fetchData().catch(console.error);
   });
 }
+$("#eventsTable").addEventListener("click", (evt) => {
+  const row = evt.target.closest("tr.evrow");
+  if (!row) return;
+  const existing = row.nextElementSibling;
+  if (existing && existing.classList.contains("evdetail")) { existing.remove(); return; }
+  const ev = lastEvents[Number(row.dataset.i)];
+  if (!ev) return;
+  const detail = document.createElement("tr");
+  detail.className = "evdetail";
+  detail.innerHTML = `<td colspan="3">${eventDetailHtml(ev)}</td>`;
+  row.after(detail);
+});
 $("#tableToggle").addEventListener("click", () => {
   const sec = $("#tableSection");
   sec.hidden = !sec.hidden;

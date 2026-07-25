@@ -155,6 +155,52 @@ USAGE_MAP_PATH = os.environ.get(
 APP_REVISION = ""  # filled in by main()
 
 
+# ---------------------------------------------------------------------------
+# Session names: id -> title/display_name from the Hermes state DBs (main +
+# per-profile), read-only and best-effort. Cron session titles carry the job
+# name. Cached briefly so the dashboard's 30s polling never hammers sqlite.
+
+HERMES_DIR = Path(os.path.expanduser(os.environ.get("HERMES_DIR", "~/.hermes")))
+SESSION_NAMES_TTL_S = 30.0
+SESSION_NAMES_MAX_AGE_DAYS = 14.0
+_session_names_cache = {"ts": 0.0, "data": {}}
+_session_names_lock = threading.Lock()
+
+
+def read_session_names(base_dir: Path, max_age_days: float = SESSION_NAMES_MAX_AGE_DAYS) -> dict:
+    names = {}
+    dbs = [base_dir / "state.db"] + sorted((base_dir / "profiles").glob("*/state.db"))
+    cutoff = time.time() - max_age_days * 86400
+    for db in dbs:
+        if not db.is_file():
+            continue
+        try:
+            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
+            try:
+                rows = conn.execute(
+                    "SELECT id, COALESCE(NULLIF(display_name, ''), NULLIF(title, '')) FROM sessions"
+                    " WHERE started_at >= ? AND COALESCE(NULLIF(display_name, ''), NULLIF(title, '')) IS NOT NULL",
+                    (cutoff,),
+                ).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+        for sid, title in rows:
+            if sid and title and sid not in names:
+                names[sid] = title
+    return names
+
+
+def session_names_cached() -> dict:
+    with _session_names_lock:
+        now = time.time()
+        if now - _session_names_cache["ts"] > SESSION_NAMES_TTL_S:
+            _session_names_cache["data"] = read_session_names(HERMES_DIR)
+            _session_names_cache["ts"] = now
+        return _session_names_cache["data"]
+
+
 def read_usage_map() -> dict:
     try:
         data = json.loads(Path(USAGE_MAP_PATH).read_text())
@@ -666,6 +712,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif parsed.path == "/api/usage-map":
             self._json(read_usage_map())
+        elif parsed.path == "/api/session-names":
+            self._json(session_names_cached())
         elif parsed.path == "/api/benchmark/marks":
             self._json({"marks": self.store.list_benchmark_marks()})
         elif parsed.path == "/api/recent":
