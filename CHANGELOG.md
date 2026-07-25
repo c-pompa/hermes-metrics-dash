@@ -1,0 +1,94 @@
+# Changelog
+
+Newest first. Each entry lists the repo commits plus any **infrastructure
+changes made outside this repo** in the same work session, so an agent picking
+this up sees the whole system state, not just the code. Machine-readable
+companion: `AGENT_HANDOFF.json` (same facts, structured).
+
+## 2026-07-25 — Compression page: Hermes theme, session names, event drill-downs
+
+Repo commits: `3efae43`, `9e137ef`, `d5c2d75`
+
+- **`d5c2d75`** — Session names + event drill-downs on the compression page.
+  - New backend endpoint `GET /api/session-names`: `{session_id: title}` read
+    **read-only, best-effort** from the Hermes state DBs (`~/.hermes/state.db`
+    plus every `~/.hermes/profiles/*/state.db`), sessions from the last 14
+    days, 30s in-process cache. Needed because the metrics records'
+    `session_title` column is in practice always empty. Cron session titles
+    carry the cron job name (e.g. "X Bookmarks Analysis Pipeline · Jul 25").
+    Tests: `tests/test_session_names.py`.
+  - Clicking a session id in Agent Sessions toggles a line with the session
+    name (or "no name recorded") plus the full id.
+  - Events-table rows expand on click into the session's **request chain**:
+    every api call (`#N time · in tok · out tok · duration · finish_reason`)
+    with compaction ▼ and error ✕ entries interleaved chronologically, plus
+    the full error text and `api_request_id`. Metrics only — prompt/response
+    content is NOT captured in this DB (it lives in Hermes transcripts).
+- **`9e137ef`** — Re-skinned `static/compression.html` in the **Hermes Agent
+  dashboard theme** ("template v4"): tokens lifted from
+  `~/.hermes/hermes-agent/hermes_cli/web_dist/assets/index-*.css` — background
+  `#041c1c`, midground cream `#ffe6cb`, green `#34d399`, fonts Rules
+  Expanded / Collapse / Mondwest copied to `static/hermes-*.woff2`, artwork
+  `static/hermes-bg.jpg`. Ledger-style stat rows (value ··· LABEL) replace the
+  tile grid. NOTE: the `_static` route serves **flat filenames only** —
+  subdirectories under `static/` 404.
+- **`3efae43`** — (superseded by 9e137ef the same day) restyle to the metrics
+  dashboard's own card theme; kept in history for the shared-theme approach
+  (`hermesMetricsTheme` localStorage key).
+
+## 2026-07-24 — Compression & Memory page + Overview widgets
+
+Repo commits: `c0fbc21`, `9c77f6e`
+
+- **`c0fbc21`** — New `static/compression.html` (self-contained page over the
+  generic `/api/recent` endpoint — zero backend changes): per-machine RAM vs
+  capacity, per-session context growth with compaction/error markers, LM Link
+  model residency, events table. Top-nav link added to `index.html`; roadmap
+  added to `README.md`.
+- **`9c77f6e`** — Integrated the same widgets **into the Overview page**
+  (add-on, nothing replaced): "Peak pool pressure" KPI tile + sparkline
+  (warn ≥85%, critical ≥100%), new "Compression & KV pool" diagnostic
+  (`renderKv` in `charts.js`), compaction ▼ / error ✕ markers on the existing
+  Context-growth chart, help text in `tips.js`.
+- **Key derived metric — KV pool pressure**: sum of `input_tokens` across
+  requests whose `[ts - duration_s, ts]` intervals overlap, per model,
+  plotted against the model's loaded context. This is the outage metric (see
+  below): every parallel slot in LM Studio shares ONE KV pool of the loaded
+  context length.
+
+### Infrastructure fixes (outside this repo, 2026-07-24)
+
+Root cause of the day's Hermes-agent deaths ("Context size has been
+exceeded", session `20260724_135240_4af7a3` in the hitl-v1 profile):
+
+1. `qwen3.6-35b-a3b-uncensored-genesis-hermes-v5` is served from the MBP over
+   LM Link with ctx 103,424 and was loaded `parallel 4`; concurrent sessions
+   (80k + 23k tokens) overflowed the **shared** KV pool, failing every
+   in-flight request. → Reloaded `--parallel 2` (same ctx) via the mini's
+   `lms` (the MBP's own `lms` CLI fails with an "Invalid passkey" version
+   skew).
+2. Hermes compression could never recover: its summarizer pointed at the 28.5
+   GB 35B opus-distill on the MBP, which cannot load beside genesis on 64 GB
+   ("insufficient system resources") → every compaction inserted a fallback
+   marker and freed zero tokens. → Compression **and** fallback_model
+   repointed to `supergemma4-26b-uncensored-mlx-v2 @ http://127.0.0.1:1234/v1`
+   in BOTH `~/.hermes/config.yaml` and
+   `~/.hermes/profiles/hitl-v1/config.yaml` on the mini (backups
+   `*.bak.20260724-compressfix`); main config `protect_last_n` 20 → 8.
+3. `10.88.5.214` in any config is the MBP's **stale former IP** (now
+   10.88.5.87) — treat remaining references as dead.
+
+## Maintenance invariants
+
+- `MODEL_POOL_CAPS` (`static/charts.js`) and `LOAD_SETTINGS`
+  (`static/compression.html`) hard-code each model's loaded ctx / parallel /
+  size because LM Studio does not stream load settings. **Update both** after
+  reloading a model differently (`lms ps` is the source of truth). Roadmap
+  item 2 removes this duplication.
+- Keep `parallel × typical-session-tokens ≤ loaded ctx` for any LM Studio
+  model used by concurrent Hermes sessions; Hermes compression triggers at
+  `threshold_tokens: 40000` (hitl-v1 profile) / 0.5 × ctx (main).
+- Tests before pushing: `python3 -m pytest tests/` and
+  `node --test tests/*.test.js` (node lives at `~/.hermes/node/bin` on the
+  mini). Restart after backend changes:
+  `launchctl kickstart -k gui/$(id -u)/ai.hermes.metricsdash`.
