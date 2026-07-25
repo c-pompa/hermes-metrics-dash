@@ -21,6 +21,16 @@ Repo commit: see `git log` (follows ce0a9d5)
   in/out of the LM Link pool on the MBP (5× in 6h) — the half-open-link /
   sleep pattern, invisible before.
 
+### Infrastructure change (outside this repo, 2026-07-25)
+
+- Acting on the churn finding: launchd agent `com.cpompa.lmstudio-caffeinate`
+  on the MBP (`~/.hermes/bin/lmstudio-caffeinate.sh` +
+  `~/Library/LaunchAgents/com.cpompa.lmstudio-caffeinate.plist`) holds
+  `caffeinate -s -i -w <LM Studio pid>` — the Mac stays awake exactly while
+  LM Studio is serving, releases when it quits. Verified with
+  `pmset -g assertions`. Clamshell caveat: a closed lid with no external
+  display still sleeps regardless of assertions.
+
 Newest first. Each entry lists the repo commits plus any **infrastructure
 changes made outside this repo** in the same work session, so an agent picking
 this up sees the whole system state, not just the code. Machine-readable
