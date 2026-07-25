@@ -2,6 +2,12 @@
   "$schema_note": "Machine-readable handoff for AI agents (Claude, Hermes, Kimi, ...) collaborating on this system. Human-readable narrative: CHANGELOG.md. Keep both updated together. All facts current as of last_updated.",
   "last_updated": "2026-07-25",
   "updated_by": "Claude Code (Fable 5) session on Christians-MacBook-Pro",
+  "provenance": {
+    "claude_session_id": "7488fb67-9bf1-491f-ac7b-4e3c9afe1980",
+    "claude_session_scope": "2026-07-24 .. 2026-07-25: KV-pool outage diagnosis + fixes, compression page (c0fbc21..d5c2d75), this handoff",
+    "resume_hint": "on Christians-MacBook-Pro: `claude --resume 7488fb67-9bf1-491f-ac7b-4e3c9afe1980` (transcript under ~/.claude/projects/-Users-cpompa-mac/)",
+    "hermes_incident_session_id": "20260724_135240_4af7a3 (hitl-v1 profile state.db on the mini)"
+  },
 
   "project": {
     "name": "hermes-metrics-dash",

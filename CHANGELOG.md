@@ -5,6 +5,11 @@ changes made outside this repo** in the same work session, so an agent picking
 this up sees the whole system state, not just the code. Machine-readable
 companion: `AGENT_HANDOFF.json` (same facts, structured).
 
+> Provenance: the 2026-07-24/25 entries were done in Claude Code session
+> `7488fb67-9bf1-491f-ac7b-4e3c9afe1980` on Christians-MacBook-Pro
+> (resumable there via `claude --resume <id>`; full transcript under
+> `~/.claude/projects/-Users-cpompa-mac/`).
+
 ## 2026-07-25 — Compression page: Hermes theme, session names, event drill-downs
 
 Repo commits: `3efae43`, `9e137ef`, `d5c2d75`
