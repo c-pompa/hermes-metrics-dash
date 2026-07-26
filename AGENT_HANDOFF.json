@@ -185,6 +185,7 @@
     }
   ],
   "conventions_for_agents": [
+    "CRITICAL for parallel sessions: NEVER patch app.py or static/ from a stale local copy \u2014 git pull / re-read the file at current HEAD first. Two mutual clobbers already happened (my b94b757 briefly wiped router endpoints; dd12cbe wiped the beta-widgets endpoints). Additive python-patch scripts against fresh HEAD are the safe pattern.",
     "run both test suites before pushing; restart metricsdash via launchctl after app.py changes",
     "edit configs with a timestamped .bak copy first (repo-wide habit: *.bak.YYYYMMDD-slug)",
     "commit messages: imperative summary + body; this repo is pushed to gitlab.local remote 'origin' branch main",
