@@ -223,6 +223,64 @@ def fetch_router_status() -> dict:
         return {"error": str(exc)}
 
 
+ROUTER_EXEC_LOG = Path.home() / ".hermes" / "logs" / "model-router-requests.jsonl"
+
+
+def router_usage(since_h: float = 24.0) -> dict:
+    """Aggregate the router's JSONL execution log per role.
+
+    Same shape as `rolectl usage --json`: requests, errors, fallthroughs,
+    retries, token totals, p50/p95 duration, and per-model resolution counts —
+    plus a `degradations` feed (most recent 503s / fallthroughs / retries)
+    for the moderator view.
+    """
+    cutoff = time.time() - since_h * 3600
+    agg: dict = {}
+    degradations: list = []
+    try:
+        f = open(ROUTER_EXEC_LOG)
+    except FileNotFoundError:
+        return {"since_h": since_h, "roles": {}, "degradations": []}
+    with f:
+        for line in f:
+            try:
+                e = json.loads(line)
+                ts = time.mktime(time.strptime(e["ts"][:19], "%Y-%m-%dT%H:%M:%S"))
+            except Exception:
+                continue
+            if ts < cutoff:
+                continue
+            r = e.get("role") or "(passthrough)"
+            a = agg.setdefault(r, {"requests": 0, "errors": 0, "fallthroughs": 0,
+                                   "retries": 0, "tokens_in": 0, "tokens_out": 0,
+                                   "durations": [], "models": {}})
+            a["requests"] += 1
+            status = e.get("status") or 0
+            reason = e.get("reason") or ""
+            if status >= 400:
+                a["errors"] += 1
+            if "fallthrough" in reason:
+                a["fallthroughs"] += 1
+            if reason.endswith("-retry"):
+                a["retries"] += 1
+            if status >= 400 or "fallthrough" in reason or reason.endswith("-retry"):
+                degradations.append({"ts": e.get("ts"), "role": r, "status": status,
+                                     "reason": reason, "model": e.get("model")})
+            u = e.get("usage") or {}
+            a["tokens_in"] += u.get("prompt_tokens") or 0
+            a["tokens_out"] += u.get("completion_tokens") or 0
+            if e.get("duration_s") is not None:
+                a["durations"].append(e["duration_s"])
+            if e.get("model"):
+                a["models"][e["model"]] = a["models"].get(e["model"], 0) + 1
+    for a in agg.values():
+        ds = sorted(a.pop("durations"))
+        pick = lambda p: ds[min(len(ds) - 1, max(0, round(p / 100 * (len(ds) - 1))))] if ds else None
+        a["p50_s"] = pick(50)
+        a["p95_s"] = pick(95)
+    return {"since_h": since_h, "roles": agg, "degradations": degradations[-25:]}
+
+
 def session_names_cached() -> dict:
     with _session_names_lock:
         now = time.time()
@@ -230,41 +288,6 @@ def session_names_cached() -> dict:
             _session_names_cache["data"] = read_session_names(HERMES_DIR)
             _session_names_cache["ts"] = now
         return _session_names_cache["data"]
-
-
-# ---------------------------------------------------------------------------
-# Beta widgets: lifecycle state for experimental dashboard widgets. A review
-# agent (hermes cron) appends bi-daily effectiveness reviews and eventually a
-# final recommendation; the page then offers keep/delete, recorded here.
-
-BETA_WIDGETS_PATH = Path(os.path.expanduser(
-    os.environ.get("BETA_WIDGETS_PATH", "~/.hermes/metrics/beta-widgets.json")))
-_beta_widgets_lock = threading.Lock()
-
-
-def read_beta_widgets() -> dict:
-    try:
-        data = json.loads(BETA_WIDGETS_PATH.read_text())
-    except (OSError, ValueError):
-        return {"widgets": {}}
-    if not isinstance(data, dict) or not isinstance(data.get("widgets"), dict):
-        return {"widgets": {}}
-    return data
-
-
-def record_beta_decision(widget_id: str, decision: str) -> dict:
-    if decision not in ("keep", "delete"):
-        raise ValueError("decision must be keep or delete")
-    if not widget_id or not isinstance(widget_id, str):
-        raise ValueError("id required")
-    with _beta_widgets_lock:
-        data = read_beta_widgets()
-        widget = data.setdefault("widgets", {}).setdefault(widget_id, {})
-        widget["status"] = "kept" if decision == "keep" else "deleted"
-        widget["decision"] = {"choice": decision, "ts": time.time()}
-        BETA_WIDGETS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        BETA_WIDGETS_PATH.write_text(json.dumps(data, indent=2))
-        return data
 
 
 def read_usage_map() -> dict:
@@ -780,12 +803,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(read_usage_map())
         elif parsed.path == "/api/session-names":
             self._json(session_names_cached())
-        elif parsed.path == "/api/beta-widgets":
-            self._json(read_beta_widgets())
         elif parsed.path == "/api/router-notes":
             self._json(read_router_notes())
         elif parsed.path == "/api/router-status":
             self._json(fetch_router_status())
+        elif parsed.path == "/api/router-usage":
+            qs = parse_qs(parsed.query)
+            try:
+                since_h = float((qs.get("since_h") or ["24"])[0])
+            except ValueError:
+                self._json({"error": "since_h must be a number"}, 400)
+                return
+            self._json(router_usage(min(since_h, 24 * 30)))
         elif parsed.path == "/api/benchmark/marks":
             self._json({"marks": self.store.list_benchmark_marks()})
         elif parsed.path == "/api/recent":
@@ -836,21 +865,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map", "/api/beta-widgets/decision"):
+        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map"):
             self._json({"error": "not found"}, 404)
             return
         try:
             payload = self._read_json_body()
         except BodyRejected as exc:
             self._json({"ok": False, "error": str(exc)}, exc.code)
-            return
-        if parsed.path == "/api/beta-widgets/decision":
-            try:
-                result = record_beta_decision(payload.get("id"), payload.get("decision"))
-            except ValueError as exc:
-                self._json({"ok": False, "error": str(exc)}, 400)
-                return
-            self._json({"ok": True, "widgets": result.get("widgets", {})})
             return
         if parsed.path == "/api/usage-map":
             try:

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-07-26 — Role usage card (router panel, phase 3)
+
+- New "Role usage" card in the Overview router panel: per-role requests,
+  errors, fallthroughs, retries, p50/p95 duration, token totals and resolved
+  model counts for the last 24 h, plus a recent-degradations feed
+  (503 / fallthrough / retry events).
+- Backend: GET /api/router-usage?since_h=N aggregates
+  ~/.hermes/logs/model-router-requests.jsonl (same shape as
+  `rolectl usage --json`).
+
 ## 2026-07-25 — Beta widget program: agent-loop detector + review agent
 
 - **[BETA] Agent-loop detector** on the compression page health card: flags a

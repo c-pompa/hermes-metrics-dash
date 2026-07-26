@@ -828,6 +828,36 @@ async function loadRouterCard() {
     rolesEl.innerHTML = `<div class="empty">Router status unavailable (${esc(e.message)})</div>`;
   }
   try {
+    const u = await (await fetch("/api/router-usage?since_h=24")).json();
+    const usageEl = $("routerusage"), degEl = $("routerdegrade");
+    const roles = Object.entries(u.roles || {}).sort((a, b) => b[1].requests - a[1].requests);
+    if (!roles.length) {
+      usageEl.innerHTML = `<div class="empty">No routed requests in the last 24h.</div>`;
+    } else {
+      usageEl.innerHTML = `<table style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums">
+        <tr style="color:var(--ink-3);text-align:left"><th style="padding:2px 8px 2px 0">role</th><th>req</th><th>err</th><th>fallth.</th><th>retry</th><th>p50</th><th>p95</th><th>tokens in+out</th><th>resolved to</th></tr>` +
+        roles.map(([name, a]) => {
+          const models = Object.entries(a.models || {}).sort((x, y) => y[1] - x[1])
+            .map(([m, n]) => `${n}× <span class="msw" style="background:${colorFor(m)}"></span>${esc(m)}`).join("<br>");
+          return `<tr style="border-top:1px solid var(--grid)">
+            <td style="padding:3px 8px 3px 0"><code>${esc(name)}</code></td>
+            <td>${a.requests}</td>
+            <td${a.errors ? ' style="color:var(--bad,#e66)"' : ""}>${a.errors}</td>
+            <td>${a.fallthroughs}</td><td>${a.retries}</td>
+            <td>${a.p50_s ?? "–"}s</td><td>${a.p95_s ?? "–"}s</td>
+            <td>${a.tokens_in}+${a.tokens_out}</td>
+            <td>${models}</td></tr>`;
+        }).join("") + `</table>`;
+    }
+    const degs = u.degradations || [];
+    degEl.innerHTML = !degs.length ? "" :
+      `<div style="margin-top:8px"><span class="feed-meta">recent degradations (503 / fallthrough / retry)</span>` +
+      degs.slice(-8).reverse().map(d =>
+        `<div style="color:var(--ink-3);padding:2px 0">${esc(d.ts || "")} · <code>${esc(d.role)}</code> · ${d.status} ${esc(d.reason || "")}${d.model ? " → " + esc(d.model) : ""}</div>`).join("") + `</div>`;
+  } catch (e) {
+    $("routerusage").innerHTML = `<div class="empty">Usage unavailable (${esc(e.message)})</div>`;
+  }
+  try {
     const n = await (await fetch("/api/router-notes")).json();
     const notes = n.notes || [];
     notesEl.innerHTML = !notes.length
