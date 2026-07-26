@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-07-25 — Model router card (overview diagnostics)
+
+- New diagnostics panel "Model router — roles & analysis" on the Overview
+  page: live role-alias routing table (presence-aware aliases -> resolved
+  models, strict voices shown as "offline — voice skipped") and the router
+  service's analysis / recommended-setup notes.
+- Backend: GET /api/router-status (loopback proxy to 127.0.0.1:8867
+  /router/status — LAN browsers cannot reach the router directly) and
+  GET /api/router-notes (reads ~/.hermes/model-router/notes.json from disk so
+  notes render even while the router is down).
+- Notes source of truth: mini ~/.hermes/model-router/notes.json; canonical
+  copies + the long-form analysis live in hermes-desktop-iac
+  server/model-router/ (notes.json, analysis/2026-07-25-pomps-5080-loadout.md).
+- Refresh: card polls every 30 s.
+
 ## 2026-07-25 — Health & Recommendations card (compression page)
 
 Repo commit: see `git log` (follows ce0a9d5)

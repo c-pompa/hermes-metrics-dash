@@ -801,11 +801,58 @@ window.addEventListener("resize", () => {
     renderOpenDiagnostics(rs);
   });
 });
+/* ---------- model router card (presence-aware role aliases + service notes) ---------- */
+async function loadRouterCard() {
+  const rolesEl = $("routerroles"), notesEl = $("routernotes");
+  if (!rolesEl || !notesEl) return;
+  try {
+    const s = await (await fetch("/api/router-status")).json();
+    if (s.error || !s.roles) {
+      rolesEl.innerHTML = `<div class="empty">Router unreachable: ${esc(s.error || "no role data")}</div>`;
+      $("routermeta").textContent = "presence-aware aliases → live models";
+    } else {
+      const age = s.last_poll_age_s;
+      $("routermeta").textContent =
+        `${Object.keys(s.loaded || {}).length} models live · presence checked ${age == null ? "never" : age + "s ago"} · every ${s.poll_interval_s}s`;
+      rolesEl.innerHTML = `<table style="width:100%;border-collapse:collapse">` +
+        Object.entries(s.roles).sort().map(([role, v]) => {
+          const res = v.resolved
+            ? `<span class="chip mchip"><span class="msw" style="background:${colorFor(v.resolved)}"></span>${esc(v.resolved)}</span>`
+            : `<span style="color:var(--ink-3)">offline — ${v.strict ? "voice skipped (strict)" : "falls back"}</span>`;
+          return `<tr style="border-top:1px solid var(--grid)">` +
+            `<td style="padding:4px 8px 4px 0;white-space:nowrap"><code>${esc(role)}</code>${v.strict ? ` <span class="feed-meta">strict</span>` : ""}</td>` +
+            `<td style="padding:4px 0">${res}</td></tr>`;
+        }).join("") + `</table>`;
+    }
+  } catch (e) {
+    rolesEl.innerHTML = `<div class="empty">Router status unavailable (${esc(e.message)})</div>`;
+  }
+  try {
+    const n = await (await fetch("/api/router-notes")).json();
+    const notes = n.notes || [];
+    notesEl.innerHTML = !notes.length
+      ? `<div class="empty">No analysis notes yet.</div>`
+      : notes.map(note => `
+        <div style="border-top:1px solid var(--grid);padding:8px 0">
+          <div><strong>${esc(note.title)}</strong>
+            <span class="feed-meta">${esc(note.ts || "")}${note.kind ? " · " + esc(note.kind) : ""}</span></div>
+          ${note.summary ? `<div style="margin:4px 0">${esc(note.summary)}</div>` : ""}
+          ${(note.details || []).length
+            ? `<ul style="margin:4px 0 0 18px;color:var(--ink-3)">${note.details.map(d => `<li>${esc(d)}</li>`).join("")}</ul>`
+            : ""}
+        </div>`).join("");
+  } catch (e) {
+    notesEl.innerHTML = `<div class="empty">Notes unavailable (${esc(e.message)})</div>`;
+  }
+}
+
 function startDashboard() {
   wireContextTips();
   wireEnvModeControls();
   wireThemeToggle();
   syncRoute();
+  loadRouterCard();
+  setInterval(loadRouterCard, 30000);
   // Prefer a history snapshot after the SSE subscription is live. If the
   // handshake is slow, show fallback history, then refresh it once subscribed
   // so events from the fallback window cannot fall through a startup gap.

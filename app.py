@@ -192,6 +192,37 @@ def read_session_names(base_dir: Path, max_age_days: float = SESSION_NAMES_MAX_A
     return names
 
 
+ROUTER_URL = os.environ.get("MODEL_ROUTER_URL", "http://127.0.0.1:8867")
+ROUTER_NOTES_PATH = Path.home() / ".hermes" / "model-router" / "notes.json"
+
+
+def read_router_notes() -> dict:
+    """Analysis/recommendation notes written by the model-router rollout events.
+
+    The file lives beside the router's config and is the same document the
+    router itself serves at GET /router/notes; we read it from disk (same
+    machine) so the card works even while the router is down.
+    """
+    try:
+        with open(ROUTER_NOTES_PATH) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {"notes": []}
+    except Exception as exc:
+        return {"notes": [], "error": str(exc)}
+
+
+def fetch_router_status() -> dict:
+    """Proxy the loopback-only router status for the browser (LAN clients
+    cannot reach 127.0.0.1:8867 themselves)."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(ROUTER_URL + "/router/status", timeout=3) as r:
+            return json.load(r)
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
 def session_names_cached() -> dict:
     with _session_names_lock:
         now = time.time()
@@ -714,6 +745,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(read_usage_map())
         elif parsed.path == "/api/session-names":
             self._json(session_names_cached())
+        elif parsed.path == "/api/router-notes":
+            self._json(read_router_notes())
+        elif parsed.path == "/api/router-status":
+            self._json(fetch_router_status())
         elif parsed.path == "/api/benchmark/marks":
             self._json({"marks": self.store.list_benchmark_marks()})
         elif parsed.path == "/api/recent":
