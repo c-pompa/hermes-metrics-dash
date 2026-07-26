@@ -94,6 +94,20 @@ a:hover { text-decoration: underline; }
 .model-row .bar { height: 100%; background: var(--mid); }
 .model-row .detail { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--mid-55); margin-top: 4px; }
 .note { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--mid-55); margin-top: 10px; }
+.beta-chip { font-family: var(--font-mono); font-size: 9px; text-transform: uppercase; letter-spacing: .15em; border: 1px solid var(--amber); color: var(--amber); padding: 1px 6px; margin-left: 8px; vertical-align: 1px; }
+.beta-wrap { position: relative; display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .12em; color: var(--mid-55); }
+.beta-wrap .beta-chip { margin-left: 0; cursor: default; position: relative; }
+.beta-wrap .notif { position: absolute; top: -4px; right: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); border: 1px solid var(--background); }
+.beta-pop {
+  display: none; position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; width: 340px;
+  background: #062424; border: 1px solid var(--mid-30); padding: 12px 14px;
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: .03em; text-transform: none;
+  color: var(--mid-90); box-shadow: 0 6px 18px rgba(0,0,0,.5); white-space: normal;
+}
+.beta-wrap:hover .beta-pop, .beta-pop:hover { display: block; }
+.beta-pop h4 { font-size: 10px; text-transform: uppercase; letter-spacing: .15em; color: var(--mid); margin: 0 0 6px; }
+.beta-pop .rec { color: var(--amber); margin: 8px 0; }
+.beta-pop .btns { display: flex; gap: 8px; margin-top: 10px; }
 .finding { display: flex; gap: 10px; align-items: baseline; padding: 7px 0; border-bottom: 1px dotted var(--mid-16); font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .04em; color: var(--mid-90); }
 .finding:last-child { border-bottom: 0; }
 .finding .fico { width: 16px; text-align: center; flex: none; }
@@ -162,7 +176,7 @@ td.bad { color: var(--red); }
 <div class="card" id="ledger"></div>
 
 <div class="card">
-  <div class="sect-head"><h2>Health &amp; Recommendations</h2><span class="meta">rule checks over the selected range</span></div>
+  <div class="sect-head"><h2>Health &amp; Recommendations</h2><span class="meta">rule checks over the selected range</span><span class="spacer"></span><span id="betaBadge"></span></div>
   <div id="findings"></div>
   <div class="sect-head" style="margin-top:16px"><h2 style="font-size:13px">Error Breakdown</h2><span class="meta" id="errtotal"></span></div>
   <div id="errbuckets"></div>
@@ -224,6 +238,7 @@ const COMPRESSION_THRESHOLD_TOKENS = 40000;
 let hours = 6;
 let records = [];
 let sessionNames = {};   // id -> title (from /api/session-names; cron titles carry the job name)
+let betaWidgets = {};    // /api/beta-widgets — lifecycle state for experimental rules
 let lastSessions = null; // sessions map from the latest analyse(), for event drill-downs
 let lastEvents = [];     // events table rows, for click-to-expand
 
@@ -262,14 +277,18 @@ function hideTip() { tooltip.style.display = "none"; }
 
 // ---------------------------------------------------------------- data
 async function fetchData() {
-  const [recRes, nameRes] = await Promise.all([
+  const [recRes, nameRes, betaRes] = await Promise.all([
     fetch(`/api/recent?hours=${hours}&limit=20000`),
     fetch("/api/session-names").catch(() => null),
+    fetch("/api/beta-widgets").catch(() => null),
   ]);
   const body = await recRes.json();
   records = (body.records || []).slice().sort((a, b) => a.ts - b.ts);
   if (nameRes && nameRes.ok) {
     try { sessionNames = await nameRes.json(); } catch (e) { /* keep previous */ }
+  }
+  if (betaRes && betaRes.ok) {
+    try { betaWidgets = (await betaRes.json()).widgets || {}; } catch (e) { /* keep previous */ }
   }
   render();
 }
@@ -402,6 +421,22 @@ function healthFindings(A, now) {
     }
   }
 
+  // R11 [BETA] — agent-loop detector: born from session 20260725_214717_a544de,
+  // which repeated the same probes for 45 min (uniform ~600-tok steps, every
+  // call finish=tool_calls). Uniformity of growth is the discriminator —
+  // normal agent work varies its step sizes.
+  if ((betaWidgets["agent-loop-detector"] || {}).status !== "deleted") {
+    for (const [sid, s] of A.sessions) {
+      if (!s.points.length) continue;
+      const last = s.points[s.points.length - 1];
+      if (now - last.ts > 1800) continue;
+      const loop = detectAgentLoop(s);
+      if (loop) {
+        F.push({ sev: "warn", beta: true, text: `possible agent loop: ${sid.slice(0, 24)}… — ${loop.steps + 1} consecutive tool_calls, uniform +${fmtTok(loop.med)}/step`, action: "inspect the session — it is likely repeating the same probe" });
+      }
+    }
+  }
+
   // R5 — pool pressure peak.
   const worst = A.pressure.find(p => p.cap);
   if (worst) {
@@ -467,6 +502,22 @@ function healthFindings(A, now) {
     F.unshift({ sev: "ok", text: "all health checks passing — compression, pool pressure, capacity math, memory, errors, residency" });
   }
   return F;
+}
+
+// [BETA] loop signature: >=6 trailing calls, all finish=tool_calls, strictly
+// growing context in near-identical steps (each within 45% of the median, or
+// 250 tok), no step over 4k. Returns {steps, med} or null.
+function detectAgentLoop(s) {
+  const pts = s.points.slice(-8);
+  if (pts.length < 6) return null;
+  if (!pts.every(p => p.fin === "tool_calls")) return null;
+  const deltas = [];
+  for (let i = 1; i < pts.length; i++) deltas.push(pts[i].tokens - pts[i - 1].tokens);
+  if (deltas.some(d => d <= 0 || d > 4000)) return null;
+  const sorted = [...deltas].sort((a, b) => a - b);
+  const med = sorted[Math.floor(sorted.length / 2)];
+  if (!deltas.every(d => Math.abs(d - med) <= Math.max(med * 0.45, 250))) return null;
+  return { steps: deltas.length, med };
 }
 
 const ERROR_BUCKETS = [
@@ -583,8 +634,9 @@ function render() {
   // health & recommendations
   const icons = { crit: "✕", warn: "⚠", info: "◦", ok: "✓" };
   $("#findings").innerHTML = healthFindings(A, now).map(f =>
-    `<div class="finding ${f.sev}"><span class="fico">${icons[f.sev]}</span><span>${esc(f.text)}${f.action ? ` <span class="faction">→ ${esc(f.action)}</span>` : ""}</span></div>`
+    `<div class="finding ${f.sev}"><span class="fico">${icons[f.sev]}</span><span>${esc(f.text)}${f.beta ? '<span class="beta-chip">beta</span>' : ""}${f.action ? ` <span class="faction">→ ${esc(f.action)}</span>` : ""}</span></div>`
   ).join("");
+  renderBetaBadge();
   const buckets = errorBuckets(A.allErrors);
   const maxCount = Math.max(1, ...buckets.map(b => b.count));
   $("#errtotal").textContent = A.allErrors.length ? `${A.allErrors.length} errors in range` : "";
@@ -772,6 +824,43 @@ function eventDetailHtml(ev) {
     html += `<div>no api calls for this session in the selected range</div>`;
   }
   return html;
+}
+
+// Beta badge lifecycle: plain tag while under review; notification dot +
+// hover popover (review agent's analysis + keep/delete buttons) once a
+// final_analysis lands; muted verdict line after a decision.
+function renderBetaBadge() {
+  const el = $("#betaBadge");
+  const w = betaWidgets["agent-loop-detector"];
+  if (!w) { el.innerHTML = ""; return; }
+  if (w.status === "deleted") {
+    const d = w.decision ? new Date(w.decision.ts * 1000).toISOString().slice(0, 10) : "";
+    el.innerHTML = `<span class="beta-wrap">loop detector · deleted ${d}</span>`;
+    return;
+  }
+  if (w.status === "kept") {
+    el.innerHTML = `<span class="beta-wrap">loop detector · kept ✓</span>`;
+    return;
+  }
+  const done = !!w.final_analysis;
+  const reviews = (w.reviews || []).length;
+  el.innerHTML = `<span class="beta-wrap">loop detector
+    <span class="beta-chip">beta${done ? '<span class="notif"></span>' : ""}</span>
+    <span class="beta-pop">
+      <h4>agent-loop-detector · review ${done ? "complete" : `${reviews} of 7`}</h4>
+      <div>${done ? esc(w.final_analysis) : esc(w.reviews && reviews ? w.reviews[reviews - 1].summary || "review in progress" : "review agent reports every 2 days until 2026-08-08")}</div>
+      ${done ? `<div class="rec">recommendation: ${esc(w.recommendation || "?")}</div>
+      <div class="btns"><button class="chip" data-beta-decide="keep">Keep</button><button class="chip" data-beta-decide="delete">Delete</button></div>` : ""}
+    </span></span>`;
+  for (const b of el.querySelectorAll("[data-beta-decide]")) {
+    b.addEventListener("click", async () => {
+      const res = await fetch("/api/beta-widgets/decision", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "agent-loop-detector", decision: b.dataset.betaDecide }),
+      });
+      if (res.ok) { betaWidgets = (await res.json()).widgets || betaWidgets; render(); }
+    });
+  }
 }
 
 function nearestTokens(s, ts) {

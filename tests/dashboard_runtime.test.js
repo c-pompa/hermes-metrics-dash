@@ -222,6 +222,14 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
     document,
     fetch(url, options = {}) {
       const href = String(url);
+      // Router card polls are likewise orthogonal to history/SSE ordering.
+      if (href.includes("api/router-")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ loaded: {}, roles: [], notes: [] }),
+        });
+      }
       // Env-mode status/preview/apply are orthogonal to history/SSE ordering tests.
       if (href.includes("api/env-mode")) {
         return Promise.resolve({
@@ -253,6 +261,12 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
     clearTimeout(id) {
       timers.delete(id);
     },
+    // Periodic refresh (e.g. the router card) is a no-op under the harness:
+    // tests drive renders explicitly, so intervals never need to fire.
+    setInterval() {
+      return nextTimer++;
+    },
+    clearInterval() {},
     window: { addEventListener() {}, innerWidth: 1200, innerHeight: 800 },
   });
 

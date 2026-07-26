@@ -232,6 +232,41 @@ def session_names_cached() -> dict:
         return _session_names_cache["data"]
 
 
+# ---------------------------------------------------------------------------
+# Beta widgets: lifecycle state for experimental dashboard widgets. A review
+# agent (hermes cron) appends bi-daily effectiveness reviews and eventually a
+# final recommendation; the page then offers keep/delete, recorded here.
+
+BETA_WIDGETS_PATH = Path(os.path.expanduser(
+    os.environ.get("BETA_WIDGETS_PATH", "~/.hermes/metrics/beta-widgets.json")))
+_beta_widgets_lock = threading.Lock()
+
+
+def read_beta_widgets() -> dict:
+    try:
+        data = json.loads(BETA_WIDGETS_PATH.read_text())
+    except (OSError, ValueError):
+        return {"widgets": {}}
+    if not isinstance(data, dict) or not isinstance(data.get("widgets"), dict):
+        return {"widgets": {}}
+    return data
+
+
+def record_beta_decision(widget_id: str, decision: str) -> dict:
+    if decision not in ("keep", "delete"):
+        raise ValueError("decision must be keep or delete")
+    if not widget_id or not isinstance(widget_id, str):
+        raise ValueError("id required")
+    with _beta_widgets_lock:
+        data = read_beta_widgets()
+        widget = data.setdefault("widgets", {}).setdefault(widget_id, {})
+        widget["status"] = "kept" if decision == "keep" else "deleted"
+        widget["decision"] = {"choice": decision, "ts": time.time()}
+        BETA_WIDGETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        BETA_WIDGETS_PATH.write_text(json.dumps(data, indent=2))
+        return data
+
+
 def read_usage_map() -> dict:
     try:
         data = json.loads(Path(USAGE_MAP_PATH).read_text())
@@ -745,6 +780,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(read_usage_map())
         elif parsed.path == "/api/session-names":
             self._json(session_names_cached())
+        elif parsed.path == "/api/beta-widgets":
+            self._json(read_beta_widgets())
         elif parsed.path == "/api/router-notes":
             self._json(read_router_notes())
         elif parsed.path == "/api/router-status":
@@ -799,13 +836,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map"):
+        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map", "/api/beta-widgets/decision"):
             self._json({"error": "not found"}, 404)
             return
         try:
             payload = self._read_json_body()
         except BodyRejected as exc:
             self._json({"ok": False, "error": str(exc)}, exc.code)
+            return
+        if parsed.path == "/api/beta-widgets/decision":
+            try:
+                result = record_beta_decision(payload.get("id"), payload.get("decision"))
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+                return
+            self._json({"ok": True, "widgets": result.get("widgets", {})})
             return
         if parsed.path == "/api/usage-map":
             try:

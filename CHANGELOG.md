@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-07-25 — Beta widget program: agent-loop detector + review agent
+
+- **[BETA] Agent-loop detector** on the compression page health card: flags a
+  session when >=6 trailing calls all end finish=tool_calls with strictly
+  growing, near-uniform context steps (each within 45% of the median step or
+  250 tok, none >4k) — the signature of an agent repeating the same probe.
+  Born from session 20260725_214717_a544de (45 min of identical curls against
+  the wrong port). Findings carry a BETA chip.
+- **Beta lifecycle plumbing**: `GET /api/beta-widgets` +
+  `POST /api/beta-widgets/decision` over `~/.hermes/metrics/beta-widgets.json`
+  (env override `BETA_WIDGETS_PATH`; tests in `tests/test_beta_widgets.py`).
+  A hermes cron job (id `338c029f4c48`, every 2 days x7 until 2026-08-08,
+  supergemma on the mini) reviews the rule against real metrics data —
+  matches, true/false positives, tuning suggestions, and whether dashboard
+  changes require rework — appending to the JSON. After its final review the
+  page shows a notification dot on the BETA tag; hovering reveals the analysis
+  + keep/delete buttons. Keep graduates the rule; delete records the decision
+  (noted with timestamp) and disables the rule client-side.
+- **Test harness**: vm sandbox now stubs `setInterval`/`clearInterval` and the
+  `/api/router-*` fetches (needed by the router card added in `1acd172` from a
+  parallel session, which had broken 3 subtests).
+
 ## 2026-07-25 — Model router card (overview diagnostics)
 
 - New diagnostics panel "Model router — roles & analysis" on the Overview

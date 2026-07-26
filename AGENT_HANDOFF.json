@@ -190,5 +190,12 @@
     "commit messages: imperative summary + body; this repo is pushed to gitlab.local remote 'origin' branch main",
     "the compression page is intentionally self-contained vanilla JS in one file; keep it dependency-free",
     "update CHANGELOG.md + AGENT_HANDOFF.json together when you change system behavior"
-  ]
+  ],
+  "beta_widget_program": {
+    "state_file": "~/.hermes/metrics/beta-widgets.json (served at GET /api/beta-widgets; decisions via POST /api/beta-widgets/decision {id, decision: keep|delete})",
+    "active": {
+      "agent-loop-detector": "health rule on compression.html; review cron job 338c029f4c48 every 2 days x7 until 2026-08-08 appends reviews; final_analysis + recommendation trigger the keep/delete UI on the BETA tag"
+    },
+    "for_review_agents": "append to widgets[<id>].reviews via json read-modify-write preserving all other keys; set final_analysis + recommendation (keep|delete) when the series completes"
+  }
 }
