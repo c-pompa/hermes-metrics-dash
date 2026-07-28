@@ -530,6 +530,7 @@ function hashViewParams() {
   if (!hash.startsWith("/")) return null;
   const rest = hash.slice(1);
   if (rest === "" || rest === "benchmark" || rest.startsWith("benchmark/")) return null;
+  if (rest === "events" || rest.startsWith("events/")) return null;  // events route owns the hash
   return rest;
 }
 function applyHashState() {
@@ -542,6 +543,7 @@ function writeHashState() {
   if (typeof location === "undefined" || typeof history === "undefined" || !history.replaceState) return;
   const hash = (location.hash || "#/").replace(/^#/, "");
   if (hash.startsWith("/benchmark")) return;   // the benchmark route owns the hash
+  if (hash.startsWith("/events")) return;      // the events route owns the hash
   const qs = serializeViewState();
   const target = qs ? `#/${qs}` : "#/";
   lastAppliedHash = qs;

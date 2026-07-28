@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.hermes.hitlfwd</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/christianpompa/hermes-metrics-dash/hitl_forwarder.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>METRICS_DASH_URL</key><string>http://127.0.0.1:8899</string>
+    <key>METRICS_HOST_LABEL</key><string>mini</string>
+    <key>HITL_SSE_URL</key><string>http://127.0.0.1:8010/api/events</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/Users/christianpompa/.hermes/logs/hitlfwd.log</string>
+  <key>StandardErrorPath</key><string>/Users/christianpompa/.hermes/logs/hitlfwd.err.log</string>
+</dict>
+</plist>

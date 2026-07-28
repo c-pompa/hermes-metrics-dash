@@ -1,0 +1,699 @@
+/* Hermes Events — live hitl-v1 event topology page (#/events).
+   Self-contained: injects its own styles, backfills from /api/hitl-events,
+   tails the dashboard SSE (/events) for rows marked event=="hitl_event".
+   Exposes window.HermesEvents {show, hide} for the main.js router. */
+(function () {
+  "use strict";
+
+  /* ── severity plumbing ── */
+  const SEV_VAR = { ok: "--good", info: "--s1", warn: "--warn", error: "--critical" };
+  const SEV_RANK = { info: 0, ok: 0, warn: 1, error: 2 };
+  const SEV_ICON = { ok: "✓", info: "·", warn: "⚠", error: "✗" };
+  const TF_MS = { all: Infinity, "30s": 30e3, "1m": 60e3, "5m": 300e3 };
+  const sevColor = (sev) => `var(${SEV_VAR[sev] || "--s1"})`;
+
+  /* Canvas 2D cannot parse var()/color-mix() — resolve theme vars to concrete
+     colors once per paint and add alpha by appending to #rrggbb. */
+  function paints() {
+    const cs = getComputedStyle(document.documentElement);
+    const g = (v, fb) => (cs.getPropertyValue(v).trim() || fb);
+    return {
+      good: g("--good", "#0ca30c"), s1: g("--s1", "#4f7cf0"), s5: g("--s5", "#7a6d00"),
+      warn: g("--warn", "#8a6300"), critical: g("--critical", "#e05c5c"),
+      ink1: g("--ink-1", "#1c1c1a"), ink2: g("--ink-2", "#52514e"), ink3: g("--ink-3", "#82806f"),
+      grid: g("--grid", "#efeee8"), surface: g("--surface-1", "#ffffff"),
+    };
+  }
+  const SEV_PAINT = { ok: "good", info: "s1", warn: "warn", error: "critical" };
+  const sevPaint = (sev, pal) => pal[SEV_PAINT[sev]] || pal.s1;
+  function hexA(color, a) {
+    if (/^#[0-9a-fA-F]{6}$/.test(color))
+      return color + Math.round(a * 255).toString(16).padStart(2, "0");
+    return color;
+  }
+
+  /* ── node metadata (from hitl-v1 source) ── */
+  const NODE_INFO = {
+    "routers/documents.py": {
+      file: "hitl-v1 · app/routers/documents.py",
+      desc: "Document ingest: SHA-256 hashed, immutable original, pages pre-rendered to PNG. Publishes document.uploaded after the DB insert lands.",
+      events: ["document.uploaded"] },
+    "routers/extraction.py": {
+      file: "hitl-v1 · app/routers/extraction.py",
+      desc: "Runs template regions against the local OCR model (cached per crop), records human corrections and approvals. Publishes lifecycle events after each DB status write.",
+      events: ["extraction.completed", "extraction.failed", "extraction.approved", "extraction.rejected"] },
+    "sqlite_orchestrator.py": {
+      file: "hitl-v1 · app/orchestrator/sqlite_orchestrator.py",
+      desc: "run_pipeline() drives the 6 stages (detect → extract → verify → highlight → fix → result) and publishes an event at every step; a stage exception short-circuits to PipelineResult(status=FAILED).",
+      events: ["pipeline.start", "pipeline.stage_start", "pipeline.stage_complete", "pipeline.complete"] },
+    "EVENTBUS": {
+      file: "hitl-v1 · app/event_bus.py",
+      desc: "In-memory async pub/sub singleton. publish() enqueues onto the SSE queue and fans out to subscribers via asyncio.gather — one publish becomes N deliveries.",
+      events: ["asyncio.Queue → SSE", "subscriber callbacks"] },
+    "hitl_forwarder.py": {
+      file: "hermes-metrics-dash · hitl_forwarder.py (launchd)",
+      desc: "Tails hitl-v1's SSE stream (:8010/api/events), batches events, and POSTs them to this dashboard's /ingest, where they land in the hitl_events table.",
+      events: ["POST /ingest {event: hitl_event}"] },
+    "this dashboard": {
+      file: "hermes-metrics-dash · app.py",
+      desc: "Stores events in sqlite (hitl_events) and rebroadcasts them on the dashboard SSE /events — which is what this very page is subscribed to.",
+      events: ["GET /api/hitl-events (backfill)", "SSE event: rec (live)"] },
+  };
+  const LANES = ["routers/documents.py", "routers/extraction.py", "sqlite_orchestrator.py"];
+  const LANE_ROLE = {
+    "routers/documents.py": "uploads",
+    "routers/extraction.py": "extract · approve · reject",
+    "sqlite_orchestrator.py": "6-stage pipeline",
+  };
+  const LANE_FOR = { documents: LANES[0], extraction: LANES[1], orchestrator: LANES[2], webhooks: LANES[1], other: LANES[2] };
+
+  /* ── state ── */
+  const S = {
+    built: false, visible: false, es: null, raf: 0,
+    entries: [],                       // {t(ms), type, sev, lane}
+    evStats: new Map(),
+    particles: [], pulses: [],
+    laneFlash: LANES.map(() => ({ a: 0, color: "" })),
+    busPulse: 0, busPulseColor: "#888",
+    evCount: 0, deliveries: 0,
+    lastSev: null, lastSevT: -1e9, lastEventT: 0,
+    sevFilter: new Set(["ok", "info", "warn", "error"]),
+    tf: "all", drillType: null, paused: false,
+    hour: new Array(60).fill(null), hourMin: 0,
+    hoverNode: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const fmtTime = (t) => {
+    const d = new Date(t);
+    return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+  };
+
+  /* ── styles (dashboard theme vars, light/dark auto) ── */
+  const CSS = `
+  #hev-root { font-size: var(--fs-md); }
+  #hev-root .hev-card { background: var(--surface-1); border: 1px solid var(--grid); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+  .hev-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--grid); }
+  .hev-pill { font-size: var(--fs-xs); font-weight: 700; letter-spacing: .05em; padding: 3px 10px; border-radius: 999px; }
+  .hev-pill.healthy { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
+  .hev-pill.degraded { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+  .hev-pill.down { background: color-mix(in srgb, var(--critical) 18%, transparent); color: var(--critical); }
+  .hev-pill.stale { background: var(--ring); color: var(--ink-3); }
+  .hev-count { font-size: var(--fs-sm); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .hev-body { display: flex; min-height: 0; }
+  .hev-topo-wrap { flex: 1.3; position: relative; border-right: 1px solid var(--grid); min-width: 0; }
+  .hev-topo-wrap canvas { display: block; width: 100%; }
+  .hev-side { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .hev-strip { padding: 8px 12px 4px; border-bottom: 1px solid var(--grid); }
+  .hev-strip .hev-lbl { font-size: var(--fs-xs); color: var(--ink-3); display: flex; justify-content: space-between; margin: 2px 0; }
+  .hev-strip canvas { display: block; width: 100%; }
+  .hev-tabs { display: flex; gap: 4px; padding: 6px 12px 0; }
+  .hev-tab { font-size: var(--fs-xs); padding: 3px 10px; border: 1px solid var(--grid); border-bottom: none; border-radius: 7px 7px 0 0; cursor: pointer; color: var(--ink-3); background: none; }
+  .hev-tab.active { color: var(--ink-1); border-color: var(--axis); background: color-mix(in srgb, var(--s1) 8%, transparent); }
+  .hev-filters { display: flex; gap: 5px; padding: 7px 12px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--grid); }
+  .hev-chip { font-size: var(--fs-xs); font-weight: 600; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--axis); cursor: pointer; opacity: .3; background: none; transition: opacity .15s; }
+  .hev-chip.on { opacity: 1; }
+  .hev-chip.ok { color: var(--good); } .hev-chip.info { color: var(--s1); }
+  .hev-chip.warn { color: var(--warn); } .hev-chip.error { color: var(--critical); }
+  .hev-tf { margin-left: auto; background: var(--surface-1); color: var(--ink-1); border: 1px solid var(--grid); border-radius: 7px; padding: 3px 7px; font-size: var(--fs-xs); }
+  .hev-fltc { font-size: var(--fs-xs); color: var(--ink-3); }
+  .hev-log { flex: 1; overflow-y: auto; padding: 6px 12px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--fs-xs); line-height: 1.75; max-height: 150px; min-height: 150px; }
+  .hev-le { display: flex; gap: 8px; border-left: 3px solid transparent; padding-left: 7px; margin-bottom: 1px; border-radius: 2px; }
+  .hev-le .lt { color: var(--ink-3); flex-shrink: 0; }
+  .hev-le.sev-info { border-color: var(--s1); } .hev-le.sev-info .lm { color: var(--s1); }
+  .hev-le.sev-ok { border-color: var(--good); } .hev-le.sev-ok .lm { color: var(--good); }
+  .hev-le.sev-warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); } .hev-le.sev-warn .lm { color: var(--warn); }
+  .hev-le.sev-error { border-color: var(--critical); background: color-mix(in srgb, var(--critical) 8%, transparent); } .hev-le.sev-error .lm { color: var(--critical); }
+  .hev-empty { color: var(--ink-3); font-style: italic; padding: 6px 0; }
+  .hev-events { flex: 1; overflow-y: auto; max-height: 196px; min-height: 196px; padding: 6px 12px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--fs-xs); display: none; }
+  .hev-events table { width: 100%; border-collapse: collapse; }
+  .hev-events th { text-align: left; color: var(--ink-3); font-weight: 600; padding: 3px 5px; border-bottom: 1px solid var(--grid); position: sticky; top: 0; background: var(--surface-1); }
+  .hev-events td { padding: 3px 5px; border-bottom: 1px solid var(--grid); }
+  .hev-events tr.hev-row { cursor: pointer; }
+  .hev-events tr.hev-row:hover td { background: color-mix(in srgb, var(--s1) 8%, transparent); }
+  .hev-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+  .hev-cnt { text-align: right; font-variant-numeric: tabular-nums; }
+  .hev-ls { color: var(--ink-3); }
+  .hev-back { color: var(--s1); cursor: pointer; display: inline-block; margin-bottom: 5px; }
+  .hev-back:hover { text-decoration: underline; }
+  .hev-drill { color: var(--s5); margin-bottom: 4px; }
+  .hev-tt { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--s1); border-radius: 8px; padding: 6px 9px; font-size: var(--fs-xs); max-width: 250px; display: none; z-index: 5; box-shadow: var(--card-shadow); }
+  .hev-tt b { color: var(--s1); display: block; }
+  .hev-tt .h { color: var(--ink-3); font-size: var(--fs-xs); }
+  .hev-details { display: none; border-top: 1px solid var(--grid); padding: 9px 12px; font-size: var(--fs-sm); }
+  .hev-details.open { display: block; }
+  .hev-details h4 { margin: 0 0 3px; font-size: var(--fs-md); color: var(--good); display: flex; gap: 8px; align-items: center; }
+  .hev-details h4 .x { margin-left: auto; cursor: pointer; color: var(--ink-3); font-weight: 400; padding: 0 5px; }
+  .hev-details h4 .x:hover { color: var(--critical); }
+  .hev-details .f { color: var(--ink-3); font-size: var(--fs-xs); margin-bottom: 4px; }
+  .hev-details .d { margin-bottom: 6px; color: var(--ink-2); }
+  .hev-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .hev-evchip { font-size: var(--fs-xs); font-family: ui-monospace, Menlo, monospace; color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: 999px; padding: 1px 8px; }
+  .hev-foot { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--grid); align-items: center; flex-wrap: wrap; }
+  .hev-btn { background: var(--surface-1); color: var(--ink-1); border: 1px solid var(--grid); border-radius: 8px; padding: 4px 11px; font-size: var(--fs-xs); cursor: pointer; }
+  .hev-btn:hover { border-color: var(--s1); }
+  .hev-hint { font-size: var(--fs-xs); color: var(--ink-3); margin-left: auto; }
+  .hev-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; margin-top: 10px; }
+  .hev-panel h3 { margin: 0 0 2px; font-size: var(--fs-md); }
+  .hev-panel .n { color: var(--ink-3); font-size: var(--fs-xs); margin: 0 0 6px; }
+  .hev-panel canvas { display: block; width: 100%; }
+  @media (max-width: 900px) { .hev-body { flex-direction: column; } .hev-topo-wrap { border-right: none; border-bottom: 1px solid var(--grid); } }
+  `;
+
+  /* ── DOM ── */
+  function build(root) {
+    const style = document.createElement("style");
+    style.textContent = CSS;
+    document.head.appendChild(style);
+    root.innerHTML = `
+      <div class="hev-card">
+        <div class="hev-head">
+          <span class="hev-pill stale" id="hevPill">CONNECTING</span>
+          <span class="hev-count" id="hevCount">0 events</span>
+          <span class="hev-count" id="hevDel">0 delivered</span>
+          <span class="hev-count" id="hevAge">no events yet</span>
+          <span style="flex:1"></span>
+          <label class="hev-count">backfill <select class="hev-tf" id="hevBackfill" style="margin-left:4px">
+            <option value="1">1h</option><option value="24" selected>24h</option><option value="168">7d</option>
+          </select></label>
+          <button class="hev-btn" id="hevPause">⏸ pause feed</button>
+        </div>
+        <div class="hev-body">
+          <div class="hev-topo-wrap">
+            <canvas id="hevTopo" height="170"></canvas>
+            <div class="hev-tt" id="hevTt"></div>
+            <div class="hev-details" id="hevDetails"></div>
+          </div>
+          <div class="hev-side">
+            <div class="hev-strip">
+              <div class="hev-lbl"><span>past 60 min — worst severity per minute</span><span>−60m ← → now</span></div>
+              <canvas id="hevHour" height="26"></canvas>
+              <div class="hev-lbl"><span>events/sec — live</span><span id="hevEps">0 eps</span></div>
+              <canvas id="hevEpsCv" height="14"></canvas>
+            </div>
+            <div class="hev-tabs">
+              <button class="hev-tab active" data-tab="log">Log</button>
+              <button class="hev-tab" data-tab="events">Events</button>
+            </div>
+            <div class="hev-filters" id="hevFilters">
+              <button class="hev-chip ok on" data-sev="ok">✓ ok</button>
+              <button class="hev-chip info on" data-sev="info">· info</button>
+              <button class="hev-chip warn on" data-sev="warn">⚠ warning</button>
+              <button class="hev-chip error on" data-sev="error">✗ error</button>
+              <select class="hev-tf" id="hevTf">
+                <option value="all">all time</option><option value="30s">last 30s</option>
+                <option value="1m">last 1m</option><option value="5m">last 5m</option>
+              </select>
+              <span class="hev-fltc" id="hevFltC"></span>
+            </div>
+            <div class="hev-log" id="hevLog"></div>
+            <div class="hev-events" id="hevEvents"></div>
+          </div>
+        </div>
+        <div class="hev-foot">
+          <span class="hev-hint">lanes = hitl-v1 modules · particles = live events · click a node for details</span>
+        </div>
+      </div>
+      <div class="hev-grid2">
+        <div class="hev-card hev-panel" style="padding:10px 12px">
+          <h3>Events per hour by severity</h3>
+          <p class="n">from the hitl_events table (backfill window)</p>
+          <canvas id="hevSevHour" height="130"></canvas>
+        </div>
+        <div class="hev-card hev-panel" style="padding:10px 12px">
+          <h3>Top event types</h3>
+          <p class="n">occurrences in the current buffer</p>
+          <canvas id="hevTop" height="130"></canvas>
+        </div>
+      </div>`;
+
+    root.querySelectorAll(".hev-tab").forEach((t) => (t.onclick = () => switchTab(t)));
+    root.querySelectorAll(".hev-chip").forEach((ch) => (ch.onclick = () => {
+      const sev = ch.dataset.sev;
+      if (S.sevFilter.has(sev)) { S.sevFilter.delete(sev); ch.classList.remove("on"); }
+      else { S.sevFilter.add(sev); ch.classList.add("on"); }
+      renderLog();
+    }));
+    $("hevTf").onchange = (e) => { S.tf = e.target.value; renderLog(); };
+    $("hevBackfill").onchange = () => backfill();
+    $("hevPause").onclick = (e) => {
+      S.paused = !S.paused;
+      e.target.textContent = S.paused ? "▶ resume feed" : "⏸ pause feed";
+    };
+    $("hevEvents").addEventListener("click", (e) => {
+      const row = e.target.closest("tr.hev-row");
+      if (row) { S.drillType = row.dataset.type; renderDrill(); return; }
+      if (e.target.closest(".hev-back")) { S.drillType = null; renderEvents(); }
+    });
+
+    const cv = $("hevTopo");
+    cv.addEventListener("pointermove", (e) => {
+      const r = cv.getBoundingClientRect();
+      const node = nodeAt(e.clientX - r.left, e.clientY - r.top);
+      S.hoverNode = node;
+      cv.style.cursor = node ? "pointer" : "default";
+      const tt = $("hevTt");
+      if (node) {
+        tt.innerHTML = `<b>${node.label}</b>${NODE_INFO[node.key].file}<br><span class="h">click to pin details below</span>`;
+        tt.style.display = "block";
+        tt.style.left = Math.min(e.clientX - r.left + 12, cv.clientWidth - 260) + "px";
+        tt.style.top = (e.clientY - r.top + 10) + "px";
+      } else tt.style.display = "none";
+    });
+    cv.addEventListener("pointerleave", () => { $("hevTt").style.display = "none"; S.hoverNode = null; });
+    cv.addEventListener("click", (e) => {
+      const r = cv.getBoundingClientRect();
+      const node = nodeAt(e.clientX - r.left, e.clientY - r.top);
+      if (node) showDetails(node.key, node.label);
+    });
+    addEventListener("resize", layout);
+  }
+
+  function switchTab(tab) {
+    document.querySelectorAll("#hev-root .hev-tab").forEach((t) => t.classList.toggle("active", t === tab));
+    const which = tab.dataset.tab;
+    $("hevLog").style.display = which === "log" ? "" : "none";
+    $("hevFilters").style.display = which === "log" ? "" : "none";
+    $("hevEvents").style.display = which === "events" ? "block" : "none";
+    if (which === "events") { S.drillType = null; renderEvents(); }
+  }
+
+  function showDetails(key, label) {
+    const info = NODE_INFO[key];
+    const el = $("hevDetails");
+    el.innerHTML = `
+      <h4>${label} <span class="x" title="close">✕</span></h4>
+      <div class="f">${info.file}</div>
+      <div class="d">${info.desc}</div>
+      <div class="hev-chips">${info.events.map((e) => `<span class="hev-evchip">${e}</span>`).join("")}</div>`;
+    el.classList.add("open");
+    el.querySelector(".x").onclick = () => el.classList.remove("open");
+  }
+
+  /* ── layout (canvas coords) ── */
+  const L = {};
+  function layout() {
+    const cv = $("hevTopo");
+    if (!cv) return;
+    const dpr = Math.min(devicePixelRatio, 2);
+    const w = cv.parentElement.clientWidth;
+    cv.width = w * dpr; cv.height = 170 * dpr;
+    cv.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+    L.W = w; L.H = 170;
+    L.padV = 14;
+    const area = L.H - L.padV * 2;
+    L.laneH = Math.min(42, area / LANES.length);
+    L.laneY = LANES.map((_, i) => L.padV + L.laneH * i + L.laneH / 2 + (area - L.laneH * LANES.length) / 2);
+    L.leftX = 12; L.leftW = 148;
+    L.busX = L.W * 0.52;
+    L.rightX = L.W - 12 - 128;
+    L.consumers = [
+      { name: "hitl_forwarder.py", y: L.padV + area * 0.18 },
+      { name: "this dashboard", y: L.padV + area * 0.82 },
+    ];
+    L.busTop = L.padV - 4; L.busBot = L.H - L.padV + 4;
+    for (const id of ["hevHour", "hevEpsCv", "hevSevHour", "hevTop"]) {
+      const c = $(id);
+      if (!c) continue;
+      const cw = c.parentElement.clientWidth - 24;
+      c.width = Math.max(50, cw) * dpr;
+      c.height = (id === "hevHour" ? 26 : id === "hevEpsCv" ? 14 : 130) * dpr;
+      c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    L.stripW = $("hevHour") ? $("hevHour").width / Math.min(devicePixelRatio, 2) : 300;
+    drawPanels();
+  }
+
+  function nodeAt(px, py) {
+    for (let i = 0; i < LANES.length; i++)
+      if (px >= L.leftX && px <= L.leftX + L.leftW && Math.abs(py - L.laneY[i]) <= 15)
+        return { key: LANES[i], label: LANES[i] };
+    if (px >= L.busX - 24 && px <= L.busX + 24 && py >= L.busTop && py <= L.busBot)
+      return { key: "EVENTBUS", label: "EventBus (hitl-v1)" };
+    for (const con of L.consumers)
+      if (px >= L.rightX && px <= L.rightX + 128 && Math.abs(py - con.y) <= 14)
+        return { key: con.name, label: con.name };
+    return null;
+  }
+
+  /* ── data ── */
+  function pushEntry(e, live) {
+    S.entries.unshift(e);
+    if (S.entries.length > 1500) S.entries.pop();
+    S.evCount++;
+    $("hevCount").textContent = S.evCount + " events";
+    if (SEV_RANK[e.sev] >= (SEV_RANK[S.lastSev] ?? -1) || Date.now() - S.lastSevT > 10e3) {
+      S.lastSev = e.sev; S.lastSevT = Date.now();
+    }
+    S.lastEventT = Date.now();
+    const st = S.evStats.get(e.type) || { count: 0, worst: e.sev, last: 0 };
+    st.count++; st.last = e.t;
+    if (SEV_RANK[e.sev] > SEV_RANK[st.worst]) st.worst = e.sev;
+    S.evStats.set(e.type, st);
+    const laneIdx = LANES.indexOf(LANE_FOR[e.lane] || LANES[2]);
+    if (live && !S.paused) {
+      noteEps();
+      spawnParticle(laneIdx, e);
+      if (e.sev === "warn" || e.sev === "error") S.laneFlash[laneIdx] = { a: 0.5, sev: e.sev };
+      renderLog(true);
+      if ($("hevEvents").style.display === "block") S.drillType ? renderDrill() : renderEvents();
+    }
+    // minute bucket for the hour strip
+    const min = Math.floor(e.t / 60000);
+    const nowMin = Math.floor(Date.now() / 60000);
+    const idx = 59 - (nowMin - min);
+    if (idx >= 0 && idx < 60) {
+      const cur = S.hour[idx];
+      S.hour[idx] = cur && SEV_RANK[cur] >= SEV_RANK[e.sev] ? cur : e.sev;
+    }
+  }
+
+  function spawnParticle(laneIdx, e) {
+    S.particles.push({
+      x: L.leftX + L.leftW + 6, y: L.laneY[laneIdx], type: e.type, sev: e.sev,
+      phase: "in", speed: 2.4 + Math.random() * 1.1,
+    });
+  }
+
+  async function backfill() {
+    const h = $("hevBackfill").value;
+    try {
+      const resp = await fetch(`/api/hitl-events?since_h=${h}&limit=1000`);
+      const data = await resp.json();
+      const rows = (data.events || []).slice().reverse(); // newest first
+      S.entries = []; S.evStats = new Map(); S.hour = new Array(60).fill(null);
+      S.evCount = 0;
+      for (const r of rows) {
+        pushEntry({ t: r.ts * 1000, type: r.type, sev: r.sev, lane: r.lane,
+                    doc_id: r.doc_id, extraction_id: r.extraction_id }, false);
+      }
+      renderLog(); drawPanels();
+    } catch (err) {
+      $("hevLog").innerHTML = `<div class="hev-empty">backfill failed: ${err} — is the forwarder running?</div>`;
+    }
+  }
+
+  function connect() {
+    if (S.es) return;
+    const es = new EventSource("/events");
+    S.es = es;
+    es.addEventListener("rec", (msg) => {
+      let row;
+      try { row = JSON.parse(msg.data); } catch { return; }
+      if (!row || row.event !== "hitl_event") return;
+      pushEntry({ t: (row.ts || Date.now() / 1000) * 1000, type: row.type, sev: row.sev || "info",
+                  lane: row.lane || "other", doc_id: row.doc_id, extraction_id: row.extraction_id }, true);
+      S.deliveries += 2;  // ingest + SSE rebroadcast
+      $("hevDel").textContent = S.deliveries + " delivered";
+    });
+    es.onerror = () => setPill("stale", "RECONNECTING");
+  }
+
+  function setPill(cls, text) {
+    const p = $("hevPill");
+    p.className = "hev-pill " + cls;
+    p.textContent = text;
+  }
+
+  /* ── log / events views ── */
+  function filteredEntries() {
+    const cutoff = TF_MS[S.tf];
+    const now = Date.now();
+    return S.entries.filter((e) => S.sevFilter.has(e.sev) && (cutoff === Infinity || now - e.t <= cutoff));
+  }
+
+  function renderLog() {
+    const list = filteredEntries();
+    $("hevFltC").textContent = `${list.length}/${S.entries.length}`;
+    const el = $("hevLog");
+    el.innerHTML = "";
+    if (!list.length) { el.innerHTML = '<div class="hev-empty">no events match the current filters</div>'; return; }
+    const frag = document.createDocumentFragment();
+    for (const e of list.slice(0, 80)) {
+      const div = document.createElement("div");
+      div.className = "hev-le sev-" + e.sev;
+      const idbit = e.doc_id ? ` · ${e.doc_id}` : "";
+      div.innerHTML = `<span class="lt">${fmtTime(e.t)}</span><span class="lm">${SEV_ICON[e.sev]} ${e.type}${idbit}</span>`;
+      frag.appendChild(div);
+    }
+    el.appendChild(frag);
+  }
+
+  function renderEvents() {
+    const rows = [...S.evStats.entries()]
+      .sort((a, b) => SEV_RANK[b[1].worst] - SEV_RANK[a[1].worst] || b[1].count - a[1].count);
+    let html = `<table><tr><th></th><th>event</th><th style="text-align:right">count</th><th>last seen</th></tr>`;
+    for (const [type, st] of rows)
+      html += `<tr class="hev-row" data-type="${type}" title="click to see each occurrence">
+        <td><span class="hev-dot" style="background:${sevColor(st.worst)}"></span></td>
+        <td>${type}</td><td class="hev-cnt">${st.count}</td><td class="hev-ls">${fmtTime(st.last)}</td></tr>`;
+    $("hevEvents").innerHTML = rows.length ? html + "</table>" : '<div class="hev-empty">no events yet</div>';
+  }
+
+  function renderDrill() {
+    const type = S.drillType;
+    const occ = S.entries.filter((e) => e.type === type);
+    let html = `<span class="hev-back">← all events</span>
+      <div class="hev-drill">${type} — ${occ.length} occurrence${occ.length === 1 ? "" : "s"}</div>`;
+    for (const e of occ.slice(0, 80))
+      html += `<div class="hev-le sev-${e.sev}"><span class="lt">${fmtTime(e.t)}</span><span class="lm">${SEV_ICON[e.sev]} ${e.sev}${e.doc_id ? " · " + e.doc_id : ""}</span></div>`;
+    $("hevEvents").innerHTML = html;
+  }
+
+  /* ── drawing ── */
+  function pill(c, x, y, w, h, title, sub, color, glow) {
+    const cs = getComputedStyle(document.documentElement);
+    c.save();
+    if (glow) { c.shadowColor = color; c.shadowBlur = 14 * glow; }
+    c.fillStyle = cs.getPropertyValue("--surface-1");
+    c.strokeStyle = color; c.lineWidth = 1.2;
+    c.beginPath(); c.roundRect(x, y, w, h, 6); c.fill(); c.stroke();
+    c.shadowBlur = 0;
+    c.fillStyle = cs.getPropertyValue("--ink-1");
+    c.font = "600 9px system-ui, sans-serif"; c.textAlign = "center";
+    c.fillText(title, x + w / 2, y + h / 2 - (sub ? 2 : -3));
+    if (sub) {
+      c.fillStyle = cs.getPropertyValue("--ink-3");
+      c.font = "8px system-ui, sans-serif";
+      c.fillText(sub, x + w / 2, y + h / 2 + 9);
+    }
+    c.restore();
+  }
+
+  let epsBuckets = new Array(60).fill(0), epsT = 0, lastFrame = performance.now();
+  function frame(now) {
+    S.raf = requestAnimationFrame(frame);
+    const dt = Math.min(0.05, (now - lastFrame) / 1000); lastFrame = now;
+    if (!S.visible || !L.W) return;
+    const c = $("hevTopo").getContext("2d");
+    const pal = paints();
+    const sevP = (sev) => sevPaint(sev, pal);
+    c.clearRect(0, 0, L.W, L.H);
+
+    for (let i = 0; i < LANES.length; i++) {
+      const y = L.laneY[i];
+      if (i % 2 === 0) { c.fillStyle = hexA(pal.ink3, 0.05); c.fillRect(6, y - L.laneH / 2, L.W - 12, L.laneH); }
+      const isHover = S.hoverNode && S.hoverNode.key === LANES[i];
+      if (isHover) { c.fillStyle = hexA(pal.s1, 0.08); c.fillRect(6, y - L.laneH / 2, L.W - 12, L.laneH); }
+      const fl = S.laneFlash[i];
+      if (fl.a > 0) {
+        const fcol = sevP(fl.sev);
+        c.fillStyle = hexA(fcol, fl.a * 0.35);
+        c.fillRect(6, y - L.laneH / 2, L.W - 12, L.laneH);
+        c.globalAlpha = fl.a; c.strokeStyle = fcol; c.lineWidth = 1;
+        c.strokeRect(6.5, y - L.laneH / 2 + 0.5, L.W - 13, L.laneH - 1);
+        c.globalAlpha = 1;
+      }
+      c.strokeStyle = pal.grid; c.lineWidth = 1.3; c.setLineDash([4, 4]);
+      c.beginPath(); c.moveTo(L.leftX + L.leftW + 6, y); c.lineTo(L.busX, y); c.stroke();
+      c.setLineDash([]);
+      for (const con of L.consumers) {
+        c.strokeStyle = hexA(pal.s1, 0.22); c.lineWidth = 1;
+        c.beginPath(); c.moveTo(L.busX, y);
+        c.quadraticCurveTo((L.busX + L.rightX) / 2, (y + con.y) / 2, L.rightX, con.y);
+        c.stroke();
+      }
+      pill(c, L.leftX, y - 15, L.leftW, 30, LANES[i], LANE_ROLE[LANES[i]], pal.good, isHover ? 0.6 : 0);
+    }
+
+    const busHover = S.hoverNode && S.hoverNode.key === "EVENTBUS";
+    c.save();
+    c.shadowColor = S.busPulseColor; c.shadowBlur = 18 * S.busPulse + 5 + (busHover ? 8 : 0);
+    c.fillStyle = hexA(pal.warn, 0.16);
+    c.strokeStyle = pal.warn; c.lineWidth = 1.3;
+    c.beginPath(); c.roundRect(L.busX - 24, L.busTop, 48, L.busBot - L.busTop, 10); c.fill(); c.stroke();
+    c.restore();
+    c.fillStyle = pal.warn;
+    c.font = "700 9px system-ui, sans-serif"; c.textAlign = "center";
+    c.save(); c.translate(L.busX, (L.busTop + L.busBot) / 2); c.rotate(-Math.PI / 2);
+    c.fillText("EVENTBUS", 0, 3); c.restore();
+
+    for (const pu of S.pulses) {
+      c.globalAlpha = Math.max(0, pu.a);
+      c.strokeStyle = pu.color; c.lineWidth = 1.8;
+      c.beginPath(); c.arc(pu.x ?? L.busX, pu.y, pu.r, 0, Math.PI * 2); c.stroke();
+      c.globalAlpha = 1;
+    }
+
+    for (const p of S.particles) {
+      c.save();
+      c.shadowColor = sevP(p.sev); c.shadowBlur = 8;
+      c.fillStyle = sevP(p.sev);
+      c.beginPath(); c.arc(p.x, p.y, p.sev === "error" ? 4.5 : 3.5, 0, Math.PI * 2); c.fill();
+      c.restore();
+      if (p.sev === "warn" || p.sev === "error") {
+        c.fillStyle = pal.surface;
+        c.font = "700 7px system-ui, sans-serif"; c.textAlign = "center";
+        c.fillText(p.sev === "warn" ? "!" : "✗", p.x, p.y + 2.5);
+      }
+      if (S.hoverNode || p.phase === "out") {
+        c.fillStyle = pal.ink2;
+        c.font = "8px ui-monospace, Menlo, monospace"; c.textAlign = "center";
+        c.fillText(p.type, p.x, p.y - 7);
+      }
+    }
+
+    for (const con of L.consumers) {
+      const conHover = S.hoverNode && S.hoverNode.key === con.name;
+      pill(c, L.rightX, con.y - 14, 128, 28, con.name, null, pal.s1, conHover ? 0.6 : 0);
+    }
+
+    // physics
+    for (let i = S.particles.length - 1; i >= 0; i--) {
+      const p = S.particles[i];
+      if (p.phase === "in") {
+        p.x += p.speed;
+        if (p.x >= L.busX) {
+          S.busPulse = 1; S.busPulseColor = sevP(p.sev);
+          S.pulses.push({ r: 5, a: 0.8, color: sevP(p.sev), y: p.y });
+          for (const con of L.consumers)
+            S.particles.push({ x: L.busX, y: p.y, ty: con.y, type: p.type, sev: p.sev, phase: "out", speed: p.speed * 0.92 });
+          S.particles.splice(i, 1);
+        }
+      } else {
+        p.x += p.speed;
+        p.y += (p.ty - p.y) * 0.05;
+        if (p.x >= L.rightX - 6) {
+          S.pulses.push({ r: 3, a: 0.7, color: sevP(p.sev), y: p.ty, x: L.rightX });
+          S.particles.splice(i, 1);
+        }
+      }
+    }
+    S.busPulse = Math.max(0, S.busPulse - dt * 2.2);
+    for (const f of S.laneFlash) f.a = Math.max(0, f.a - dt * 0.8);
+    for (let i = S.pulses.length - 1; i >= 0; i--) {
+      const pu = S.pulses[i]; pu.r += dt * 70; pu.a -= dt * 1.1;
+      if (pu.a <= 0) S.pulses.splice(i, 1);
+    }
+
+    // eps bucket roll + strips once per second
+    epsT += dt;
+    if (epsT >= 1) {
+      epsT -= 1;
+      $("hevEps").textContent = epsBuckets[59] + " eps";
+      epsBuckets.shift(); epsBuckets.push(0);
+      drawStrips();
+      drawPanels();
+      // status pill
+      const sinceErr = Date.now() - S.lastSevT;
+      const age = Date.now() - S.lastEventT;
+      $("hevAge").textContent = S.lastEventT ? `last event ${Math.round(age / 1000)}s ago` : "no events yet";
+      if (!S.lastEventT) setPill("stale", "WAITING");
+      else if (age > 120e3) setPill("stale", "IDLE");
+      else if (S.lastSev === "error" && sinceErr < 12e3) setPill("down", "DOWN");
+      else if ((S.lastSev === "warn" && sinceErr < 12e3) || (S.lastSev === "error" && sinceErr < 25e3)) setPill("degraded", "DEGRADED");
+      else setPill("healthy", "HEALTHY");
+    }
+  }
+
+  function noteEps() { epsBuckets[59]++; }
+
+  function drawStrips() {
+    const pal = paints();
+    const hc = $("hevHour").getContext("2d");
+    const w = L.stripW;
+    hc.clearRect(0, 0, w, 26);
+    const bw = w / 60;
+    for (let i = 0; i < 60; i++) {
+      const sev = S.hour[i];
+      hc.fillStyle = sev ? sevPaint(sev, pal) : hexA(pal.ink3, 0.14);
+      const bh = sev ? 22 : 8;
+      hc.fillRect(i * bw + 0.5, 24 - bh, Math.max(1, bw - 1.5), bh);
+    }
+    const ec = $("hevEpsCv").getContext("2d");
+    ec.clearRect(0, 0, w, 14);
+    const maxE = Math.max(3, ...epsBuckets);
+    for (let i = 0; i < 60; i++) {
+      const v = epsBuckets[i];
+      if (!v) continue;
+      const bh = (v / maxE) * 12;
+      ec.fillStyle = hexA(pal.s5, 0.75);
+      ec.fillRect(i * bw + 0.5, 13 - bh, Math.max(1, bw - 1.5), bh);
+    }
+  }
+
+  /* ── bottom panels (computed from real entries) ── */
+  function drawPanels() {
+    if (!L.stripW) return;
+    const pal = paints();
+    // events per hour by severity (backfill window, hour-aligned)
+    const c1 = $("hevSevHour").getContext("2d");
+    const W1 = L.stripW, H1 = 130;
+    c1.clearRect(0, 0, W1, H1);
+    const nowH = Math.floor(Date.now() / 3600000);
+    const buckets = new Array(24).fill(null).map(() => ({ ok: 0, info: 0, warn: 0, error: 0 }));
+    for (const e of S.entries) {
+      const idx = 23 - (nowH - Math.floor(e.t / 3600000));
+      if (idx >= 0 && idx < 24) buckets[idx][e.sev]++;
+    }
+    const maxV = Math.max(3, ...buckets.map((b) => b.ok + b.info + b.warn + b.error));
+    const bw = W1 / 24;
+    buckets.forEach((b, i) => {
+      let y = H1 - 14;
+      for (const sev of ["ok", "info", "warn", "error"]) {
+        const h = (b[sev] / maxV) * (H1 - 30);
+        if (h <= 0) continue;
+        y -= h;
+        c1.fillStyle = sevPaint(sev, pal);
+        c1.fillRect(i * bw + 1, y, Math.max(1, bw - 2), h);
+      }
+    });
+    c1.fillStyle = pal.ink3; c1.font = "9px system-ui";
+    c1.textAlign = "left"; c1.fillText("−24h", 2, H1 - 3);
+    c1.textAlign = "right"; c1.fillText("now", W1 - 2, H1 - 3);
+    // top event types
+    const c2 = $("hevTop").getContext("2d");
+    c2.clearRect(0, 0, W1, H1);
+    const top = [...S.evStats.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 7);
+    const maxC = Math.max(1, ...top.map(([, st]) => st.count));
+    top.forEach(([type, st], i) => {
+      const y = 6 + i * 17;
+      c2.fillStyle = pal.ink3; c2.font = "9px ui-monospace, Menlo, monospace"; c2.textAlign = "right";
+      c2.fillText(type.length > 26 ? type.slice(0, 25) + "…" : type, W1 * 0.52, y + 10);
+      c2.fillStyle = sevPaint(st.worst, pal);
+      c2.fillRect(W1 * 0.54, y + 2, (st.count / maxC) * (W1 * 0.38), 12);
+      c2.fillStyle = pal.ink2; c2.textAlign = "left";
+      c2.fillText(String(st.count), W1 * 0.54 + (st.count / maxC) * (W1 * 0.38) + 4, y + 11);
+    });
+  }
+
+  /* ── public API ── */
+  window.HermesEvents = {
+    show() {
+      const root = $("hev-root");
+      if (!root) return;
+      if (!S.built) { build(root); layout(); S.built = true; }
+      S.visible = true;
+      layout();
+      backfill();
+      connect();
+      if (!S.raf) { lastFrame = performance.now(); S.raf = requestAnimationFrame(frame); }
+    },
+    hide() {
+      S.visible = false;
+      if (S.raf) { cancelAnimationFrame(S.raf); S.raf = 0; }
+      if (S.es) { S.es.close(); S.es = null; }
+    },
+    _internals: { S, pushEntry, noteEps },
+  };
+})();

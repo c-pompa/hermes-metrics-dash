@@ -754,10 +754,12 @@ function syncRoute() {
   const hash = (location.hash || "#/").replace(/^#/, "");
   const path = hash.startsWith("/") ? hash : "/" + hash;
   const onBenchmark = path === "/benchmark" || path.startsWith("/benchmark/");
+  const onEvents = path === "/events" || path.startsWith("/events/");
+  const page = onEvents ? "events" : onBenchmark ? "benchmark" : "overview";
   const topnav = document.getElementById("topnav");
   if (topnav) {
     topnav.querySelectorAll("a").forEach((a) => {
-      const active = onBenchmark ? a.dataset.nav === "benchmark" : a.dataset.nav === "overview";
+      const active = a.dataset.nav === page;
       a.classList.toggle("on", active);
       if (active) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
@@ -765,6 +767,17 @@ function syncRoute() {
   }
   const overview = document.getElementById("page-overview");
   const bench = document.getElementById("page-benchmark");
+  const eventsPage = document.getElementById("page-events");
+  if (page === "events") {
+    if (window.HermesBenchmark) window.HermesBenchmark.hide();
+    if (overview) overview.hidden = true;
+    if (bench) bench.hidden = true;
+    if (eventsPage) eventsPage.hidden = false;
+    if (window.HermesEvents) window.HermesEvents.show();
+    return;
+  }
+  if (window.HermesEvents) window.HermesEvents.hide();
+  if (eventsPage) eventsPage.hidden = true;
   if (onBenchmark) {
     if (window.HermesBenchmark) window.HermesBenchmark.show();
     else {

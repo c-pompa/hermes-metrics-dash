@@ -423,6 +423,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   <a href="#/" data-nav="overview" class="on">Overview</a>
   <a href="#/benchmark" data-nav="benchmark">Benchmark</a>
   <a href="/static/compression.html">Compression &amp; Memory</a>
+  <a href="#/events" data-nav="events">Events</a>
 </nav>
 <section id="page-overview">
 <div id="healthbanner" class="healthbanner" hidden></div>
@@ -788,8 +789,22 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   </form>
 </dialog>
 
+<section id="page-events" hidden>
+  <header class="bm-page-header">
+    <h1>hitl-v1 · Live Event Topology</h1>
+    <p class="bm-blurb">
+      Real-time document-OCR lifecycle events from hitl-v1 (HITTLE, port 8010) —
+      shipped by <code>hitl_forwarder.py</code> into the <code>hitl_events</code> table and
+      rebroadcast over the dashboard SSE. Hover a node for a quick look, click to pin details;
+      the <b>Events</b> tab drills into individual occurrences.
+    </p>
+  </header>
+  <div id="hev-root"></div>
+</section>
+
 <script src="/static/util.js"></script>
 <script src="/static/benchmark.js"></script>
+<script src="/static/events.js"></script>
 <script src="/static/state.js"></script>
 <script src="/static/tips.js"></script>
 <script src="/static/charts.js"></script>

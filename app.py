@@ -11,6 +11,7 @@ Endpoints:
   GET  /health               liveness probe
   POST /ingest               {"host": "...", "records": [...]}  (from forwarder)
   GET  /api/recent?hours=24&limit=3000   recent records, newest last
+  GET  /api/hitl-events?since_h=24&limit=1000   recent hitl-v1 lifecycle events
   GET  /api/benchmark/samples
   GET  /api/benchmark/best
   POST /api/benchmark/mark
@@ -40,6 +41,7 @@ from urllib.parse import urlparse, parse_qs
 
 import benchmark
 import env_mode
+import hitl_events
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DB = os.path.expanduser("~/.hermes/metrics/metrics.db")
@@ -566,6 +568,7 @@ class Store:
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        self._conn.executescript(hitl_events.SCHEMA)
         for col, typ in MIGRATION_COLUMNS.items():
             try:
                 self._conn.execute(f"ALTER TABLE records ADD COLUMN {col} {typ}")
@@ -722,6 +725,38 @@ class Store:
             rows = cur.fetchall()
         keys = ["id"] + cols
         return [dict(zip(keys, r)) for r in reversed(rows)]
+
+    def insert_hitl(self, rows: list) -> list:
+        cols = hitl_events.HITL_COLUMNS
+        placeholders = ",".join("?" for _ in cols)
+        sql = f"INSERT INTO hitl_events ({','.join(cols)}) VALUES ({placeholders})"
+        out = []
+        with self._lock:
+            cur = self._conn.cursor()
+            for row in rows:
+                cur.execute(sql, [row.get(c) for c in cols])
+                row["id"] = cur.lastrowid
+                row["event"] = "hitl_event"  # SSE marker for the #/events page
+                out.append(row)
+            self._conn.commit()
+        return out
+
+    def hitl_recent(self, since: float, until: float, limit: int) -> list:
+        cols = hitl_events.HITL_COLUMNS
+        with self._lock:
+            cur = self._conn.execute(
+                f"SELECT id, {','.join(cols)} FROM hitl_events "
+                "WHERE ts >= ? AND ts <= ? ORDER BY ts DESC LIMIT ?",
+                (since, until, limit))
+            rows = cur.fetchall()
+        keys = ["id"] + cols
+        return [dict(zip(keys, r)) for r in reversed(rows)]
+
+    def prune_hitl_older_than(self, cutoff: float) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM hitl_events WHERE ts < ?", (cutoff,))
+            self._conn.commit()
+        return cur.rowcount
 
     def benchmark_best(self, since: float, until: float, limit: int = 5000) -> dict:
         rows = self.benchmark_samples(since, until, limit)
@@ -897,6 +932,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc)}, 404)
             except Exception as exc:
                 self._json({"error": str(exc)}, 500)
+        elif parsed.path == "/api/hitl-events":
+            qs = parse_qs(parsed.query)
+            try:
+                since_h = min(720.0, max(0.1, float((qs.get("since_h") or ["24"])[0])))
+                limit = min(5000, max(1, int((qs.get("limit") or ["1000"])[0])))
+            except (TypeError, ValueError):
+                self._json({"error": "invalid since_h/limit"}, 400)
+                return
+            now = time.time()
+            self._json({"events": self.store.hitl_recent(now - since_h * 3600, now, limit)})
         elif parsed.path == "/events":
             self._sse()
         else:
@@ -965,21 +1010,28 @@ class Handler(BaseHTTPRequestHandler):
             raw = payload.get("records") or []
             metric_rows = []
             bench_rows = []
+            hitl_rows = []
             for rec in raw:
                 if not isinstance(rec, dict):
                     continue
                 if rec.get("event") == "benchmark_sample":
                     bench_rows.append(benchmark.normalize_benchmark_sample(rec, host))
+                elif rec.get("event") == "hitl_event":
+                    hitl_rows.append(hitl_events.normalize_hitl_event(rec, host))
                 else:
                     metric_rows.append(normalize(rec, host))
             inserted = self.store.insert(metric_rows) if metric_rows else []
             bench_inserted = self.store.insert_benchmark(bench_rows) if bench_rows else []
+            hitl_inserted = self.store.insert_hitl(hitl_rows) if hitl_rows else []
             for row in inserted:
+                self.bus.publish(row)
+            for row in hitl_inserted:
                 self.bus.publish(row)
             self._json({
                 "ok": True,
                 "ingested": len(inserted),
                 "benchmark_ingested": len(bench_inserted),
+                "hitl_ingested": len(hitl_inserted),
             })
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             # Client-shaped problem; the forwarder should not retry this batch.
@@ -1048,11 +1100,12 @@ def retention_loop(store: "Store", days: float) -> None:
         now = time.time()
         try:
             deleted = store.prune_older_than(now - days * 86400)
+            hitl_deleted = store.prune_hitl_older_than(now - days * 86400)
             pool_deleted = store.prune_kind_older_than(
                 "pool_status", now - HEARTBEAT_HOURS * 3600)
             stats_deleted = store.downsample_host_stats(now - HEARTBEAT_HOURS * 3600)
             for label, count in (("records", deleted), ("pool_status", pool_deleted),
-                                 ("host_stats", stats_deleted)):
+                                 ("host_stats", stats_deleted), ("hitl_events", hitl_deleted)):
                 if count:
                     print(f"retention: pruned {count} {label}",
                           file=sys.stderr, flush=True)
