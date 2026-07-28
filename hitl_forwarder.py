@@ -29,7 +29,7 @@ FLUSH_SECONDS = float(os.environ.get("HITL_FLUSH_SECONDS", "5"))
 RECONNECT_SECONDS = float(os.environ.get("HITL_RECONNECT_SECONDS", "5"))
 
 
-def parse_data_line(data: str) -> dict | None:
+def parse_data_line(data: str):
     """Parse one SSE data: payload — strict JSON first, then Python repr."""
     data = data.strip()
     if not data or data == "{}":
