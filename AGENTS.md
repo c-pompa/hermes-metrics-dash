@@ -1,0 +1,45 @@
+# Agent notes — hermes-metrics-dash
+
+Live per-request LLM metrics dashboard, served on the **mini at :8899**
+(http://10.88.1.208:8899). Stdlib-only Python (`app.py`) + vanilla JS in `static/`.
+
+## Deploy
+
+- Remote `mini` = `ssh://christianpompa@10.88.1.208/Users/christianpompa/hermes-metrics-dash`
+  (SSH works BatchMode as `christianpompa@10.88.1.208`).
+- The mini checks out `main` and usually has **uncommitted WIP** — always
+  `git stash push` before merge/pull and `git stash pop` after; never force-reset there.
+- `origin/main` moves without this local clone — fetch first; don't assume local `main` is current.
+- Restart the service after code changes:
+  `launchctl kickstart -k gui/$(id -u)/ai.hermes.metricsdash`
+- Mini's system python is 3.9 (`/usr/bin/python3`) — **no PEP 604 unions** (`X | None`),
+  no 3.10+ syntax in anything launchd runs (e.g. `hitl_forwarder.py`).
+
+## Tests
+
+`python3 -m unittest discover -s tests -p "test_*.py"` (unittest, not pytest).
+JS syntax check: `node --check static/<file>.js`.
+
+## #/events page (hitl-v1 event feed)
+
+Data path: hitl-v1 (:8010) SSE → `hitl_forwarder.py` (launchd `ai.hermes.hitlfwd` on mini)
+→ `POST /ingest` (`event: "hitl_event"`) → `hitl_events` table → rebroadcast on dashboard
+SSE `/events` → `static/events.js` (backfill: `GET /api/hitl-events`).
+
+- `hitl_events.py` owns severity/lane classification — extend `classify_sev` /
+  `classify_lane` there when hitl-v1 adds event types.
+- hitl-v1's SSE payload is `str(dict)` (Python repr), not JSON — the forwarder
+  falls back to `ast.literal_eval`. If hitl-v1 ever emits strict JSON, both paths work.
+- The page is a hash route; `static/filters.js` must keep exempting `/events`
+  from overview hash-state (or the hash gets rewritten to `#/range=…`).
+- Canvas 2D cannot parse `var()`/`color-mix()` — use the `paints()`/`hexA()`
+  helpers in `events.js` for any canvas paint.
+
+### Widget registry (industry view)
+
+The "Industry view" section on `#/events` is driven by `WIDGETS` in
+`static/events.js`. Each widget has a **unique `id`** (e.g. `sev-per-hour`,
+`pipeline-latency`, `trace-waterfall`). Users hide/re-add widgets via the
+**✎ edit widgets** button; hidden ids persist in `localStorage["hev.hiddenWidgets"]`.
+To add a widget: append `{id, title, note, h|html, draw(panel, pal, W)}` to
+`WIDGETS` — keep ids unique and stable (they are stored in user browsers).

@@ -157,6 +157,26 @@
   .hev-panel h3 { margin: 0 0 2px; font-size: var(--fs-md); }
   .hev-panel .n { color: var(--ink-3); font-size: var(--fs-xs); margin: 0 0 6px; }
   .hev-panel canvas { display: block; width: 100%; }
+  /* widget section */
+  .hev-wsec-head { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 2px; flex-wrap: wrap; }
+  .hev-wsec-head h3 { margin: 0; font-size: var(--fs-lg); color: var(--s5); }
+  .hev-wsec-sub { color: var(--ink-3); font-size: var(--fs-xs); }
+  .hev-wsec-head .hev-btn.editing { border-color: var(--s1); color: var(--s1); }
+  .hev-panel { position: relative; padding: 10px 12px; }
+  .hev-panel .hev-whide { display: none; position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--critical); color: var(--critical); background: var(--surface-1); font-size: 11px; line-height: 1; cursor: pointer; }
+  .hev-wsec.editing .hev-panel .hev-whide { display: block; }
+  .hev-wsec.editing .hev-panel { outline: 1px dashed var(--axis); }
+  .hev-wbig { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .hev-wrow { display: flex; gap: 14px; margin: 4px 0 8px; flex-wrap: wrap; }
+  .hev-wrow .w { min-width: 70px; }
+  .hev-wrow .wl { font-size: var(--fs-xs); color: var(--ink-3); }
+  .hev-trace { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--fs-xs); }
+  .hev-trace .tr-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+  .hev-trace .tr-name { width: 150px; color: var(--ink-3); text-align: right; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hev-trace .tr-wrap { flex: 1; height: 11px; position: relative; background: var(--ring); border-radius: 3px; }
+  .hev-trace .tr-bar { position: absolute; top: 0; height: 100%; border-radius: 3px; }
+  .hev-trace .tr-ms { width: 64px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .hev-wempty { color: var(--ink-3); font-style: italic; padding: 12px 0; font-size: var(--fs-xs); }
   @media (max-width: 900px) { .hev-body { flex-direction: column; } .hev-topo-wrap { border-right: none; border-bottom: 1px solid var(--grid); } }
   `;
 
@@ -214,17 +234,15 @@
           <span class="hev-hint">lanes = hitl-v1 modules · particles = live events · click a node for details</span>
         </div>
       </div>
-      <div class="hev-grid2">
-        <div class="hev-card hev-panel" style="padding:10px 12px">
-          <h3>Events per hour by severity</h3>
-          <p class="n">from the hitl_events table (backfill window)</p>
-          <canvas id="hevSevHour" height="130"></canvas>
+      <div class="hev-wsec" id="hevWsec">
+        <div class="hev-wsec-head">
+          <h3>Industry view — how large teams monitor event-driven AI</h3>
+          <span class="hev-wsec-sub">live widgets computed from the hitl_events stream</span>
+          <span style="flex:1"></span>
+          <select class="hev-tf" id="hevAdd" hidden></select>
+          <button class="hev-btn" id="hevEdit">✎ edit widgets</button>
         </div>
-        <div class="hev-card hev-panel" style="padding:10px 12px">
-          <h3>Top event types</h3>
-          <p class="n">occurrences in the current buffer</p>
-          <canvas id="hevTop" height="130"></canvas>
-        </div>
+        <div id="hevWidgets" class="hev-grid2"></div>
       </div>`;
 
     root.querySelectorAll(".hev-tab").forEach((t) => (t.onclick = () => switchTab(t)));
@@ -245,6 +263,21 @@
       if (row) { S.drillType = row.dataset.type; renderDrill(); return; }
       if (e.target.closest(".hev-back")) { S.drillType = null; renderEvents(); }
     });
+
+    $("hevEdit").onclick = () => {
+      S.editMode = !S.editMode;
+      $("hevWsec").classList.toggle("editing", S.editMode);
+      $("hevEdit").classList.toggle("editing", S.editMode);
+      $("hevEdit").textContent = S.editMode ? "✓ done" : "✎ edit widgets";
+      refreshAddSelect();
+    };
+    $("hevAdd").onchange = (e) => {
+      const id = e.target.value;
+      if (!id) return;
+      S.hiddenWidgets.delete(id); saveHidden(); buildWidgets(); refreshAddSelect();
+      e.target.value = "";
+    };
+    buildWidgets();
 
     const cv = $("hevTopo");
     cv.addEventListener("pointermove", (e) => {
@@ -321,7 +354,8 @@
       c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     L.stripW = $("hevHour") ? $("hevHour").width / Math.min(devicePixelRatio, 2) : 300;
-    drawPanels();
+    sizeWidgetCanvases();
+    drawWidgets();
   }
 
   function nodeAt(px, py) {
@@ -385,9 +419,9 @@
       S.evCount = 0;
       for (const r of rows) {
         pushEntry({ t: r.ts * 1000, type: r.type, sev: r.sev, lane: r.lane,
-                    doc_id: r.doc_id, extraction_id: r.extraction_id }, false);
+                    doc_id: r.doc_id, extraction_id: r.extraction_id, payload: r.payload }, false);
       }
-      renderLog(); drawPanels();
+      renderLog(); drawWidgets();
     } catch (err) {
       $("hevLog").innerHTML = `<div class="hev-empty">backfill failed: ${err} — is the forwarder running?</div>`;
     }
@@ -402,7 +436,8 @@
       try { row = JSON.parse(msg.data); } catch { return; }
       if (!row || row.event !== "hitl_event") return;
       pushEntry({ t: (row.ts || Date.now() / 1000) * 1000, type: row.type, sev: row.sev || "info",
-                  lane: row.lane || "other", doc_id: row.doc_id, extraction_id: row.extraction_id }, true);
+                  lane: row.lane || "other", doc_id: row.doc_id, extraction_id: row.extraction_id,
+                  payload: row.payload }, true);
       S.deliveries += 2;  // ingest + SSE rebroadcast
       $("hevDel").textContent = S.deliveries + " delivered";
     });
@@ -593,7 +628,7 @@
       $("hevEps").textContent = epsBuckets[59] + " eps";
       epsBuckets.shift(); epsBuckets.push(0);
       drawStrips();
-      drawPanels();
+      drawWidgets();
       // status pill
       const sinceErr = Date.now() - S.lastSevT;
       const age = Date.now() - S.lastEventT;
@@ -632,48 +667,291 @@
     }
   }
 
-  /* ── bottom panels (computed from real entries) ── */
-  function drawPanels() {
-    if (!L.stripW) return;
-    const pal = paints();
-    // events per hour by severity (backfill window, hour-aligned)
-    const c1 = $("hevSevHour").getContext("2d");
-    const W1 = L.stripW, H1 = 130;
-    c1.clearRect(0, 0, W1, H1);
-    const nowH = Math.floor(Date.now() / 3600000);
-    const buckets = new Array(24).fill(null).map(() => ({ ok: 0, info: 0, warn: 0, error: 0 }));
-    for (const e of S.entries) {
-      const idx = 23 - (nowH - Math.floor(e.t / 3600000));
-      if (idx >= 0 && idx < 24) buckets[idx][e.sev]++;
-    }
-    const maxV = Math.max(3, ...buckets.map((b) => b.ok + b.info + b.warn + b.error));
-    const bw = W1 / 24;
-    buckets.forEach((b, i) => {
-      let y = H1 - 14;
-      for (const sev of ["ok", "info", "warn", "error"]) {
-        const h = (b[sev] / maxV) * (H1 - 30);
-        if (h <= 0) continue;
-        y -= h;
-        c1.fillStyle = sevPaint(sev, pal);
-        c1.fillRect(i * bw + 1, y, Math.max(1, bw - 2), h);
+  /* ── widget registry ─────────────────────────────────────────────
+     Each widget has a unique id. The edit button (✎) toggles edit mode:
+     panels show a hide ✕, and hidden widgets can be re-added via the
+     dropdown. Hidden ids persist in localStorage. */
+  const LS_KEY = "hev.hiddenWidgets";
+  S.hiddenWidgets = new Set(JSON.parse(localStorage.getItem(LS_KEY) || "[]"));
+  S.editMode = false;
+
+  function saveHidden() { localStorage.setItem(LS_KEY, JSON.stringify([...S.hiddenWidgets])); }
+
+  function pct(sorted, p) {
+    if (!sorted.length) return null;
+    const i = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
+    return sorted[i];
+  }
+
+  function pipelineDurations() {
+    const starts = new Map(), out = [];
+    for (const e of [...S.entries].reverse()) {  // oldest first
+      if (e.type === "pipeline.start" && e.doc_id) starts.set(e.doc_id, e.t);
+      else if (e.type === "pipeline.complete" && e.doc_id && starts.has(e.doc_id)) {
+        out.push((e.t - starts.get(e.doc_id)) / 1000);
+        starts.delete(e.doc_id);
       }
+    }
+    return out;
+  }
+
+  function latestTrace() {
+    const byDoc = new Map();
+    for (const e of S.entries) {
+      if (!e.doc_id || !e.type.startsWith("pipeline.stage")) continue;
+      if (!byDoc.has(e.doc_id)) byDoc.set(e.doc_id, []);
+      byDoc.get(e.doc_id).push(e);
+    }
+    let best = null, bestT = 0;
+    for (const [doc, evs] of byDoc) {
+      const t = Math.max(...evs.map((e) => e.t));
+      if (t > bestT) { bestT = t; best = { doc, evs }; }
+    }
+    if (!best) return null;
+    const stages = new Map();
+    for (const e of best.evs.sort((a, b) => a.t - b.t)) {
+      let stage = "?";
+      try { stage = JSON.parse(e.payload || "{}").stage || "?"; } catch { /* keep */ }
+      const rec = stages.get(stage) || {};
+      if (e.type === "pipeline.stage_start") rec.start = e.t;
+      else { rec.end = e.t; if (!rec.start) rec.start = e.t; }
+      stages.set(stage, rec);
+    }
+    return { doc: best.doc, stages: [...stages.entries()] };
+  }
+
+  const WIDGETS = [
+    {
+      id: "sev-per-hour",
+      title: "Events per hour by severity",
+      note: "from the hitl_events table (backfill window)",
+      h: 130,
+      draw(panel, pal, W) {
+        const c = panel.querySelector("canvas").getContext("2d");
+        const H = 130;
+        c.clearRect(0, 0, W, H);
+        const nowH = Math.floor(Date.now() / 3600000);
+        const buckets = new Array(24).fill(null).map(() => ({ ok: 0, info: 0, warn: 0, error: 0 }));
+        for (const e of S.entries) {
+          const idx = 23 - (nowH - Math.floor(e.t / 3600000));
+          if (idx >= 0 && idx < 24) buckets[idx][e.sev]++;
+        }
+        const maxV = Math.max(3, ...buckets.map((b) => b.ok + b.info + b.warn + b.error));
+        const bw = W / 24;
+        buckets.forEach((b, i) => {
+          let y = H - 14;
+          for (const sev of ["ok", "info", "warn", "error"]) {
+            const h = (b[sev] / maxV) * (H - 30);
+            if (h <= 0) continue;
+            y -= h;
+            c.fillStyle = sevPaint(sev, pal);
+            c.fillRect(i * bw + 1, y, Math.max(1, bw - 2), h);
+          }
+        });
+        c.fillStyle = pal.ink3; c.font = "9px system-ui";
+        c.textAlign = "left"; c.fillText("−24h", 2, H - 3);
+        c.textAlign = "right"; c.fillText("now", W - 2, H - 3);
+      },
+    },
+    {
+      id: "top-event-types",
+      title: "Top event types",
+      note: "occurrences in the current buffer",
+      h: 130,
+      draw(panel, pal, W) {
+        const c = panel.querySelector("canvas").getContext("2d");
+        const H = 130;
+        c.clearRect(0, 0, W, H);
+        const top = [...S.evStats.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 7);
+        if (!top.length) { c.fillStyle = pal.ink3; c.font = "10px system-ui"; c.fillText("no events yet", 4, 20); return; }
+        const maxC = Math.max(1, ...top.map(([, st]) => st.count));
+        top.forEach(([type, st], i) => {
+          const y = 6 + i * 17;
+          c.fillStyle = pal.ink3; c.font = "9px ui-monospace, Menlo, monospace"; c.textAlign = "right";
+          c.fillText(type.length > 26 ? type.slice(0, 25) + "…" : type, W * 0.52, y + 10);
+          c.fillStyle = sevPaint(st.worst, pal);
+          c.fillRect(W * 0.54, y + 2, (st.count / maxC) * (W * 0.38), 12);
+          c.fillStyle = pal.ink2; c.textAlign = "left";
+          c.fillText(String(st.count), W * 0.54 + (st.count / maxC) * (W * 0.38) + 4, y + 11);
+        });
+      },
+    },
+    {
+      id: "event-throughput",
+      title: "Event throughput — per minute",
+      note: "event rate over the last 60 minutes",
+      h: 130,
+      draw(panel, pal, W) {
+        const c = panel.querySelector("canvas").getContext("2d");
+        const H = 130;
+        c.clearRect(0, 0, W, H);
+        const nowM = Math.floor(Date.now() / 60000);
+        const counts = new Array(60).fill(0);
+        for (const e of S.entries) {
+          const idx = 59 - (nowM - Math.floor(e.t / 60000));
+          if (idx >= 0 && idx < 60) counts[idx]++;
+        }
+        const maxV = Math.max(3, ...counts);
+        const bw = W / 60;
+        counts.forEach((v, i) => {
+          if (!v) return;
+          const h = (v / maxV) * (H - 28);
+          c.fillStyle = hexA(pal.s1, 0.8);
+          c.fillRect(i * bw + 0.5, H - 14 - h, Math.max(1, bw - 1.5), h);
+        });
+        const total = counts.reduce((a, b) => a + b, 0);
+        c.fillStyle = pal.ink3; c.font = "9px system-ui"; c.textAlign = "left";
+        c.fillText(`${total} events/hr · ${(total / 60).toFixed(1)}/min avg`, 2, H - 3);
+      },
+    },
+    {
+      id: "pipeline-latency",
+      title: "Pipeline latency — p50 / p95 / p99",
+      note: "pipeline.start → pipeline.complete per document",
+      h: 100,
+      draw(panel, pal, W) {
+        const durs = pipelineDurations();
+        const stats = panel.querySelector("[data-wstats]");
+        const c = panel.querySelector("canvas").getContext("2d");
+        const H = 100;
+        c.clearRect(0, 0, W, H);
+        if (!durs.length) {
+          stats.innerHTML = '<span class="hev-wempty">no completed pipeline runs in the buffer</span>';
+          return;
+        }
+        const sorted = [...durs].sort((a, b) => a - b);
+        const p50 = pct(sorted, 50), p95 = pct(sorted, 95), p99 = pct(sorted, 99);
+        const fmt = (v) => (v == null ? "—" : v < 1 ? `${Math.round(v * 1000)}ms` : `${v.toFixed(1)}s`);
+        stats.innerHTML = ["p50", "p95", "p99"].map((k, i) =>
+          `<span class="w"><span class="hev-wbig" style="color:${[pal.good, pal.warn, pal.critical][i]}">${fmt([p50, p95, p99][i])}</span><br><span class="wl">${k} · n=${durs.length}</span></span>`).join("");
+        const recent = durs.slice(-30);
+        const maxV = Math.max(1, ...recent);
+        const bw = W / 30;
+        recent.forEach((v, i) => {
+          const h = (v / maxV) * (H - 20);
+          c.fillStyle = v >= p95 ? pal.critical : v >= p50 ? pal.warn : pal.good;
+          c.fillRect(i * bw + 1, H - 6 - h, Math.max(1, bw - 2), h);
+        });
+      },
+      extra: '<div class="hev-wrow" data-wstats></div>',
+    },
+    {
+      id: "request-outcomes",
+      title: "Extraction outcomes",
+      note: "share of extraction.* lifecycle events",
+      h: 110,
+      draw(panel, pal, W) {
+        const c = panel.querySelector("canvas").getContext("2d");
+        const H = 110;
+        c.clearRect(0, 0, W, H);
+        const groups = [
+          ["approved", "extraction.approved", pal.good],
+          ["completed", "extraction.completed", pal.s1],
+          ["failed", "extraction.failed", pal.critical],
+          ["rejected", "extraction.rejected", pal.s5],
+        ];
+        const counts = groups.map(([, t]) => S.evStats.get(t)?.count || 0);
+        const total = counts.reduce((a, b) => a + b, 0);
+        if (!total) { c.fillStyle = pal.ink3; c.font = "10px system-ui"; c.fillText("no extraction events yet", 4, 20); return; }
+        let x = 4;
+        const barY = 14, barH = 26, barW = W - 8;
+        groups.forEach(([label, type, color], i) => {
+          const w = (counts[i] / total) * barW;
+          if (w <= 0) return;
+          c.fillStyle = color;
+          c.fillRect(x, barY, w, barH);
+          x += w;
+        });
+        c.font = "9px system-ui"; c.textAlign = "left";
+        let ly = barY + barH + 14;
+        groups.forEach(([label, , color], i) => {
+          c.fillStyle = color; c.fillRect(6, ly - 8, 8, 8);
+          c.fillStyle = pal.ink2;
+          c.fillText(`${label} ${counts[i]} (${Math.round((counts[i] / total) * 100)}%)`, 18, ly);
+          ly += 13;
+        });
+      },
+    },
+    {
+      id: "trace-waterfall",
+      title: "Latest pipeline trace",
+      note: "stage spans for the most recent document with pipeline events",
+      html: true,
+      draw(panel, pal) {
+        const body = panel.querySelector("[data-wbody]");
+        const trace = latestTrace();
+        if (!trace || !trace.stages.length) {
+          body.innerHTML = '<div class="hev-wempty">no pipeline stage events in the buffer</div>';
+          return;
+        }
+        const spans = trace.stages.map(([stage, rec]) => ({
+          stage, start: rec.start, dur: Math.max(0.05, ((rec.end || rec.start) - rec.start) / 1000),
+        }));
+        const t0 = Math.min(...spans.map((s) => s.start));
+        const total = Math.max(...spans.map((s) => s.start - t0 + s.dur * 1000));
+        const colors = { detect: pal.s1, extract: pal.good, verify: pal.warn, highlight: pal.s5, fix: pal.critical, result: pal.s1 };
+        body.innerHTML = spans.map((s) => `
+          <div class="tr-row">
+            <span class="tr-name">${s.stage}</span>
+            <span class="tr-wrap"><span class="tr-bar" style="left:${(((s.start - t0) / total) * 100).toFixed(1)}%;width:${Math.max(2, (s.dur * 1000 / total) * 100).toFixed(1)}%;background:${colors[s.stage] || pal.s1}"></span></span>
+            <span class="tr-ms">${s.dur < 1 ? Math.round(s.dur * 1000) + " ms" : s.dur.toFixed(1) + " s"}</span>
+          </div>`).join("") +
+          `<div class="n" style="margin-top:4px">doc ${trace.doc} · ${spans.length} stages</div>`;
+      },
+    },
+  ];
+
+  function buildWidgets() {
+    const wrap = $("hevWidgets");
+    wrap.innerHTML = "";
+    for (const w of WIDGETS) {
+      if (S.hiddenWidgets.has(w.id)) continue;
+      const panel = document.createElement("div");
+      panel.className = "hev-card hev-panel";
+      panel.dataset.wid = w.id;
+      panel.innerHTML =
+        `<button class="hev-whide" title="hide widget">✕</button><h3>${w.title}</h3><p class="n">${w.note}</p>` +
+        (w.extra || "") +
+        (w.html ? `<div class="hev-trace" data-wbody></div>` : `<canvas height="${w.h}" data-wbody></canvas>`);
+      panel.querySelector(".hev-whide").onclick = () => {
+        S.hiddenWidgets.add(w.id); saveHidden(); buildWidgets(); refreshAddSelect();
+      };
+      wrap.appendChild(panel);
+    }
+    if (!wrap.children.length)
+      wrap.innerHTML = '<div class="hev-wempty">all widgets hidden — pick one from the dropdown to re-add it</div>';
+    sizeWidgetCanvases();
+    drawWidgets();
+  }
+
+  function refreshAddSelect() {
+    const sel = $("hevAdd");
+    const hidden = WIDGETS.filter((w) => S.hiddenWidgets.has(w.id));
+    sel.hidden = !S.editMode || !hidden.length;
+    sel.innerHTML = '<option value="">+ add widget…</option>' +
+      hidden.map((w) => `<option value="${w.id}">${w.title}</option>`).join("");
+  }
+
+  function sizeWidgetCanvases() {
+    const dpr = Math.min(devicePixelRatio, 2);
+    document.querySelectorAll("#hevWidgets .hev-panel").forEach((panel) => {
+      const cv = panel.querySelector("canvas");
+      if (!cv) return;
+      const w = panel.clientWidth - 24;
+      const h = Number(cv.getAttribute("height")) || 130;
+      cv.width = Math.max(50, w) * dpr; cv.height = h * dpr;
+      cv.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
     });
-    c1.fillStyle = pal.ink3; c1.font = "9px system-ui";
-    c1.textAlign = "left"; c1.fillText("−24h", 2, H1 - 3);
-    c1.textAlign = "right"; c1.fillText("now", W1 - 2, H1 - 3);
-    // top event types
-    const c2 = $("hevTop").getContext("2d");
-    c2.clearRect(0, 0, W1, H1);
-    const top = [...S.evStats.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 7);
-    const maxC = Math.max(1, ...top.map(([, st]) => st.count));
-    top.forEach(([type, st], i) => {
-      const y = 6 + i * 17;
-      c2.fillStyle = pal.ink3; c2.font = "9px ui-monospace, Menlo, monospace"; c2.textAlign = "right";
-      c2.fillText(type.length > 26 ? type.slice(0, 25) + "…" : type, W1 * 0.52, y + 10);
-      c2.fillStyle = sevPaint(st.worst, pal);
-      c2.fillRect(W1 * 0.54, y + 2, (st.count / maxC) * (W1 * 0.38), 12);
-      c2.fillStyle = pal.ink2; c2.textAlign = "left";
-      c2.fillText(String(st.count), W1 * 0.54 + (st.count / maxC) * (W1 * 0.38) + 4, y + 11);
+  }
+
+  function drawWidgets() {
+    const pal = paints();
+    document.querySelectorAll("#hevWidgets .hev-panel").forEach((panel) => {
+      const w = WIDGETS.find((x) => x.id === panel.dataset.wid);
+      if (!w) return;
+      const cv = panel.querySelector("canvas");
+      const W = cv ? cv.width / Math.min(devicePixelRatio, 2) : 0;
+      w.draw(panel, pal, W);
     });
   }
 
