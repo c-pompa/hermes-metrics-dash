@@ -122,6 +122,17 @@ a:hover { text-decoration: underline; }
 .bucketrow.crit .bbar { background: var(--red); }
 .bucketrow.warn .bbar { background: var(--amber); }
 .bucketrow .bcount { color: var(--mid-90); }
+.trend { display: flex; gap: 10px; align-items: baseline; padding: 7px 0; border-bottom: 1px dotted var(--mid-16); font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .04em; color: var(--mid-90); flex-wrap: wrap; }
+.trend:last-child { border-bottom: 0; }
+.trend .fico { width: 16px; text-align: center; flex: none; }
+.trend.crit .fico { color: var(--red); }
+.trend.warn .fico { color: var(--amber); }
+.trend.info .fico { color: var(--mid-55); }
+.trend.ok .fico { color: var(--green); }
+.trend .tlabel { display: inline-block; flex: none; min-width: 190px; }
+.trend .tmeta { display: inline-block; flex: none; color: var(--mid-55); }
+.trend .tspark { flex: none; align-self: center; }
+.trend .tex { flex-basis: 100%; color: var(--mid-55); }
 .clickable { cursor: pointer; border-bottom: 1px dotted var(--mid-30); }
 .clickable:hover { border-bottom-color: var(--mid); }
 .sess-name { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--mid); margin: 2px 0 5px; }
@@ -182,6 +193,11 @@ td.bad { color: var(--red); }
   <div id="errbuckets"></div>
 </div>
 
+<div class="card" id="trendsCard" hidden>
+  <div class="sect-head"><h2>Health Trends</h2><span class="meta">findings history · last 7 days</span></div>
+  <div id="findingsTrends"></div>
+</div>
+
 <div class="card">
   <div class="sect-head"><h2>Machine Memory</h2><span class="meta">used GB over time · dashed lines are capacity</span></div>
   <div class="legend" id="memLegend"></div>
@@ -222,6 +238,7 @@ const HOSTS = {
 };
 const DEVICE_HOST = { "Christians-Mini": "mini", "Christians-MBP": "mbp", "Pomps": "pomps" };
 // Load settings snapshot (2026-07-24): update when models are reloaded differently.
+// Mirrored in health_rules.py (server-side snapshots) — keep the two in sync.
 const LOAD_SETTINGS = {
   "qwen3.6-35b-a3b-uncensored-genesis-hermes-v5": { gb: 18.23, ctx: 103424, parallel: 2 },
   "supergemma4-26b-uncensored-mlx-v2":            { gb: 14.23, ctx: 64000,  parallel: 1 },
@@ -239,6 +256,7 @@ let hours = 6;
 let records = [];
 let sessionNames = {};   // id -> title (from /api/session-names; cron titles carry the job name)
 let betaWidgets = {};    // /api/beta-widgets — lifecycle state for experimental rules
+let findingsHistory = null; // /api/findings?days=7 — null until history is available
 let lastSessions = null; // sessions map from the latest analyse(), for event drill-downs
 let lastEvents = [];     // events table rows, for click-to-expand
 
@@ -277,10 +295,11 @@ function hideTip() { tooltip.style.display = "none"; }
 
 // ---------------------------------------------------------------- data
 async function fetchData() {
-  const [recRes, nameRes, betaRes] = await Promise.all([
+  const [recRes, nameRes, betaRes, findRes] = await Promise.all([
     fetch(`/api/recent?hours=${hours}&limit=20000`),
     fetch("/api/session-names").catch(() => null),
     fetch("/api/beta-widgets").catch(() => null),
+    fetch("/api/findings?days=7").catch(() => null),
   ]);
   const body = await recRes.json();
   records = (body.records || []).slice().sort((a, b) => a.ts - b.ts);
@@ -289,6 +308,9 @@ async function fetchData() {
   }
   if (betaRes && betaRes.ok) {
     try { betaWidgets = (await betaRes.json()).widgets || {}; } catch (e) { /* keep previous */ }
+  }
+  if (findRes && findRes.ok) {
+    try { findingsHistory = await findRes.json(); } catch (e) { /* keep previous */ }
   }
   render();
 }
@@ -637,6 +659,7 @@ function render() {
     `<div class="finding ${f.sev}"><span class="fico">${icons[f.sev]}</span><span>${esc(f.text)}${f.beta ? '<span class="beta-chip">beta</span>' : ""}${f.action ? ` <span class="faction">→ ${esc(f.action)}</span>` : ""}</span></div>`
   ).join("");
   renderBetaBadge();
+  renderFindingsTrends();
   const buckets = errorBuckets(A.allErrors);
   const maxCount = Math.max(1, ...buckets.map(b => b.count));
   $("#errtotal").textContent = A.allErrors.length ? `${A.allErrors.length} errors in range` : "";
@@ -861,6 +884,64 @@ function renderBetaBadge() {
       if (res.ok) { betaWidgets = (await res.json()).widgets || betaWidgets; render(); }
     });
   }
+}
+
+// Health Trends: server-persisted findings history (/api/findings?days=7).
+// findingsHistory stays null while the endpoint is unavailable and the card
+// stays hidden — a missing backend never breaks the rest of the page.
+function renderFindingsTrends() {
+  const card = $("#trendsCard");
+  const wrap = $("#findingsTrends");
+  if (!findingsHistory) { card.hidden = true; return; }
+  card.hidden = false;
+  if (!findingsHistory.total) {
+    wrap.innerHTML = '<div class="empty">no findings recorded in the last 7 days</div>';
+    return;
+  }
+  const icons = { crit: "✕", warn: "⚠", info: "◦", ok: "✓" };
+  wrap.innerHTML = "";
+  for (const r of findingsHistory.rules || []) {
+    const row = document.createElement("div");
+    row.className = "trend " + (r.worst_sev || "info");
+    const ico = document.createElement("span");
+    ico.className = "fico";
+    ico.textContent = icons[r.worst_sev] || "◦";
+    row.appendChild(ico);
+    const label = document.createElement("span");
+    label.className = "tlabel";
+    label.textContent = `${r.rule} · ${r.label || ""}`;
+    row.appendChild(label);
+    const meta = document.createElement("span");
+    meta.className = "tmeta";
+    meta.textContent = `${r.count} fire${r.count === 1 ? "" : "s"} · ${r.days_fired} day${r.days_fired === 1 ? "" : "s"}`;
+    row.appendChild(meta);
+    const spark = document.createElement("span");
+    spark.className = "tspark";
+    spark.appendChild(sparkBars(r.daily || []));
+    row.appendChild(spark);
+    if (r.example_text) {
+      const ex = document.createElement("span");
+      ex.className = "tex";
+      ex.textContent = r.example_text;
+      row.appendChild(ex);
+    }
+    wrap.appendChild(row);
+  }
+}
+
+// 7-bar sparkline of per-day fire counts, oldest→newest.
+function sparkBars(daily) {
+  const W = 84, H = 20, bw = 9, gap = 3;
+  const max = Math.max(1, ...daily);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H });
+  daily.forEach((v, i) => {
+    const h = v ? Math.max(2, v / max * (H - 2)) : 1;
+    svg.appendChild(el("rect", {
+      x: i * (bw + gap), y: H - h, width: bw, height: h,
+      fill: v ? "var(--mid)" : "var(--mid-16)",
+    }));
+  });
+  return svg;
 }
 
 function nearestTokens(s, ts) {

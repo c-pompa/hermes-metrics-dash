@@ -11,6 +11,7 @@ Endpoints:
   GET  /health               liveness probe
   POST /ingest               {"host": "...", "records": [...]}  (from forwarder)
   GET  /api/recent?hours=24&limit=3000   recent records, newest last
+  GET  /api/findings?days=7   aggregated health-rule finding history (snapshots)
   GET  /api/hitl-events?since_h=24&limit=1000   recent hitl-v1 lifecycle events
   GET  /api/benchmark/samples
   GET  /api/benchmark/best
@@ -23,6 +24,7 @@ Endpoints:
 Core dashboard is stdlib-only. Env-mode apply uses PyYAML (already on Mini/MBP).
 """
 import argparse
+import datetime
 import hashlib
 import json
 import math
@@ -41,6 +43,7 @@ from urllib.parse import urlparse, parse_qs
 
 import benchmark
 import env_mode
+import health_rules
 import hitl_events
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -107,6 +110,21 @@ CREATE TABLE IF NOT EXISTS benchmark_marks (
   label TEXT NOT NULL,
   ts REAL NOT NULL
 );
+
+-- Health-rule snapshots (health_rules.compute_findings run over the trailing
+-- 6h every 30 min; see health_snapshot_loop). One row per finding, including
+-- the sev="ok" "all passing" row, so history can show quiet stretches too.
+CREATE TABLE IF NOT EXISTS health_findings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,          -- snapshot time
+  window_hours REAL NOT NULL,
+  rule TEXT NOT NULL,        -- e.g. "R4", "R11", "OK"
+  sev TEXT NOT NULL,         -- crit|warn|info|ok
+  text TEXT NOT NULL,
+  action TEXT,
+  beta INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_health_findings_ts ON health_findings(ts);
 """
 
 # Added after the initial schema shipped; applied idempotently at startup.
@@ -149,6 +167,12 @@ RETENTION_DAYS = float(os.environ.get("METRICS_RETENTION_DAYS", "30"))
 # pruned after this many hours; host_stats is downsampled to one row per host
 # per 5 minutes beyond it.
 HEARTBEAT_HOURS = float(os.environ.get("METRICS_HEARTBEAT_HOURS", "48"))
+# Health-rule snapshots: every HEALTH_SNAPSHOT_INTERVAL_S the trailing
+# HEALTH_SNAPSHOT_WINDOW_H of records is scored by health_rules and persisted
+# (see health_snapshot_loop). METRICS_HEALTH_SNAPSHOTS=0 disables the thread.
+HEALTH_SNAPSHOT_INTERVAL_S = 1800
+HEALTH_SNAPSHOT_WINDOW_H = 6.0
+HEALTH_SNAPSHOTS_ENABLED = os.environ.get("METRICS_HEALTH_SNAPSHOTS", "1") != "0"
 # Dashboard-managed usage map (set via POST /api/usage-map); forwarders poll
 # it hourly and prefer it over their local file.
 USAGE_MAP_PATH = os.environ.get(
@@ -758,6 +782,30 @@ class Store:
             self._conn.commit()
         return cur.rowcount
 
+    def insert_health_findings(self, rows: list) -> int:
+        with self._lock:
+            self._conn.executemany(
+                "INSERT INTO health_findings (ts, window_hours, rule, sev, text, action, beta)"
+                " VALUES (?,?,?,?,?,?,?)",
+                [(r["ts"], r["window_hours"], r["rule"], r["sev"], r["text"],
+                  r.get("action"), 1 if r.get("beta") else 0) for r in rows])
+            self._conn.commit()
+        return len(rows)
+
+    def findings_since(self, since: float) -> list:
+        keys = ("ts", "window_hours", "rule", "sev", "text", "action", "beta")
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {','.join(keys)} FROM health_findings "
+                "WHERE ts >= ? ORDER BY ts, id", (since,)).fetchall()
+        return [dict(zip(keys, r)) for r in rows]
+
+    def prune_findings_older_than(self, cutoff: float) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM health_findings WHERE ts < ?", (cutoff,))
+            self._conn.commit()
+        return cur.rowcount
+
     def benchmark_best(self, since: float, until: float, limit: int = 5000) -> dict:
         rows = self.benchmark_samples(since, until, limit)
         best = benchmark.best_by_usage_host(rows)
@@ -899,6 +947,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc)}, 400)
                 return
             self._json({"records": self.store.recent(since, until, limit, exclude_kinds)})
+        elif parsed.path == "/api/findings":
+            qs = parse_qs(parsed.query)
+            try:
+                days = int(float((qs.get("days") or ["7"])[0]))
+            except ValueError:
+                self._json({"error": "days must be a number"}, 400)
+                return
+            days = min(30, max(1, days))
+            self._json(findings_report(self.store, days))
         elif parsed.path == "/api/benchmark/samples":
             try:
                 since, until, limit, host, usage = parse_benchmark_query(parsed.query)
@@ -1091,6 +1148,70 @@ class Handler(BaseHTTPRequestHandler):
             self.bus.unsubscribe(q)
 
 
+def run_health_snapshot(store: "Store", now: float = None) -> int:
+    """One snapshot pass: score the trailing window of records with the
+    R1-R11 rules and persist one row per finding. Returns rows inserted.
+
+    The R11 beta rule rides the beta-widget lifecycle: it only runs while the
+    agent-loop-detector widget hasn't been deleted on the dashboard (same
+    state /api/beta-widgets serves)."""
+    now = time.time() if now is None else now
+    records = store.recent(now - HEALTH_SNAPSHOT_WINDOW_H * 3600, now, MAX_RECENT_LIMIT)
+    widget = read_beta_widgets()["widgets"].get("agent-loop-detector") or {}
+    findings = health_rules.compute_findings(
+        records, now, HEALTH_SNAPSHOT_WINDOW_H,
+        beta_enabled=widget.get("status") != "deleted")
+    rows = [dict(f, ts=now, window_hours=HEALTH_SNAPSHOT_WINDOW_H) for f in findings]
+    return store.insert_health_findings(rows)
+
+
+def health_snapshot_loop(store: "Store") -> None:
+    """30-min health-rule snapshotter (daemon thread), same in-process
+    scheduling pattern as retention_loop."""
+    while True:
+        try:
+            run_health_snapshot(store)
+        except Exception as exc:
+            print(f"health snapshots: pass failed: {exc}", file=sys.stderr, flush=True)
+        time.sleep(HEALTH_SNAPSHOT_INTERVAL_S)
+
+
+def findings_report(store: "Store", days: int, now: float = None) -> dict:
+    """Aggregate health_findings for GET /api/findings over the last `days`
+    local calendar days (today included), so `daily` buckets line up with
+    calendar days oldest -> newest."""
+    now = time.time() if now is None else now
+    start_date = datetime.date.fromtimestamp(now) - datetime.timedelta(days=days - 1)
+    since = time.mktime(start_date.timetuple())
+    rows = store.findings_since(since)
+    by_rule = {}
+    for row in rows:
+        entry = by_rule.setdefault(row["rule"], {
+            "rule": row["rule"],
+            "label": health_rules.RULE_LABELS.get(row["rule"], row["rule"]),
+            "count": 0, "worst_sev": "ok", "days_fired": 0,
+            "last_ts": None, "example_text": None, "example_action": None,
+            "daily": [0] * days, "_days": set(),
+        })
+        entry["count"] += 1
+        if health_rules.SEV_ORDER.get(row["sev"], 3) < health_rules.SEV_ORDER[entry["worst_sev"]]:
+            entry["worst_sev"] = row["sev"]
+        # rows arrive ts-ordered, so the last write is the most recent example
+        entry["last_ts"] = row["ts"]
+        entry["example_text"] = row["text"]
+        entry["example_action"] = row["action"]
+        idx = (datetime.date.fromtimestamp(row["ts"]) - start_date).days
+        if 0 <= idx < days:
+            entry["daily"][idx] += 1
+            entry["_days"].add(idx)
+    rules = []
+    for entry in by_rule.values():
+        entry["days_fired"] = len(entry.pop("_days"))
+        rules.append(entry)
+    rules.sort(key=lambda e: (-e["count"], e["rule"]))
+    return {"days": days, "since": since, "total": len(rows), "rules": rules}
+
+
 def retention_loop(store: "Store", days: float) -> None:
     """Hourly prune (daemon thread). Records go at `days`; pool_status
     heartbeats go much sooner (75% of volume, near-zero historical value) and
@@ -1101,11 +1222,13 @@ def retention_loop(store: "Store", days: float) -> None:
         try:
             deleted = store.prune_older_than(now - days * 86400)
             hitl_deleted = store.prune_hitl_older_than(now - days * 86400)
+            findings_deleted = store.prune_findings_older_than(now - days * 86400)
             pool_deleted = store.prune_kind_older_than(
                 "pool_status", now - HEARTBEAT_HOURS * 3600)
             stats_deleted = store.downsample_host_stats(now - HEARTBEAT_HOURS * 3600)
             for label, count in (("records", deleted), ("pool_status", pool_deleted),
-                                 ("host_stats", stats_deleted), ("hitl_events", hitl_deleted)):
+                                 ("host_stats", stats_deleted), ("hitl_events", hitl_deleted),
+                                 ("health_findings", findings_deleted)):
                 if count:
                     print(f"retention: pruned {count} {label}",
                           file=sys.stderr, flush=True)
@@ -1128,6 +1251,10 @@ def main():
     if RETENTION_DAYS > 0:
         threading.Thread(
             target=retention_loop, args=(Handler.store, RETENTION_DAYS), daemon=True
+        ).start()
+    if HEALTH_SNAPSHOTS_ENABLED:
+        threading.Thread(
+            target=health_snapshot_loop, args=(Handler.store,), daemon=True
         ).start()
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
     server.daemon_threads = True
