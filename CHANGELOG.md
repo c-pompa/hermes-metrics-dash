@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-07-29 — Health findings history + weekly digest
+
+- Health findings are now snapshotted server-side every 30 min
+  (`health_rules.py`, a Python port of the client-side R1–R11 checks, plus a
+  `health_findings` sqlite table and snapshot thread in `app.py`) and exposed
+  as `GET /api/findings?days=7` — per-rule fire counts, days fired, worst
+  severity, per-day counts, and the latest example text. Findings finally
+  outlive the browser tab.
+- New "Health Trends" card on the compression page (directly under Health &
+  Recommendations): one row per rule with fire count, days fired, worst-severity
+  badge, a 7-day sparkline, and the latest example text. The card hides itself
+  entirely while the endpoint is unavailable, so the page degrades cleanly
+  against an older backend.
+- Weekly digest: `scripts/health_weekly_digest.py` (stdlib-only, standalone —
+  copied to the mini on its own) writes `docs/health-digest-YYYY-Www.md` with a
+  summary table, an "Act on these" section (rules firing ≥3×/week or any crit,
+  with a concrete recommendation per rule), and an "Aware, no action needed"
+  bucket for one-off/info findings. Scheduled Sundays 18:00 via
+  `launchd/ai.hermes.healthdigest.mini.plist`.
+- `LOAD_SETTINGS` and the threshold constants are now mirrored between
+  `static/compression.html` and `health_rules.py` (both carry a pointer
+  comment) — update both when models are reloaded differently.
+
 ## 2026-07-26 — Role usage card (router panel, phase 3)
 
 - New "Role usage" card in the Overview router panel: per-role requests,
