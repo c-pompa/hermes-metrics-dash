@@ -16,6 +16,14 @@ import sys
 import time
 from datetime import datetime
 
+# Session deep-dives ship alongside this file in scripts/; optional — the
+# digest still works (with a note) if session_deepdive.py wasn't deployed.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import session_deepdive
+except ImportError:
+    session_deepdive = None
+
 DEFAULT_DB = os.path.expanduser("~/.hermes/metrics/metrics.db")
 # Docs dir next to the repo checkout (parent of this scripts/ dir).
 DEFAULT_OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "docs")
@@ -119,7 +127,7 @@ def iso_week_name(now):
     return "%04d-W%02d" % (iso[0], iso[1])
 
 
-def render_digest(rules, days, now, total, source_note=None):
+def render_digest(rules, days, now, total, source_note=None, deepdives_md=None):
     week = iso_week_name(now)
     since = now - days * 86400
     lines = [
@@ -189,6 +197,11 @@ def render_digest(rules, days, now, total, source_note=None):
     else:
         lines.append("None.")
     lines.append("")
+    if deepdives_md:
+        lines += ["## Session deep-dives", "",
+                  "Standardized breakdowns for the week's biggest sessions "
+                  "(status / shape / tokens / loop verdict / concerns / recommendation).", ""]
+        lines.append(deepdives_md)
     return "\n".join(lines) + "\n"
 
 
@@ -197,6 +210,9 @@ def main(argv=None):
     ap.add_argument("--db", default=DEFAULT_DB, help="metrics sqlite DB (default %(default)s)")
     ap.add_argument("--days", type=int, default=7, help="trailing window in days (default 7)")
     ap.add_argument("--out", default=None, help="output path (default docs/health-digest-<ISO week>.md)")
+    ap.add_argument("--deepdives", type=int, default=3,
+                    help="per-session deep-dives for the top N sessions (0 disables; "
+                         "needs session_deepdive.py alongside this script)")
     args = ap.parse_args(argv)
 
     now = time.time()
@@ -210,7 +226,19 @@ def main(argv=None):
     elif not rows:
         source_note = "no health_findings rows in window (table empty or not yet created)"
     rules = aggregate(rows)
-    digest = render_digest(rules, args.days, now, len(rows), source_note)
+
+    deepdives_md = None
+    if args.deepdives and session_deepdive and os.path.exists(args.db):
+        since = now - args.days * 86400
+        names = session_deepdive.fetch_session_names(session_deepdive.DEFAULT_API)
+        blocks = []
+        for sid in session_deepdive.candidate_sessions(args.db, since, args.deepdives):
+            a = session_deepdive.deepdive(args.db, sid, since, now, names)
+            blocks.append(session_deepdive.render_markdown(a, now))
+        if blocks:
+            deepdives_md = "\n".join(blocks)
+
+    digest = render_digest(rules, args.days, now, len(rows), source_note, deepdives_md)
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w") as f:

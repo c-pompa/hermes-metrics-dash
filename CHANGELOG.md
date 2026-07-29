@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-07-29 — Session deep-dive template in the weekly digest
+
+- New `scripts/session_deepdive.py`: the standardized per-session breakdown
+  (status / shape / tokens / loop verdict / pool impact / concerns /
+  recommendation) as a deterministic template — same slots every time, so
+  week-over-week reports are comparable. Runs on demand
+  (`--session <id>`) or for the top N sessions by cumulative input tokens
+  (`--top N`, sessions with ≥25 api calls only — the job analyzes once it has
+  captured enough runs to judge).
+- The loop verdict reuses the R11 uniformity signature but always reports
+  trailing step variance, so "not a loop" reads as evidence ("steps varied
+  19…848 tok, ended on stop"), not a bare verdict. The Σin:Σout ratio concern
+  carries the context-resend caveat by default.
+- Recommendation decision tree: loop signature > resumed-after-guardrail
+  pattern (HITL checkpoint) > pool capacity > still-running > aware/no-action.
+- `health_weekly_digest.py` gained a "Session deep-dives" section (top 3,
+  `--deepdives N` to change, 0 disables; degrades to no section if
+  session_deepdive.py isn't deployed alongside). Session names come from the
+  local dashboard API with a graceful fallback.
+
 ## 2026-07-29 — Health findings history + weekly digest
 
 - Health findings are now snapshotted server-side every 30 min
