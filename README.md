@@ -99,6 +99,39 @@ Mac (forwarder only):
 Restart after code changes: `launchctl kickstart -k gui/501/ai.hermes.metricsdash`
 (and `.metricsfwd` respectively).
 
+## Health findings history & weekly digest
+
+The compression page's Health & Recommendations rules (R1–R11) are also run
+server-side every 30 min and persisted to the `health_findings` table, so
+warnings outlive the browser tab (`METRICS_HEALTH_SNAPSHOTS=0` disables).
+
+**Where it appears**
+
+- Health Trends card on the compression page — 7-day rollup per rule, backed
+  by `GET /api/findings?days=7`. Hover "how this works" in the card header
+  for the short version of this section.
+- Weekly digest on the mini: `~/hermes-metrics-dash/docs/health-digest-<ISO week>.md`
+  — rule rollup (act-on vs aware-only) plus standardized session deep-dives
+  (status / shape / tokens / loop verdict / pool impact / concerns /
+  recommendation) for the top 3 sessions by cumulative input tokens
+  (≥25 api calls in the window).
+
+**Triggering**
+
+- Automatic: snapshots every 30 min (in the dashboard process); digest
+  Sundays 18:00 via launchd `ai.hermes.healthdigest`.
+- Manual digest: `cd ~/hermes-metrics-dash && /usr/bin/python3 scripts/health_weekly_digest.py`
+  (on the mini; `--days N`, `--deepdives N`, `--out PATH` to override).
+- Force the scheduled job now: `launchctl kickstart gui/501/ai.hermes.healthdigest`
+- One session on demand: `/usr/bin/python3 scripts/session_deepdive.py --session <id-or-prefix> --days 1`
+
+**Logs & raw data** (all on the mini)
+
+- `~/.hermes/logs/healthdigest.log` / `.err.log` — digest job output.
+- `~/.hermes/logs/metricsdash.err.log` — snapshot failures + retention pruning.
+- Raw history: `health_findings` table in `~/.hermes/metrics/metrics.db`
+  (30-day retention, same as records).
+
 ## Operations filters
 
 Use the Host, Search, Event, and Range controls together to narrow the live and

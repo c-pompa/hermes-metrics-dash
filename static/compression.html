@@ -133,6 +133,7 @@ a:hover { text-decoration: underline; }
 .trend .tmeta { display: inline-block; flex: none; color: var(--mid-55); }
 .trend .tspark { flex: none; align-self: center; }
 .trend .tex { flex-basis: 100%; color: var(--mid-55); }
+#trendsTip { cursor: help; border-bottom: 1px dotted var(--mid-30); }
 .clickable { cursor: pointer; border-bottom: 1px dotted var(--mid-30); }
 .clickable:hover { border-bottom-color: var(--mid); }
 .sess-name { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--mid); margin: 2px 0 5px; }
@@ -194,7 +195,7 @@ td.bad { color: var(--red); }
 </div>
 
 <div class="card" id="trendsCard" hidden>
-  <div class="sect-head"><h2>Health Trends</h2><span class="meta">findings history · last 7 days</span></div>
+  <div class="sect-head"><h2>Health Trends</h2><span class="meta">findings history · last 7 days</span><span class="spacer"></span><span class="meta" id="trendsTip" tabindex="0">how this works</span></div>
   <div id="findingsTrends"></div>
 </div>
 
@@ -977,6 +978,22 @@ $("#tableToggle").addEventListener("click", () => {
   $("#tableToggle").setAttribute("aria-pressed", String(!sec.hidden));
   $("#tableToggle").classList.toggle("on", !sec.hidden);
 });
+// Health Trends header hover: where the data comes from and how to run the
+// weekly digest by hand (mirrors README "Health findings history").
+const trendsTip = $("#trendsTip");
+const TRENDS_TIP_HTML =
+  `<div class="t-model">Health findings history</div>
+   <div class="tip-note">Rules R1–R11 are snapshotted server-side every 30 min into the metrics DB — this card is the 7-day rollup of /api/findings?days=7.</div>
+   <div class="tip-note">Weekly digest (rule rollup + session deep-dives): <b>~/hermes-metrics-dash/docs/health-digest-*.md</b> on the mini, Sundays 18:00 (launchd ai.hermes.healthdigest).</div>
+   <div class="tip-note">Run now: <b>scripts/health_weekly_digest.py</b> · one session: <b>scripts/session_deepdive.py --session &lt;id&gt;</b></div>
+   <div class="tip-note">Logs: ~/.hermes/logs/healthdigest.log + metricsdash.err.log</div>`;
+trendsTip.addEventListener("mousemove", evt => showTip(TRENDS_TIP_HTML, evt));
+trendsTip.addEventListener("mouseleave", hideTip);
+trendsTip.addEventListener("focus", () => {
+  const r = trendsTip.getBoundingClientRect();
+  showTip(TRENDS_TIP_HTML, { clientX: r.left, clientY: r.bottom });
+});
+trendsTip.addEventListener("blur", hideTip);
 addEventListener("resize", () => { if (records.length) render(); });
 
 fetchData().catch(err => { $("#meta").textContent = "fetch failed: " + err; });
