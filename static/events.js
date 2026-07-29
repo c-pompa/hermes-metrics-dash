@@ -67,13 +67,55 @@
   };
   const LANE_FOR = { documents: LANES[0], extraction: LANES[1], orchestrator: LANES[2], webhooks: LANES[1], other: LANES[2] };
 
+  /* ── multi-app support (app selector: all / hitl / llm) ── */
+  function llmLanes() {
+    const counts = {};
+    for (const e of S.entries) if (e.app === "llm") counts[e.lane] = (counts[e.lane] || 0) + 1;
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([h]) => h);
+    return top.length ? top : ["mini", "mbp", "Pomps"];
+  }
+  function llmModels() {
+    const counts = {};
+    for (const e of S.entries) if (e.app === "llm" && e.model) counts[e.model] = (counts[e.model] || 0) + 1;
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([m]) => m);
+    return top.length ? top : ["LM Studio pool"];
+  }
+  function topoGroups() {
+    const g = [];
+    if (S.appFilter !== "llm") g.push({ id: "hitl", title: "hitl-v1 · EventBus", center: "EVENTBUS", lanes: LANES, consumers: ["hitl_forwarder.py", "this dashboard"] });
+    if (S.appFilter !== "hitl") g.push({ id: "llm", title: "hermes · gateway :8642", center: "GATEWAY", lanes: llmLanes(), consumers: llmModels() });
+    return g;
+  }
+  function mapLlmRecord(r) {
+    const model = r.model || "?";
+    let type, sev;
+    if (r.kind === "error" || r.error) { type = `error · ${model}`; sev = "error"; }
+    else if ((r.kind || "").startsWith("moa")) { type = `${r.kind} · ${model}`; sev = "info"; }
+    else { type = `api · ${model}`; sev = "ok"; }
+    return { t: (r.ts || Date.now() / 1000) * 1000, type, sev, lane: r.host || "?", app: "llm", model,
+             payload: JSON.stringify({ tps: r.tps, duration_s: r.duration_s }) };
+  }
+  function nodeInfoFor(key) {
+    if (NODE_INFO[key]) return NODE_INFO[key];
+    if (key === "GATEWAY") return {
+      file: "hermes gateway · :8642 + model-router",
+      desc: "Every hermes LLM call routes through the gateway; the model-router picks a serving endpoint and notes degradations. Records arrive via the metrics forwarder.",
+      events: ["api · <model>", "moa_reference/aggregator", "error · <model>"] };
+    if (key === "LM Studio pool" || (key && !key.includes("/") && !key.includes("."))) {
+      if (key === "LM Studio pool" || (S.entries.some((e) => e.app === "llm" && e.model === key)))
+        return { file: "LM Studio / LM Link pool", desc: `Model endpoint serving inference (LM Studio or a linked llama.cpp peer). Requests for ${key} are routed here by the model-router.`, events: ["chat/completions"] };
+      return { file: "hermes-agent host", desc: `${key} — machine running hermes. LLM requests originate here and are shipped by its metrics forwarder (post_api_request hook → requests.jsonl).`, events: ["api requests", "host_stats"] };
+    }
+    return NODE_INFO[key] || { file: key, desc: "", events: [] };
+  }
+
   /* ── state ── */
   const S = {
     built: false, visible: false, es: null, raf: 0,
     entries: [],                       // {t(ms), type, sev, lane}
     evStats: new Map(),
     particles: [], pulses: [],
-    laneFlash: LANES.map(() => ({ a: 0, color: "" })),
+    laneFlash: {},                              // "groupId:laneIdx" -> {a, sev}
     busPulse: 0, busPulseColor: "#888",
     evCount: 0, deliveries: 0,
     lastSev: null, lastSevT: -1e9, lastEventT: 0,
@@ -81,6 +123,8 @@
     tf: "all", drillType: null, paused: false,
     hour: new Array(60).fill(null), hourMin: 0,
     hoverNode: null,
+    appFilter: "all",
+    laneFlashLlm: [],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -177,6 +221,9 @@
   .hev-trace .tr-bar { position: absolute; top: 0; height: 100%; border-radius: 3px; }
   .hev-trace .tr-ms { width: 64px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
   .hev-wempty { color: var(--ink-3); font-style: italic; padding: 12px 0; font-size: var(--fs-xs); }
+  .hev-app { flex-shrink: 0; font-size: 9px; font-weight: 700; padding: 0 5px; border-radius: 999px; line-height: 1.7; }
+  .hev-app.hitl { color: var(--good); border: 1px solid color-mix(in srgb, var(--good) 45%, transparent); }
+  .hev-app.llm { color: var(--s2); border: 1px solid color-mix(in srgb, var(--s2) 45%, transparent); }
   @media (max-width: 900px) { .hev-body { flex-direction: column; } .hev-topo-wrap { border-right: none; border-bottom: 1px solid var(--grid); } }
   `;
 
@@ -193,6 +240,11 @@
           <span class="hev-count" id="hevDel">0 delivered</span>
           <span class="hev-count" id="hevAge">no events yet</span>
           <span style="flex:1"></span>
+          <label class="hev-count">app <select class="hev-tf" id="hevApp" style="margin-left:4px">
+            <option value="all" selected>all apps</option>
+            <option value="hitl">hitl-v1</option>
+            <option value="llm">hermes / llm</option>
+          </select></label>
           <label class="hev-count">backfill <select class="hev-tf" id="hevBackfill" style="margin-left:4px">
             <option value="1">1h</option><option value="24" selected>24h</option><option value="168">7d</option>
           </select></label>
@@ -254,6 +306,14 @@
     }));
     $("hevTf").onchange = (e) => { S.tf = e.target.value; renderLog(); };
     $("hevBackfill").onchange = () => backfill();
+    $("hevApp").onchange = (e) => {
+      S.appFilter = e.target.value;
+      S.particles = []; S.pulses = [];
+      layout();
+      renderLog();
+      if ($("hevEvents").style.display === "block") S.drillType ? renderDrill() : renderEvents();
+      drawStrips(); drawWidgets();
+    };
     $("hevPause").onclick = (e) => {
       S.paused = !S.paused;
       e.target.textContent = S.paused ? "▶ resume feed" : "⏸ pause feed";
@@ -312,7 +372,7 @@
   }
 
   function showDetails(key, label) {
-    const info = NODE_INFO[key];
+    const info = nodeInfoFor(key);
     const el = $("hevDetails");
     el.innerHTML = `
       <h4>${label} <span class="x" title="close">✕</span></h4>
@@ -330,27 +390,33 @@
     if (!cv) return;
     const dpr = Math.min(devicePixelRatio, 2);
     const w = cv.parentElement.clientWidth;
-    cv.width = w * dpr; cv.height = 170 * dpr;
+    const groups = topoGroups();
+    const bandH = 150, bandGap = 8, topPad = 4;
+    const H = topPad + groups.length * bandH + Math.max(0, groups.length - 1) * bandGap + 12;
+    cv.width = w * dpr; cv.height = H * dpr;
     cv.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
-    L.W = w; L.H = 170;
-    L.padV = 14;
-    const area = L.H - L.padV * 2;
-    L.laneH = Math.min(42, area / LANES.length);
-    L.laneY = LANES.map((_, i) => L.padV + L.laneH * i + L.laneH / 2 + (area - L.laneH * LANES.length) / 2);
+    L.W = w; L.H = H;
     L.leftX = 12; L.leftW = 148;
     L.busX = L.W * 0.52;
     L.rightX = L.W - 12 - 128;
-    L.consumers = [
-      { name: "hitl_forwarder.py", y: L.padV + area * 0.18 },
-      { name: "this dashboard", y: L.padV + area * 0.82 },
-    ];
-    L.busTop = L.padV - 4; L.busBot = L.H - L.padV + 4;
-    for (const id of ["hevHour", "hevEpsCv", "hevSevHour", "hevTop"]) {
+    L.groups = groups.map((g, gi) => {
+      const top = topPad + gi * (bandH + bandGap);
+      const padV = top + 22;                       // group title row
+      const area = bandH - 22 - 8;
+      const laneH = Math.min(40, area / g.lanes.length);
+      const laneY = g.lanes.map((_, i) => padV + laneH * i + laneH / 2 + (area - laneH * g.lanes.length) / 2);
+      const consumers = g.consumers.map((name, ci) => ({
+        name, y: padV + area * (g.consumers.length === 1 ? 0.5 : 0.18 + ci * 0.64),
+      }));
+      return { ...g, top, laneY, laneH, consumers, busTop: padV - 4, busBot: padV + area + 4 };
+    });
+    S.particles = []; S.pulses = [];               // geometry changed mid-flight
+    for (const id of ["hevHour", "hevEpsCv"]) {
       const c = $(id);
       if (!c) continue;
       const cw = c.parentElement.clientWidth - 24;
       c.width = Math.max(50, cw) * dpr;
-      c.height = (id === "hevHour" ? 26 : id === "hevEpsCv" ? 14 : 130) * dpr;
+      c.height = (id === "hevHour" ? 26 : 14) * dpr;
       c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     L.stripW = $("hevHour") ? $("hevHour").width / Math.min(devicePixelRatio, 2) : 300;
@@ -359,18 +425,35 @@
   }
 
   function nodeAt(px, py) {
-    for (let i = 0; i < LANES.length; i++)
-      if (px >= L.leftX && px <= L.leftX + L.leftW && Math.abs(py - L.laneY[i]) <= 15)
-        return { key: LANES[i], label: LANES[i] };
-    if (px >= L.busX - 24 && px <= L.busX + 24 && py >= L.busTop && py <= L.busBot)
-      return { key: "EVENTBUS", label: "EventBus (hitl-v1)" };
-    for (const con of L.consumers)
-      if (px >= L.rightX && px <= L.rightX + 128 && Math.abs(py - con.y) <= 14)
-        return { key: con.name, label: con.name };
+    for (const g of L.groups || []) {
+      for (let i = 0; i < g.lanes.length; i++)
+        if (px >= L.leftX && px <= L.leftX + L.leftW && Math.abs(py - g.laneY[i]) <= 15)
+          return { key: g.lanes[i], label: g.lanes[i] };
+      if (px >= L.busX - 24 && px <= L.busX + 24 && py >= g.busTop && py <= g.busBot)
+        return { key: g.id === "hitl" ? "EVENTBUS" : "GATEWAY", label: g.id === "hitl" ? "EventBus (hitl-v1)" : "hermes gateway" };
+      for (const con of g.consumers)
+        if (px >= L.rightX && px <= L.rightX + 128 && Math.abs(py - con.y) <= 14)
+          return { key: con.name, label: con.name };
+    }
     return null;
   }
 
   /* ── data ── */
+  function appEntries() {
+    return S.appFilter === "all" ? S.entries : S.entries.filter((e) => (e.app || "hitl") === S.appFilter);
+  }
+
+  function statsFor(list) {
+    const m = new Map();
+    for (const e of list) {
+      const st = m.get(e.type) || { count: 0, worst: e.sev, last: 0 };
+      st.count++; st.last = Math.max(st.last, e.t);
+      if (SEV_RANK[e.sev] > SEV_RANK[st.worst]) st.worst = e.sev;
+      m.set(e.type, st);
+    }
+    return m;
+  }
+
   function pushEntry(e, live) {
     S.entries.unshift(e);
     if (S.entries.length > 1500) S.entries.pop();
@@ -384,27 +467,21 @@
     st.count++; st.last = e.t;
     if (SEV_RANK[e.sev] > SEV_RANK[st.worst]) st.worst = e.sev;
     S.evStats.set(e.type, st);
-    const laneIdx = LANES.indexOf(LANE_FOR[e.lane] || LANES[2]);
-    if (live && !S.paused) {
+    const app = e.app || "hitl";
+    const grp = (L.groups || []).find((g) => g.id === app);
+    const laneIdx = grp ? (app === "hitl" ? grp.lanes.indexOf(LANE_FOR[e.lane] || LANES[2]) : grp.lanes.indexOf(e.lane)) : -1;
+    if (live && !S.paused && grp && laneIdx >= 0) {
       noteEps();
-      spawnParticle(laneIdx, e);
-      if (e.sev === "warn" || e.sev === "error") S.laneFlash[laneIdx] = { a: 0.5, sev: e.sev };
+      spawnParticle(grp, laneIdx, e);
+      if (e.sev === "warn" || e.sev === "error") S.laneFlash[`${grp.id}:${laneIdx}`] = { a: 0.5, sev: e.sev };
       renderLog(true);
       if ($("hevEvents").style.display === "block") S.drillType ? renderDrill() : renderEvents();
     }
-    // minute bucket for the hour strip
-    const min = Math.floor(e.t / 60000);
-    const nowMin = Math.floor(Date.now() / 60000);
-    const idx = 59 - (nowMin - min);
-    if (idx >= 0 && idx < 60) {
-      const cur = S.hour[idx];
-      S.hour[idx] = cur && SEV_RANK[cur] >= SEV_RANK[e.sev] ? cur : e.sev;
-    }
   }
 
-  function spawnParticle(laneIdx, e) {
+  function spawnParticle(grp, laneIdx, e) {
     S.particles.push({
-      x: L.leftX + L.leftW + 6, y: L.laneY[laneIdx], type: e.type, sev: e.sev,
+      grp, x: L.leftX + L.leftW + 6, y: grp.laneY[laneIdx], type: e.type, sev: e.sev,
       phase: "in", speed: 2.4 + Math.random() * 1.1,
     });
   }
@@ -412,15 +489,21 @@
   async function backfill() {
     const h = $("hevBackfill").value;
     try {
-      const resp = await fetch(`/api/hitl-events?since_h=${h}&limit=1000`);
-      const data = await resp.json();
-      const rows = (data.events || []).slice().reverse(); // newest first
+      const [hitlResp, llmResp] = await Promise.all([
+        fetch(`/api/hitl-events?since_h=${h}&limit=1000`),
+        fetch(`/api/recent?hours=${h}&limit=500`),
+      ]);
+      const hitlData = await hitlResp.json();
+      const llmData = await llmResp.json();
+      const hitlRows = (hitlData.events || []).map((r) => ({ t: r.ts * 1000, type: r.type, sev: r.sev, lane: r.lane,
+        doc_id: r.doc_id, extraction_id: r.extraction_id, payload: r.payload, app: "hitl" }));
+      const llmRows = (llmData.records || [])
+        .filter((r) => r.kind && !["host_stats", "pool_status"].includes(r.kind))
+        .map(mapLlmRecord);
       S.entries = []; S.evStats = new Map(); S.hour = new Array(60).fill(null);
       S.evCount = 0;
-      for (const r of rows) {
-        pushEntry({ t: r.ts * 1000, type: r.type, sev: r.sev, lane: r.lane,
-                    doc_id: r.doc_id, extraction_id: r.extraction_id, payload: r.payload }, false);
-      }
+      const all = hitlRows.concat(llmRows).sort((a, b) => b.t - a.t);   // newest first
+      for (const e of all) pushEntry(e, false);
       renderLog(); drawWidgets();
     } catch (err) {
       $("hevLog").innerHTML = `<div class="hev-empty">backfill failed: ${err} — is the forwarder running?</div>`;
@@ -434,12 +517,17 @@
     es.addEventListener("rec", (msg) => {
       let row;
       try { row = JSON.parse(msg.data); } catch { return; }
-      if (!row || row.event !== "hitl_event") return;
-      pushEntry({ t: (row.ts || Date.now() / 1000) * 1000, type: row.type, sev: row.sev || "info",
-                  lane: row.lane || "other", doc_id: row.doc_id, extraction_id: row.extraction_id,
-                  payload: row.payload }, true);
-      S.deliveries += 2;  // ingest + SSE rebroadcast
-      $("hevDel").textContent = S.deliveries + " delivered";
+      if (!row) return;
+      if (row.event === "hitl_event") {
+        pushEntry({ t: (row.ts || Date.now() / 1000) * 1000, type: row.type, sev: row.sev || "info",
+                    lane: row.lane || "other", doc_id: row.doc_id, extraction_id: row.extraction_id,
+                    payload: row.payload, app: "hitl" }, true);
+        S.deliveries += 2;  // ingest + SSE rebroadcast
+        $("hevDel").textContent = S.deliveries + " delivered";
+        return;
+      }
+      if (!row.kind || ["host_stats", "pool_status"].includes(row.kind)) return;
+      pushEntry(mapLlmRecord(row), true);
     });
     es.onerror = () => setPill("stale", "RECONNECTING");
   }
@@ -454,12 +542,12 @@
   function filteredEntries() {
     const cutoff = TF_MS[S.tf];
     const now = Date.now();
-    return S.entries.filter((e) => S.sevFilter.has(e.sev) && (cutoff === Infinity || now - e.t <= cutoff));
+    return appEntries().filter((e) => S.sevFilter.has(e.sev) && (cutoff === Infinity || now - e.t <= cutoff));
   }
 
   function renderLog() {
     const list = filteredEntries();
-    $("hevFltC").textContent = `${list.length}/${S.entries.length}`;
+    $("hevFltC").textContent = `${list.length}/${appEntries().length}`;
     const el = $("hevLog");
     el.innerHTML = "";
     if (!list.length) { el.innerHTML = '<div class="hev-empty">no events match the current filters</div>'; return; }
@@ -468,14 +556,15 @@
       const div = document.createElement("div");
       div.className = "hev-le sev-" + e.sev;
       const idbit = e.doc_id ? ` · ${e.doc_id}` : "";
-      div.innerHTML = `<span class="lt">${fmtTime(e.t)}</span><span class="lm">${SEV_ICON[e.sev]} ${e.type}${idbit}</span>`;
+      const app = e.app || "hitl";
+      div.innerHTML = `<span class="lt">${fmtTime(e.t)}</span><span class="hev-app ${app}">${app}</span><span class="lm">${SEV_ICON[e.sev]} ${e.type}${idbit}</span>`;
       frag.appendChild(div);
     }
     el.appendChild(frag);
   }
 
   function renderEvents() {
-    const rows = [...S.evStats.entries()]
+    const rows = [...statsFor(appEntries()).entries()]
       .sort((a, b) => SEV_RANK[b[1].worst] - SEV_RANK[a[1].worst] || b[1].count - a[1].count);
     let html = `<table><tr><th></th><th>event</th><th style="text-align:right">count</th><th>last seen</th></tr>`;
     for (const [type, st] of rows)
@@ -487,7 +576,7 @@
 
   function renderDrill() {
     const type = S.drillType;
-    const occ = S.entries.filter((e) => e.type === type);
+    const occ = appEntries().filter((e) => e.type === type);
     let html = `<span class="hev-back">← all events</span>
       <div class="hev-drill">${type} — ${occ.length} occurrence${occ.length === 1 ? "" : "s"}</div>`;
     for (const e of occ.slice(0, 80))
@@ -525,43 +614,55 @@
     const sevP = (sev) => sevPaint(sev, pal);
     c.clearRect(0, 0, L.W, L.H);
 
-    for (let i = 0; i < LANES.length; i++) {
-      const y = L.laneY[i];
-      if (i % 2 === 0) { c.fillStyle = hexA(pal.ink3, 0.05); c.fillRect(6, y - L.laneH / 2, L.W - 12, L.laneH); }
-      const isHover = S.hoverNode && S.hoverNode.key === LANES[i];
-      if (isHover) { c.fillStyle = hexA(pal.s1, 0.08); c.fillRect(6, y - L.laneH / 2, L.W - 12, L.laneH); }
-      const fl = S.laneFlash[i];
-      if (fl.a > 0) {
-        const fcol = sevP(fl.sev);
-        c.fillStyle = hexA(fcol, fl.a * 0.35);
-        c.fillRect(6, y - L.laneH / 2, L.W - 12, L.laneH);
-        c.globalAlpha = fl.a; c.strokeStyle = fcol; c.lineWidth = 1;
-        c.strokeRect(6.5, y - L.laneH / 2 + 0.5, L.W - 13, L.laneH - 1);
-        c.globalAlpha = 1;
-      }
-      c.strokeStyle = pal.grid; c.lineWidth = 1.3; c.setLineDash([4, 4]);
-      c.beginPath(); c.moveTo(L.leftX + L.leftW + 6, y); c.lineTo(L.busX, y); c.stroke();
-      c.setLineDash([]);
-      for (const con of L.consumers) {
-        c.strokeStyle = hexA(pal.s1, 0.22); c.lineWidth = 1;
-        c.beginPath(); c.moveTo(L.busX, y);
-        c.quadraticCurveTo((L.busX + L.rightX) / 2, (y + con.y) / 2, L.rightX, con.y);
-        c.stroke();
-      }
-      pill(c, L.leftX, y - 15, L.leftW, 30, LANES[i], LANE_ROLE[LANES[i]], pal.good, isHover ? 0.6 : 0);
-    }
+    for (const g of L.groups || []) {
+      // group title
+      c.fillStyle = pal.ink3; c.font = "700 9px system-ui, sans-serif"; c.textAlign = "left";
+      c.fillText(g.title.toUpperCase(), L.leftX, g.top + 10);
 
-    const busHover = S.hoverNode && S.hoverNode.key === "EVENTBUS";
-    c.save();
-    c.shadowColor = S.busPulseColor; c.shadowBlur = 18 * S.busPulse + 5 + (busHover ? 8 : 0);
-    c.fillStyle = hexA(pal.warn, 0.16);
-    c.strokeStyle = pal.warn; c.lineWidth = 1.3;
-    c.beginPath(); c.roundRect(L.busX - 24, L.busTop, 48, L.busBot - L.busTop, 10); c.fill(); c.stroke();
-    c.restore();
-    c.fillStyle = pal.warn;
-    c.font = "700 9px system-ui, sans-serif"; c.textAlign = "center";
-    c.save(); c.translate(L.busX, (L.busTop + L.busBot) / 2); c.rotate(-Math.PI / 2);
-    c.fillText("EVENTBUS", 0, 3); c.restore();
+      for (let i = 0; i < g.lanes.length; i++) {
+        const y = g.laneY[i];
+        if (i % 2 === 0) { c.fillStyle = hexA(pal.ink3, 0.05); c.fillRect(6, y - g.laneH / 2, L.W - 12, g.laneH); }
+        const isHover = S.hoverNode && S.hoverNode.key === g.lanes[i];
+        if (isHover) { c.fillStyle = hexA(pal.s1, 0.08); c.fillRect(6, y - g.laneH / 2, L.W - 12, g.laneH); }
+        const fl = S.laneFlash[`${g.id}:${i}`];
+        if (fl && fl.a > 0) {
+          const fcol = sevP(fl.sev);
+          c.fillStyle = hexA(fcol, fl.a * 0.35);
+          c.fillRect(6, y - g.laneH / 2, L.W - 12, g.laneH);
+          c.globalAlpha = fl.a; c.strokeStyle = fcol; c.lineWidth = 1;
+          c.strokeRect(6.5, y - g.laneH / 2 + 0.5, L.W - 13, g.laneH - 1);
+          c.globalAlpha = 1;
+        }
+        c.strokeStyle = pal.grid; c.lineWidth = 1.3; c.setLineDash([4, 4]);
+        c.beginPath(); c.moveTo(L.leftX + L.leftW + 6, y); c.lineTo(L.busX, y); c.stroke();
+        c.setLineDash([]);
+        for (const con of g.consumers) {
+          c.strokeStyle = hexA(pal.s1, 0.22); c.lineWidth = 1;
+          c.beginPath(); c.moveTo(L.busX, y);
+          c.quadraticCurveTo((L.busX + L.rightX) / 2, (y + con.y) / 2, L.rightX, con.y);
+          c.stroke();
+        }
+        const role = g.id === "hitl" ? LANE_ROLE[g.lanes[i]] : "hermes host";
+        pill(c, L.leftX, y - 15, L.leftW, 30, g.lanes[i], role, pal.good, isHover ? 0.6 : 0);
+      }
+
+      const busHover = S.hoverNode && S.hoverNode.key === (g.id === "hitl" ? "EVENTBUS" : "GATEWAY");
+      c.save();
+      c.shadowColor = S.busPulseColor; c.shadowBlur = 18 * S.busPulse + 5 + (busHover ? 8 : 0);
+      c.fillStyle = hexA(pal.warn, 0.16);
+      c.strokeStyle = pal.warn; c.lineWidth = 1.3;
+      c.beginPath(); c.roundRect(L.busX - 24, g.busTop, 48, g.busBot - g.busTop, 10); c.fill(); c.stroke();
+      c.restore();
+      c.fillStyle = pal.warn;
+      c.font = "700 9px system-ui, sans-serif"; c.textAlign = "center";
+      c.save(); c.translate(L.busX, (g.busTop + g.busBot) / 2); c.rotate(-Math.PI / 2);
+      c.fillText(g.center, 0, 3); c.restore();
+
+      for (const con of g.consumers) {
+        const conHover = S.hoverNode && S.hoverNode.key === con.name;
+        pill(c, L.rightX, con.y - 14, 128, 28, con.name, null, pal.s1, conHover ? 0.6 : 0);
+      }
+    }
 
     for (const pu of S.pulses) {
       c.globalAlpha = Math.max(0, pu.a);
@@ -588,11 +689,6 @@
       }
     }
 
-    for (const con of L.consumers) {
-      const conHover = S.hoverNode && S.hoverNode.key === con.name;
-      pill(c, L.rightX, con.y - 14, 128, 28, con.name, null, pal.s1, conHover ? 0.6 : 0);
-    }
-
     // physics
     for (let i = S.particles.length - 1; i >= 0; i--) {
       const p = S.particles[i];
@@ -601,8 +697,8 @@
         if (p.x >= L.busX) {
           S.busPulse = 1; S.busPulseColor = sevP(p.sev);
           S.pulses.push({ r: 5, a: 0.8, color: sevP(p.sev), y: p.y });
-          for (const con of L.consumers)
-            S.particles.push({ x: L.busX, y: p.y, ty: con.y, type: p.type, sev: p.sev, phase: "out", speed: p.speed * 0.92 });
+          for (const con of p.grp.consumers)
+            S.particles.push({ grp: p.grp, x: L.busX, y: p.y, ty: con.y, type: p.type, sev: p.sev, phase: "out", speed: p.speed * 0.92 });
           S.particles.splice(i, 1);
         }
       } else {
@@ -615,7 +711,7 @@
       }
     }
     S.busPulse = Math.max(0, S.busPulse - dt * 2.2);
-    for (const f of S.laneFlash) f.a = Math.max(0, f.a - dt * 0.8);
+    for (const k of Object.keys(S.laneFlash)) S.laneFlash[k].a = Math.max(0, S.laneFlash[k].a - dt * 0.8);
     for (let i = S.pulses.length - 1; i >= 0; i--) {
       const pu = S.pulses[i]; pu.r += dt * 70; pu.a -= dt * 1.1;
       if (pu.a <= 0) S.pulses.splice(i, 1);
@@ -649,8 +745,16 @@
     const w = L.stripW;
     hc.clearRect(0, 0, w, 26);
     const bw = w / 60;
+    // recompute from the app-filtered entries: worst severity per minute
+    const hour = new Array(60).fill(null);
+    const nowMin = Math.floor(Date.now() / 60000);
+    for (const e of appEntries()) {
+      const idx = 59 - (nowMin - Math.floor(e.t / 60000));
+      if (idx < 0 || idx >= 60) continue;
+      hour[idx] = hour[idx] && SEV_RANK[hour[idx]] >= SEV_RANK[e.sev] ? hour[idx] : e.sev;
+    }
     for (let i = 0; i < 60; i++) {
-      const sev = S.hour[i];
+      const sev = hour[i];
       hc.fillStyle = sev ? sevPaint(sev, pal) : hexA(pal.ink3, 0.14);
       const bh = sev ? 22 : 8;
       hc.fillRect(i * bw + 0.5, 24 - bh, Math.max(1, bw - 1.5), bh);
@@ -685,7 +789,7 @@
 
   function pipelineDurations() {
     const starts = new Map(), out = [];
-    for (const e of [...S.entries].reverse()) {  // oldest first
+    for (const e of [...appEntries()].reverse()) {  // oldest first
       if (e.type === "pipeline.start" && e.doc_id) starts.set(e.doc_id, e.t);
       else if (e.type === "pipeline.complete" && e.doc_id && starts.has(e.doc_id)) {
         out.push((e.t - starts.get(e.doc_id)) / 1000);
@@ -697,7 +801,7 @@
 
   function latestTrace() {
     const byDoc = new Map();
-    for (const e of S.entries) {
+    for (const e of appEntries()) {
       if (!e.doc_id || !e.type.startsWith("pipeline.stage")) continue;
       if (!byDoc.has(e.doc_id)) byDoc.set(e.doc_id, []);
       byDoc.get(e.doc_id).push(e);
@@ -732,7 +836,7 @@
         c.clearRect(0, 0, W, H);
         const nowH = Math.floor(Date.now() / 3600000);
         const buckets = new Array(24).fill(null).map(() => ({ ok: 0, info: 0, warn: 0, error: 0 }));
-        for (const e of S.entries) {
+        for (const e of appEntries()) {
           const idx = 23 - (nowH - Math.floor(e.t / 3600000));
           if (idx >= 0 && idx < 24) buckets[idx][e.sev]++;
         }
@@ -762,7 +866,7 @@
         const c = panel.querySelector("canvas").getContext("2d");
         const H = 130;
         c.clearRect(0, 0, W, H);
-        const top = [...S.evStats.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 7);
+        const top = [...statsFor(appEntries()).entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 7);
         if (!top.length) { c.fillStyle = pal.ink3; c.font = "10px system-ui"; c.fillText("no events yet", 4, 20); return; }
         const maxC = Math.max(1, ...top.map(([, st]) => st.count));
         top.forEach(([type, st], i) => {
@@ -787,7 +891,7 @@
         c.clearRect(0, 0, W, H);
         const nowM = Math.floor(Date.now() / 60000);
         const counts = new Array(60).fill(0);
-        for (const e of S.entries) {
+        for (const e of appEntries()) {
           const idx = 59 - (nowM - Math.floor(e.t / 60000));
           if (idx >= 0 && idx < 60) counts[idx]++;
         }
@@ -850,7 +954,8 @@
           ["failed", "extraction.failed", pal.critical],
           ["rejected", "extraction.rejected", pal.s5],
         ];
-        const counts = groups.map(([, t]) => S.evStats.get(t)?.count || 0);
+        const st = statsFor(appEntries());
+        const counts = groups.map(([, t]) => st.get(t)?.count || 0);
         const total = counts.reduce((a, b) => a + b, 0);
         if (!total) { c.fillStyle = pal.ink3; c.font = "10px system-ui"; c.fillText("no extraction events yet", 4, 20); return; }
         let x = 4;

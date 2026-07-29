@@ -791,11 +791,11 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 
 <section id="page-events" hidden>
   <header class="bm-page-header">
-    <h1>hitl-v1 · Live Event Topology</h1>
+    <h1>Live Event Topology</h1>
     <p class="bm-blurb">
-      Real-time document-OCR lifecycle events from hitl-v1 (HITTLE, port 8010) —
-      shipped by <code>hitl_forwarder.py</code> into the <code>hitl_events</code> table and
-      rebroadcast over the dashboard SSE. Hover a node for a quick look, click to pin details;
+      Real-time event streams, selectable by app: <b>hitl-v1</b> (document-OCR lifecycle from :8010, via
+      <code>hitl_forwarder.py</code> into the <code>hitl_events</code> table) and <b>hermes / LLM</b>
+      (per-request model traffic from the metrics forwarders). Hover a node for a quick look, click to pin details;
       the <b>Events</b> tab drills into individual occurrences.
     </p>
   </header>
