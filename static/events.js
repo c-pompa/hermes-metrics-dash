@@ -93,7 +93,10 @@
     else if ((r.kind || "").startsWith("moa")) { type = `${r.kind} · ${model}`; sev = "info"; }
     else { type = `api · ${model}`; sev = "ok"; }
     return { t: (r.ts || Date.now() / 1000) * 1000, type, sev, lane: r.host || "?", app: "llm", model,
-             payload: JSON.stringify({ tps: r.tps, duration_s: r.duration_s }) };
+             payload: JSON.stringify({
+               error: r.error || "", tps: r.tps, duration_s: r.duration_s,
+               session: r.session_title || r.session_id || "", finish_reason: r.finish_reason || "",
+             }) };
   }
   function nodeInfoFor(key) {
     if (NODE_INFO[key]) return NODE_INFO[key];
@@ -224,6 +227,12 @@
   .hev-app { flex-shrink: 0; font-size: 9px; font-weight: 700; padding: 0 5px; border-radius: 999px; line-height: 1.7; }
   .hev-app.hitl { color: var(--good); border: 1px solid color-mix(in srgb, var(--good) 45%, transparent); }
   .hev-app.llm { color: var(--s2); border: 1px solid color-mix(in srgb, var(--s2) 45%, transparent); }
+  .hev-le.hev-expandable { cursor: pointer; }
+  .hev-le.hev-expandable:hover { background: color-mix(in srgb, var(--s1) 7%, transparent); }
+  .hev-le.hev-expandable.open { border-left-width: 4px; }
+  .hev-row-detail { margin: 1px 0 3px 18px; padding: 4px 8px; border-left: 2px solid var(--axis); font-size: var(--fs-xs); line-height: 1.5; }
+  .hev-row-detail .hev-err-detail { color: var(--critical); word-break: break-word; }
+  .hev-row-detail .hev-meta { color: var(--ink-3); }
   @media (max-width: 900px) { .hev-body { flex-direction: column; } .hev-topo-wrap { border-right: none; border-bottom: 1px solid var(--grid); } }
   `;
 
@@ -545,6 +554,38 @@
     return appEntries().filter((e) => S.sevFilter.has(e.sev) && (cutoff === Infinity || now - e.t <= cutoff));
   }
 
+  /* log rows: hover tooltip + click-to-expand details */
+  function entryDetails(e) {
+    let p = {};
+    try { p = JSON.parse(e.payload || "{}"); } catch { /* keep */ }
+    const bits = [];
+    if (p.error) bits.push(`<div class="hev-err-detail">✗ ${p.error}</div>`);
+    const meta = [];
+    if (p.tps) meta.push(`${p.tps} tok/s`);
+    if (p.duration_s) meta.push(`${p.duration_s}s`);
+    if (p.session) meta.push(`session ${p.session}`);
+    if (p.finish_reason) meta.push(`finish: ${p.finish_reason}`);
+    if (e.extraction_id) meta.push(`ext ${e.extraction_id}`);
+    if (meta.length) bits.push(`<div class="hev-meta">${meta.join(" · ")}</div>`);
+    return { tip: p.error || e.type, html: bits.join("") };
+  }
+
+  function wireRow(div, e) {
+    const d = entryDetails(e);
+    if (!d.html) { div.title = d.tip; return; }
+    div.title = d.tip + " — click to expand";
+    div.classList.add("hev-expandable");
+    div.onclick = () => {
+      const open = div.nextElementSibling && div.nextElementSibling.classList.contains("hev-row-detail");
+      if (open) { div.nextElementSibling.remove(); div.classList.remove("open"); return; }
+      const det = document.createElement("div");
+      det.className = "hev-row-detail";
+      det.innerHTML = d.html;
+      div.after(det);
+      div.classList.add("open");
+    };
+  }
+
   function renderLog() {
     const list = filteredEntries();
     $("hevFltC").textContent = `${list.length}/${appEntries().length}`;
@@ -558,6 +599,7 @@
       const idbit = e.doc_id ? ` · ${e.doc_id}` : "";
       const app = e.app || "hitl";
       div.innerHTML = `<span class="lt">${fmtTime(e.t)}</span><span class="hev-app ${app}">${app}</span><span class="lm">${SEV_ICON[e.sev]} ${e.type}${idbit}</span>`;
+      wireRow(div, e);
       frag.appendChild(div);
     }
     el.appendChild(frag);
@@ -579,9 +621,14 @@
     const occ = appEntries().filter((e) => e.type === type);
     let html = `<span class="hev-back">← all events</span>
       <div class="hev-drill">${type} — ${occ.length} occurrence${occ.length === 1 ? "" : "s"}</div>`;
-    for (const e of occ.slice(0, 80))
-      html += `<div class="hev-le sev-${e.sev}"><span class="lt">${fmtTime(e.t)}</span><span class="lm">${SEV_ICON[e.sev]} ${e.sev}${e.doc_id ? " · " + e.doc_id : ""}</span></div>`;
     $("hevEvents").innerHTML = html;
+    for (const e of occ.slice(0, 80)) {
+      const div = document.createElement("div");
+      div.className = "hev-le sev-" + e.sev;
+      div.innerHTML = `<span class="lt">${fmtTime(e.t)}</span><span class="lm">${SEV_ICON[e.sev]} ${e.sev}${e.doc_id ? " · " + e.doc_id : ""}</span>`;
+      wireRow(div, e);
+      $("hevEvents").appendChild(div);
+    }
   }
 
   /* ── drawing ── */
