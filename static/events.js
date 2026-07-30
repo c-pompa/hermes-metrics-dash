@@ -356,7 +356,7 @@
       cv.style.cursor = node ? "pointer" : "default";
       const tt = $("hevTt");
       if (node) {
-        tt.innerHTML = `<b>${node.label}</b>${NODE_INFO[node.key].file}<br><span class="h">click to pin details below</span>`;
+        tt.innerHTML = `<b>${node.label}</b>${nodeInfoFor(node.key).file}<br><span class="h">click to pin details below</span>`;
         tt.style.display = "block";
         tt.style.left = Math.min(e.clientX - r.left + 12, cv.clientWidth - 260) + "px";
         tt.style.top = (e.clientY - r.top + 10) + "px";
@@ -1064,7 +1064,7 @@
       panel.innerHTML =
         `<button class="hev-whide" title="hide widget">✕</button><h3>${w.title}</h3><p class="n">${w.note}</p>` +
         (w.extra || "") +
-        (w.html ? `<div class="hev-trace" data-wbody></div>` : `<canvas height="${w.h}" data-wbody></canvas>`);
+        (w.html ? `<div class="hev-trace" data-wbody></div>` : `<canvas height="${w.h}" data-h="${w.h}" data-wbody></canvas>`);
       panel.querySelector(".hev-whide").onclick = () => {
         S.hiddenWidgets.add(w.id); saveHidden(); buildWidgets(); refreshAddSelect();
       };
@@ -1090,7 +1090,7 @@
       const cv = panel.querySelector("canvas");
       if (!cv) return;
       const w = panel.clientWidth - 24;
-      const h = Number(cv.getAttribute("height")) || 130;
+      const h = Number(cv.dataset.h) || 130;   // data-h, not the (rewritten) height attr
       cv.width = Math.max(50, w) * dpr; cv.height = h * dpr;
       cv.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
     });
