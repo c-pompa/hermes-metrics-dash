@@ -116,6 +116,8 @@ a:hover { text-decoration: underline; }
 .finding.ok .fico { color: var(--green); }
 .finding.info .fico { color: var(--mid-55); }
 .finding .faction { color: var(--mid-55); }
+.finding .frule { font-family: var(--font-mono); font-size: 9px; text-transform: uppercase; letter-spacing: .15em; border: 1px solid var(--mid-30); color: var(--mid-55); padding: 1px 6px; margin-right: 8px; vertical-align: 1px; }
+[data-rule] { cursor: help; }
 .bucketrow { display: flex; align-items: center; gap: 12px; padding: 4px 0; font-family: var(--font-mono); font-size: 11px; letter-spacing: .06em; }
 .bucketrow .blab { width: 180px; flex: none; text-transform: uppercase; color: var(--mid-75); }
 .bucketrow .bbar { height: 8px; background: var(--mid); flex: none; }
@@ -252,6 +254,23 @@ const REFRESH_MS = 30000;
 // hitl-v1 profile as of 2026-07-25): summarizer model and trigger threshold.
 const COMPRESSION_SUMMARIZER = "supergemma4-26b-uncensored-mlx-v2";
 const COMPRESSION_THRESHOLD_TOKENS = 40000;
+// Hover descriptions per rule id — shown as tooltips on the findings rows
+// (live list + Health Trends). Rule ids mirror health_rules.py RULE_LABELS
+// (server-side snapshots) — keep the two in sync.
+const RULE_DESCS = {
+  OK:  "All health checks passing: compression, pool pressure, capacity math, memory, errors, residency.",
+  R1:  "Compression summarizer residency — the model hermes uses to summarize/compact sessions must be loaded in the pool, or compactions fail as silent no-ops.",
+  R2:  "Compression not firing — an active session crossed the compression threshold without any compaction event.",
+  R3:  "Context overflow forecast — a session's recent growth rate projects it into the model's context pool within ~45 min.",
+  R4:  "Token waste / retry loop — a session burned >200k input tokens for a tiny output (in:out ratio > 50:1), the signature of a retry or failure loop.",
+  R5:  "Pool pressure peak — concurrent requests held ≥85% (warn) or ≥100% (crit) of a model's loaded KV context pool.",
+  R6:  "Parallel × p95 capacity — the model's parallel slot count × p95 session peak exceeds its context pool, so concurrent peaks can collide.",
+  R7:  "Host memory headroom — host RAM ≥90% (warn) or ≥97% (crit) used; near-full hosts fail model loads and can crash Metal.",
+  R8:  "Error burst — 3 or more API errors within the last 15 minutes.",
+  R9:  "Residency churn — a model flapped in/out of the LM Link pool (≥2 gaps in its pool_status trail): TTL eviction, engine crash, or link instability.",
+  R10: "Idle residency — a large model (>5 GB) stayed loaded but served no requests over the range; wasted memory.",
+  R11: "Agent-loop detector (beta) — ≥6 consecutive tool_calls with uniform context growth, the signature of an agent repeating the same probe.",
+};
 
 let hours = 6;
 let records = [];
@@ -411,7 +430,7 @@ function healthFindings(A, now) {
   // R1 — compression summarizer must be resident, or compactions silently no-op
   // (the 2026-07-24 outage mode).
   if (liveModels.size && !liveModels.has(COMPRESSION_SUMMARIZER)) {
-    F.push({ sev: "crit", text: `compression summarizer ${shortModel(COMPRESSION_SUMMARIZER)} is not loaded in the pool`, action: "load it (or repoint agents.compression) — compactions will fail as silent no-ops" });
+    F.push({ rule: "R1", sev: "crit", text: `compression summarizer ${shortModel(COMPRESSION_SUMMARIZER)} is not loaded in the pool`, action: "load it (or repoint agents.compression) — compactions will fail as silent no-ops" });
   }
 
   // R2 — sessions past the compression threshold with no compaction yet.
@@ -422,7 +441,7 @@ function healthFindings(A, now) {
     const cap = (LOAD_SETTINGS[s.model] || {}).ctx;
     if (last.tokens >= COMPRESSION_THRESHOLD_TOKENS && !s.compactions.length) {
       const sev = cap && last.tokens >= cap * 0.7 ? "crit" : "warn";
-      F.push({ sev, text: `session ${sid.slice(0, 24)}… at ${fmtTok(last.tokens)} tok (threshold ${fmtTok(COMPRESSION_THRESHOLD_TOKENS)}) with 0 compactions`, action: "verify compression is firing for this profile" });
+      F.push({ rule: "R2", sev, text: `session ${sid.slice(0, 24)}… at ${fmtTok(last.tokens)} tok (threshold ${fmtTok(COMPRESSION_THRESHOLD_TOKENS)}) with 0 compactions`, action: "verify compression is firing for this profile" });
     }
     // R3 — overflow forecast from recent growth (needs ≥3 points, positive slope).
     if (cap && s.points.length >= 3) {
@@ -432,7 +451,7 @@ function healthFindings(A, now) {
       if (dt > 60 && dtok > 0) {
         const etaMin = (cap * 0.95 - last.tokens) / (dtok / dt) / 60;
         if (etaMin > 0 && etaMin < 45) {
-          F.push({ sev: "warn", text: `session ${sid.slice(0, 24)}… growing ${fmtTok(dtok / dt * 60)} tok/min — reaches ${fmtTok(cap)} pool in ~${Math.round(etaMin)} min`, action: "expect compression or errors soon" });
+          F.push({ rule: "R3", sev: "warn", text: `session ${sid.slice(0, 24)}… growing ${fmtTok(dtok / dt * 60)} tok/min — reaches ${fmtTok(cap)} pool in ~${Math.round(etaMin)} min`, action: "expect compression or errors soon" });
         }
       }
     }
@@ -440,7 +459,7 @@ function healthFindings(A, now) {
     const totIn = s.points.reduce((a, p) => a + p.tokens, 0);
     const totOut = s.points.reduce((a, p) => a + (p.out || 0), 0);
     if (totIn > 200000 && totOut > 0 && totIn / totOut > 50) {
-      F.push({ sev: "warn", text: `session ${sid.slice(0, 24)}… burned Σin ${fmtTok(totIn)} for Σout ${fmtTok(totOut)} (${Math.round(totIn / totOut)}:1)`, action: "check for a retry loop" });
+      F.push({ rule: "R4", sev: "warn", text: `session ${sid.slice(0, 24)}… burned Σin ${fmtTok(totIn)} for Σout ${fmtTok(totOut)} (${Math.round(totIn / totOut)}:1)`, action: "check for a retry loop" });
     }
   }
 
@@ -455,7 +474,7 @@ function healthFindings(A, now) {
       if (now - last.ts > 1800) continue;
       const loop = detectAgentLoop(s);
       if (loop) {
-        F.push({ sev: "warn", beta: true, text: `possible agent loop: ${sid.slice(0, 24)}… — ${loop.steps + 1} consecutive tool_calls, uniform +${fmtTok(loop.med)}/step`, action: "inspect the session — it is likely repeating the same probe" });
+        F.push({ rule: "R11", sev: "warn", beta: true, text: `possible agent loop: ${sid.slice(0, 24)}… — ${loop.steps + 1} consecutive tool_calls, uniform +${fmtTok(loop.med)}/step`, action: "inspect the session — it is likely repeating the same probe" });
       }
     }
   }
@@ -464,8 +483,8 @@ function healthFindings(A, now) {
   const worst = A.pressure.find(p => p.cap);
   if (worst) {
     const pct = worst.peak.val / worst.cap * 100;
-    if (pct >= 100) F.push({ sev: "crit", text: `${shortModel(worst.model)} pool overflowed: ${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)} at ${fmtTime(worst.peak.ts)}`, action: "lower parallel, shrink sessions, or raise ctx" });
-    else if (pct >= 85) F.push({ sev: "warn", text: `${shortModel(worst.model)} pool peaked at ${pct.toFixed(0)}% (${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)})`, action: "watch concurrent sessions on this model" });
+    if (pct >= 100) F.push({ rule: "R5", sev: "crit", text: `${shortModel(worst.model)} pool overflowed: ${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)} at ${fmtTime(worst.peak.ts)}`, action: "lower parallel, shrink sessions, or raise ctx" });
+    else if (pct >= 85) F.push({ rule: "R5", sev: "warn", text: `${shortModel(worst.model)} pool peaked at ${pct.toFixed(0)}% (${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)})`, action: "watch concurrent sessions on this model" });
   }
   // R6 — capacity math: parallel × p95 session peak vs the pool.
   const peaksByModel = new Map();
@@ -479,7 +498,7 @@ function healthFindings(A, now) {
     if (!cfg || !cfg.ctx || !cfg.parallel || peaks.length < 3) continue;
     const p95 = peaks.sort((a, b) => a - b)[Math.floor((peaks.length - 1) * 0.95)];
     if (cfg.parallel * p95 > cfg.ctx) {
-      F.push({ sev: "warn", text: `${shortModel(model)}: parallel ${cfg.parallel} × p95 session ${fmtTok(p95)} = ${fmtTok(cfg.parallel * p95)} > pool ${fmtTok(cfg.ctx)}`, action: "lower parallel or raise loaded ctx" });
+      F.push({ rule: "R6", sev: "warn", text: `${shortModel(model)}: parallel ${cfg.parallel} × p95 session ${fmtTok(p95)} = ${fmtTok(cfg.parallel * p95)} > pool ${fmtTok(cfg.ctx)}`, action: "lower parallel or raise loaded ctx" });
     }
   }
 
@@ -487,14 +506,14 @@ function healthFindings(A, now) {
   for (const [host, pts] of Object.entries(A.memSeries)) {
     const last = pts[pts.length - 1];
     const pct = last.used / last.total * 100;
-    if (pct >= 97) F.push({ sev: "crit", text: `${host} memory at ${pct.toFixed(0)}% (${last.used.toFixed(1)}/${last.total.toFixed(0)} GB)`, action: "model loads will fail; unload something" });
-    else if (pct >= 90) F.push({ sev: "warn", text: `${host} memory at ${pct.toFixed(0)}% (${last.used.toFixed(1)}/${last.total.toFixed(0)} GB)` });
+    if (pct >= 97) F.push({ rule: "R7", sev: "crit", text: `${host} memory at ${pct.toFixed(0)}% (${last.used.toFixed(1)}/${last.total.toFixed(0)} GB)`, action: "model loads will fail; unload something" });
+    else if (pct >= 90) F.push({ rule: "R7", sev: "warn", text: `${host} memory at ${pct.toFixed(0)}% (${last.used.toFixed(1)}/${last.total.toFixed(0)} GB)` });
   }
 
   // R8 — error burst in the last 15 minutes.
   const recentErrs = A.allErrors.filter(e => now - e.ts < 900);
   if (recentErrs.length >= 3) {
-    F.push({ sev: "warn", text: `${recentErrs.length} errors in the last 15 min`, action: "see error breakdown / events table" });
+    F.push({ rule: "R8", sev: "warn", text: `${recentErrs.length} errors in the last 15 min`, action: "see error breakdown / events table" });
   }
 
   // R9 — residency churn: repeated gaps in a model's pool_status trail.
@@ -504,7 +523,7 @@ function healthFindings(A, now) {
     for (let i = 1; i < tss.length; i++) if (tss[i] - tss[i - 1] > 180) gaps++;
     if (gaps >= 2) {
       const [device, model] = key.split("|");
-      F.push({ sev: "warn", text: `${shortModel(model)} flapped in/out of the pool ${gaps}× on ${device}`, action: "check TTL eviction or LM Link stability" });
+      F.push({ rule: "R9", sev: "warn", text: `${shortModel(model)} flapped in/out of the pool ${gaps}× on ${device}`, action: "check TTL eviction or LM Link stability" });
     }
   }
 
@@ -514,7 +533,7 @@ function healthFindings(A, now) {
     for (const m of liveModels) {
       const cfg = LOAD_SETTINGS[m] || {};
       if (!used.has(m) && cfg.gb > 5) {
-        F.push({ sev: "info", text: `${shortModel(m)} loaded (${cfg.gb} GB) but served no requests in range`, action: "unload if idle persists" });
+        F.push({ rule: "R10", sev: "info", text: `${shortModel(m)} loaded (${cfg.gb} GB) but served no requests in range`, action: "unload if idle persists" });
       }
     }
   }
@@ -522,7 +541,7 @@ function healthFindings(A, now) {
   const order = { crit: 0, warn: 1, info: 2 };
   F.sort((a, b) => order[a.sev] - order[b.sev]);
   if (!F.some(f => f.sev === "crit" || f.sev === "warn")) {
-    F.unshift({ sev: "ok", text: "all health checks passing — compression, pool pressure, capacity math, memory, errors, residency" });
+    F.unshift({ rule: "OK", sev: "ok", text: "all health checks passing — compression, pool pressure, capacity math, memory, errors, residency" });
   }
   return F;
 }
@@ -657,7 +676,7 @@ function render() {
   // health & recommendations
   const icons = { crit: "✕", warn: "⚠", info: "◦", ok: "✓" };
   $("#findings").innerHTML = healthFindings(A, now).map(f =>
-    `<div class="finding ${f.sev}"><span class="fico">${icons[f.sev]}</span><span>${esc(f.text)}${f.beta ? '<span class="beta-chip">beta</span>' : ""}${f.action ? ` <span class="faction">→ ${esc(f.action)}</span>` : ""}</span></div>`
+    `<div class="finding ${f.sev}"${f.rule ? ` data-rule="${f.rule}"` : ""}><span class="fico">${icons[f.sev]}</span><span>${f.rule && f.rule !== "OK" ? `<span class="frule">${f.rule}</span>` : ""}${esc(f.text)}${f.beta ? '<span class="beta-chip">beta</span>' : ""}${f.action ? ` <span class="faction">→ ${esc(f.action)}</span>` : ""}</span></div>`
   ).join("");
   renderBetaBadge();
   renderFindingsTrends();
@@ -904,6 +923,7 @@ function renderFindingsTrends() {
   for (const r of findingsHistory.rules || []) {
     const row = document.createElement("div");
     row.className = "trend " + (r.worst_sev || "info");
+    if (r.rule) row.dataset.rule = r.rule;
     const ico = document.createElement("span");
     ico.className = "fico";
     ico.textContent = icons[r.worst_sev] || "◦";
@@ -994,6 +1014,22 @@ trendsTip.addEventListener("focus", () => {
   showTip(TRENDS_TIP_HTML, { clientX: r.left, clientY: r.bottom });
 });
 trendsTip.addEventListener("blur", hideTip);
+// Rule hover tooltips: any [data-rule] row (live findings + Health Trends)
+// shows its RULE_DESCS blurb via the shared tooltip. Rows re-render every
+// refresh, so the listeners delegate on the stable containers instead.
+function ruleTipHtml(rule) {
+  const desc = RULE_DESCS[rule];
+  return desc ? `<div class="t-model">${rule}</div><div class="tip-note">${desc}</div>` : null;
+}
+for (const sel of ["#findings", "#findingsTrends"]) {
+  const box = $(sel);
+  box.addEventListener("mousemove", evt => {
+    const row = evt.target.closest("[data-rule]");
+    const html = row ? ruleTipHtml(row.dataset.rule) : null;
+    if (html) showTip(html, evt); else hideTip();
+  });
+  box.addEventListener("mouseleave", hideTip);
+}
 addEventListener("resize", () => { if (records.length) render(); });
 
 fetchData().catch(err => { $("#meta").textContent = "fetch failed: " + err; });

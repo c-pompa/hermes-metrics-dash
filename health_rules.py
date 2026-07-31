@@ -27,6 +27,8 @@ COMPRESSION_SUMMARIZER = "supergemma4-26b-uncensored-mlx-v2"
 COMPRESSION_THRESHOLD_TOKENS = 40000
 
 # Short human labels per rule id, for the API and the weekly digest.
+# Hover descriptions per rule id live in static/compression.html (RULE_DESCS)
+# — keep the two in sync when adding or re-purposing a rule.
 RULE_LABELS = {
     "OK": "all checks passing",
     "R1": "compression summarizer residency",
