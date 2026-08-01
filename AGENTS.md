@@ -20,6 +20,38 @@ Live per-request LLM metrics dashboard, served on the **mini at :8899**
 `python3 -m unittest discover -s tests -p "test_*.py"` (unittest, not pytest).
 JS syntax check: `node --check static/<file>.js`.
 
+## Hermes plugin (`plugin/`)
+
+The repo also ships a Hermes plugin (id `metrics-dashboard`), installed by
+`install-plugin.sh` into `${HERMES_HOME:-~/.hermes}/plugins/metrics-dashboard/`
+(Python half) and `.../desktop-plugins/metrics-dashboard/plugin.js` (desktop
+half). `app.py` stays a standalone launchd service — the plugin is a thin
+adapter over it.
+
+- `plugin/metrics_core.py` is the data layer (stdlib-only, **py3.9-compatible**
+  — it may run on the mini). Backend seam: `HttpBackend` → app.py HTTP;
+  `LocalFileBackend` → `$HERMES_HOME/metrics/requests.jsonl` direct (the
+  single-instance mode); `SqliteBackend` is a documented stub for the future
+  fold-in. Selection: `METRICS_BACKEND` env → `METRICS_DASH_URL` env →
+  loopback :8899 probe → LAN `http://10.88.1.208:8899` probe → local file
+  (when it exists) → failing HTTP (useful error). Probes are cached ~60s, so
+  topology changes (mini appears/disappears) flip sources within a minute.
+  `findings()`/`usage_map()` are server-only — they raise in local-file mode.
+- `plugin/dashboard/plugin_api.py` mounts at `/api/plugins/metrics-dashboard/`
+  (`/recent` `/findings` `/usage-map` `/health` `/summary` + `/router-view`
+  interop with the sibling `model-router` plugin). Everything degrades to
+  `{"available": false}` instead of hanging.
+- `plugin/dashboard/dist/index.js` is the web dashboard tab bundle (plain
+  IIFE classic script, no build step; `window.__HERMES_PLUGIN_SDK__` only).
+  Pure helpers are exported as `window.__METRICS_PAGE_HELPERS__` /
+  `module.exports` and tested by `tests/page-helpers.test.js` (`node --test`).
+- `desktop-plugin/plugin.js` uses the desktop SDK (`ctx.rest`, `ctx.storage`,
+  `host.state` atoms) — no `DEFAULT_API`/localStorage URL config anymore.
+- The Python half only loads when `metrics-dashboard` is in `plugins.enabled`
+  in `config.yaml`; restart the desktop backend after changing that.
+- `desktop-plugin/install.sh` (sed-patch flow) is deprecated; use
+  `install-plugin.sh`.
+
 ## Overview workspace layout (#/)
 
 The overview is a sidebar-workspace layout (`static/workspace.css` +
