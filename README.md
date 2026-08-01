@@ -17,11 +17,15 @@ hermes-agent (Mac TUI / mini gateway)
   │    → ~/.hermes/hooks/metrics-emit.py → ~/.hermes/metrics/requests.jsonl
   ├─ every MoA turn → ~/.hermes/metrics/moa-refs.jsonl (always-on compact
   │    proposer/aggregator metrics from the Hermes fork)
+  ├─ tool-guardrail events → ~/.hermes/logs/agent.log (guardrail block /
+  │    "Turn ended: reason=guardrail_halt" lines; tail-only, parsed into
+  │    guardrail_block / guardrail_halt records, history not backfilled)
   └─ moa.save_traces → ~/.hermes/moa-traces/<session>.jsonl (optional,
        audit-only full traces; not tailed by this dashboard)
             │
-   forwarder.py (launchd, per machine) — tails requests.jsonl and
-   moa-refs.jsonl, enriches with session title/parent from state.db,
+   forwarder.py (launchd, per machine) — tails requests.jsonl,
+   moa-refs.jsonl and agent.log (guardrail lines only), enriches with
+   session title/parent from state.db,
    and POSTs batches to the dashboard
             │
    app.py on mini :8899 — sqlite (~/.hermes/metrics/metrics.db) + SSE
@@ -29,6 +33,24 @@ hermes-agent (Mac TUI / mini gateway)
    static/index.html — live feed, per-conversation per-model grouping,
    tok/s / duration / output-token charts
 ```
+
+## Overview layout (sidebar workspace)
+
+The `#/` overview uses a sidebar-workspace layout (`static/workspace.css` +
+`static/workspace.js`): left nav rail, category tabs (Overview · Fleet ·
+Live ops · Routing & roles · Memory & KV · Conversations), collapsible
+diagnostic `<details>` inside each workspace, and a right slide-out panel
+(router analysis notes + role usage). Workspace selection persists in
+`localStorage["hermesMetricsWorkspace"]` (never the URL hash — `filters.js`
+owns that). Every workspace/collapse toggle calls `renderAll()` because the
+SVG/canvas charts measure their containers at render time.
+
+Themes: Light / Dark / **Hermes** / Auto. Hermes redefines the same CSS vars
+(`html[data-theme="hermes"]` in `index.html`) with the compression.html
+palette + fonts (`hermes-*.woff2`, `hermes-bg.jpg`), so charts pick it up
+with no JS changes. The previous stacked layout is frozen at
+`/static/classic.html` (linked in the rail footer) until the new layout is
+proven.
 
 ## Infra Benchmark
 
@@ -101,7 +123,7 @@ Restart after code changes: `launchctl kickstart -k gui/501/ai.hermes.metricsdas
 
 ## Health findings history & weekly digest
 
-The compression page's Health & Recommendations rules (R1–R11) are also run
+The compression page's Health & Recommendations rules (R1–R13) are also run
 server-side every 30 min and persisted to the `health_findings` table, so
 warnings outlive the browser tab (`METRICS_HEALTH_SNAPSHOTS=0` disables).
 
@@ -147,6 +169,8 @@ focused view; click it again or use **clear all** to reset filters.
 | `moa_ref` | moa-refs.jsonl | one MoA proposer call: its own model, tokens, duration_s, tok/s |
 | `moa_agg` | moa-refs.jsonl | which real model acted as aggregator that turn |
 | `error` | api_request_error hook | failed request with duration + error text |
+| `guardrail_halt` | agent.log tail | turn ended `reason=guardrail_halt` (tool guardrail stopped a repeated identical failing call); error text carries api-call / tool-turn counts |
+| `guardrail_block` | agent.log tail | single tool call blocked by the guardrail; `label` = tool, error text carries the guardrail code when the log line wasn't truncated |
 | `subagent_stop` | subagent_stop hook | child-session completion, links child → parent |
 | `host_stats` | forwarder sampling (~30s) | per-machine CPU load + memory used/total |
 

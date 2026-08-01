@@ -21,10 +21,23 @@ GEMMA = health_rules.COMPRESSION_SUMMARIZER  # ctx 64000, parallel 1
 QWEN = "qwen3.6-35b-a3b-uncensored-genesis-hermes-v5"  # ctx 103424, parallel 2
 
 
-def api(ts, sid="s1", model="some-model", tokens=1000, out=100, dur=10, fin="stop"):
+def api(ts, sid="s1", model="some-model", tokens=1000, out=100, dur=10, fin="stop",
+        chars=None, rt=None):
     return {"kind": "api", "ts": ts, "session_id": sid, "model": model,
             "input_tokens": tokens, "output_tokens": out, "duration_s": dur,
-            "finish_reason": fin, "platform": "mlx"}
+            "finish_reason": fin, "platform": "mlx",
+            "assistant_content_chars": chars, "reasoning_tokens": rt}
+
+
+def guardrail_halt(ts, sid="s1", model="hermes/main"):
+    return {"kind": "guardrail_halt", "ts": ts, "session_id": sid, "model": model,
+            "error": "turn ended: reason=guardrail_halt after 21 api calls / 77 tool turns"}
+
+
+def guardrail_block(ts, sid="s1", tool="read_file"):
+    return {"kind": "guardrail_block", "ts": ts, "session_id": sid, "label": tool,
+            "error": f"guardrail repeated_exact_failure_block: Blocked {tool}: the same "
+                     "tool call failed 5 times with identical arguments."}
 
 
 def pool_status(ts, model, device="mini"):
@@ -215,6 +228,89 @@ class HealthRuleTests(unittest.TestCase):
         findings = health_rules.compute_findings(
             self._loop_records(), NOW, 1, beta_enabled=False)
         self.assertEqual(by_rule(findings, "R11"), [])
+
+    # ---- R12: guardrail-halt detector (beta) ----
+
+    def test_r12_guardrail_halt_fires_with_block_evidence(self):
+        records = [guardrail_halt(NOW - 60), guardrail_block(NOW - 61, tool="read_file")]
+        r12 = by_rule(health_rules.compute_findings(records, NOW, 6), "R12")
+        self.assertEqual(len(r12), 1)
+        self.assertEqual(r12[0]["sev"], "warn")
+        self.assertTrue(r12[0]["beta"])
+        self.assertIn("guardrail halted session s1", r12[0]["text"])
+        self.assertIn("read_file", r12[0]["text"])
+
+    def test_r12_crit_at_three_halts(self):
+        records = [guardrail_halt(NOW - 60 - i * 100) for i in range(3)]
+        r12 = by_rule(health_rules.compute_findings(records, NOW, 6), "R12")
+        self.assertEqual(r12[0]["sev"], "crit")
+        self.assertIn("3×", r12[0]["text"])
+
+    def test_r12_quiet_without_halt_records(self):
+        records = [guardrail_block(NOW - 60)]  # blocks alone don't fire
+        self.assertEqual(by_rule(health_rules.compute_findings(records, NOW, 6), "R12"), [])
+
+    def test_r12_suppressed_when_widget_deleted(self):
+        records = [guardrail_halt(NOW - 60)]
+        findings = health_rules.compute_findings(
+            records, NOW, 6,
+            beta_widgets={"guardrail-halt-detector": {"status": "deleted"}})
+        self.assertEqual(by_rule(findings, "R12"), [])
+        findings = health_rules.compute_findings(records, NOW, 6, beta_enabled=False)
+        self.assertEqual(by_rule(findings, "R12"), [])
+
+    # ---- R13: empty-response / reasoning burn (beta) ----
+
+    def _empty_records(self, n, fin="stop"):
+        # n empty finished calls + one normal call, shaped like the
+        # 20260730_231425_926af4 incident rows.
+        records = [api(NOW - 60 - i * 30, fin=fin, out=538, chars=0, rt=513)
+                   for i in range(n)]
+        records.append(api(NOW - 10, fin="stop", chars=217, rt=104))
+        return records
+
+    def test_r13_fires_on_repeated_empty_finished_calls(self):
+        r13 = by_rule(health_rules.compute_findings(self._empty_records(2), NOW, 1), "R13")
+        self.assertEqual(len(r13), 1)
+        self.assertEqual(r13[0]["sev"], "warn")
+        self.assertTrue(r13[0]["beta"])
+        self.assertIn("2 empty responses", r13[0]["text"])
+        self.assertIn("finish=stop", r13[0]["text"])
+
+    def test_r13_crit_at_five_empty_calls(self):
+        r13 = by_rule(health_rules.compute_findings(self._empty_records(5), NOW, 1), "R13")
+        self.assertEqual(r13[0]["sev"], "crit")
+
+    def test_r13_quiet_for_single_empty_call(self):
+        self.assertEqual(
+            by_rule(health_rules.compute_findings(self._empty_records(1), NOW, 1), "R13"), [])
+
+    def test_r13_ignores_pure_tool_call_turns(self):
+        # assistant_content_chars=0 with finish=tool_calls is NORMAL.
+        records = [api(NOW - 60 - i * 30, fin="tool_calls", chars=0, rt=100)
+                   for i in range(6)]
+        self.assertEqual(by_rule(health_rules.compute_findings(records, NOW, 1), "R13"), [])
+
+    def test_r13_ignores_pre_migration_rows_without_chars(self):
+        records = [api(NOW - 60 - i * 30, fin="stop", chars=None, rt=513) for i in range(3)]
+        self.assertEqual(by_rule(health_rules.compute_findings(records, NOW, 1), "R13"), [])
+
+    def test_r13_reasoning_dominance_signature(self):
+        # finish is neither stop nor length, but reasoning is ~the whole
+        # completion on a 0-char turn.
+        records = [api(NOW - 60 - i * 30, fin="content_filter", chars=0, out=530, rt=513)
+                   for i in range(2)]
+        r13 = by_rule(health_rules.compute_findings(records, NOW, 1), "R13")
+        self.assertEqual(len(r13), 1)
+
+    def test_r13_suppressed_when_widget_deleted(self):
+        findings = health_rules.compute_findings(
+            self._empty_records(3), NOW, 1,
+            beta_widgets={"empty-response-detector": {"status": "deleted"}})
+        self.assertEqual(by_rule(findings, "R13"), [])
+        findings = health_rules.compute_findings(
+            self._empty_records(3), NOW, 1, beta_enabled=False)
+        self.assertEqual(by_rule(findings, "R13"), [])
 
     def test_findings_sorted_crit_first(self):
         records = [

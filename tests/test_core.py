@@ -70,6 +70,52 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(stopped["label"], "researcher")
         self.assertEqual(stopped["duration_s"], 1.5)
 
+    def test_normalizes_assistant_content_chars(self):
+        row = app.normalize(
+            {
+                "ts": 126.0,
+                "event": "post_api_request",
+                "finish_reason": "stop",
+                "assistant_content_chars": 0,
+                "usage": {"input_tokens": 5, "output_tokens": 538,
+                          "reasoning_tokens": 513},
+            },
+            "host-a",
+        )
+        self.assertEqual(row["kind"], "api")
+        self.assertEqual(row["assistant_content_chars"], 0)
+        self.assertEqual(row["reasoning_tokens"], 513)
+
+    def test_normalizes_guardrail_records(self):
+        halt = app.normalize(
+            {
+                "ts": 127.0,
+                "event": "guardrail_halt",
+                "session_id": "s1",
+                "model": "hermes/main",
+                "finish_reason": "guardrail_halt",
+                "error_message": "turn ended: reason=guardrail_halt after 21 api calls / 77 tool turns",
+            },
+            "host-a",
+        )
+        block = app.normalize(
+            {
+                "ts": 128.0,
+                "event": "guardrail_block",
+                "session_id": "s1",
+                "label": "read_file",
+                "error_message": "guardrail repeated_exact_failure_block: Blocked read_file: …",
+            },
+            "host-a",
+        )
+        self.assertEqual(halt["kind"], "guardrail_halt")
+        self.assertEqual(halt["error"],
+                         "turn ended: reason=guardrail_halt after 21 api calls / 77 tool turns")
+        self.assertEqual(halt["model"], "hermes/main")
+        self.assertEqual(block["kind"], "guardrail_block")
+        self.assertEqual(block["label"], "read_file")
+        self.assertIn("repeated_exact_failure_block", block["error"])
+
 
 class StoreTests(unittest.TestCase):
     def test_recent_filters_limits_and_returns_oldest_first(self):
@@ -126,6 +172,68 @@ class ForwarderTailingTests(unittest.TestCase):
 
             self.assertEqual(forwarder.read_new_lines(path, state), [replacement])
             self.assertEqual(state[str(path)], path.stat().st_size)
+
+
+class AgentLogGuardrailTests(unittest.TestCase):
+    HALT_LINE = ("2026-07-31 14:11:10,512 INFO [20260730_231425_926af4] "
+                 "agent.conversation_loop: Turn ended: reason=guardrail_halt "
+                 "model=hermes/main api_calls=21/150 budget=21/150 "
+                 "tool_turns=77 last_msg_role=assistant response_len=252 "
+                 "session=20260730_231425_926af4")
+    # Real agent.log truncates long lines mid-JSON — the code value is cut.
+    BLOCK_LINE_TRUNCATED = (
+        "2026-07-31 17:30:49,706 WARNING [20260730_231425_926af4] "
+        "agent.tool_executor: Tool read_file returned error (0.00s): "
+        '{"error": "Blocked read_file: the same tool call failed 5 times '
+        'with identical arguments. Stop retrying it unchanged; change '
+        'strategy or explain the blocker.", "guardrail": {"action": "block"')
+    BLOCK_LINE_FULL = BLOCK_LINE_TRUNCATED + ', "code": "repeated_exact_failure_block"}}'
+
+    def test_parses_guardrail_halt_line(self):
+        rec = forwarder.parse_agent_log_line(self.HALT_LINE)
+        self.assertEqual(rec["event"], "guardrail_halt")
+        self.assertEqual(rec["session_id"], "20260730_231425_926af4")
+        self.assertEqual(rec["model"], "hermes/main")
+        self.assertEqual(rec["finish_reason"], "guardrail_halt")
+        self.assertIn("21 api calls / 77 tool turns", rec["error_message"])
+        self.assertGreater(rec["ts"], 0)
+
+    def test_parses_block_line_with_full_code(self):
+        rec = forwarder.parse_agent_log_line(self.BLOCK_LINE_FULL)
+        self.assertEqual(rec["event"], "guardrail_block")
+        self.assertEqual(rec["label"], "read_file")
+        self.assertIn("repeated_exact_failure_block", rec["error_message"])
+        self.assertIn("Blocked read_file", rec["error_message"])
+
+    def test_parses_block_line_truncated_by_log_rotation_of_content(self):
+        rec = forwarder.parse_agent_log_line(self.BLOCK_LINE_TRUNCATED)
+        self.assertEqual(rec["event"], "guardrail_block")
+        self.assertEqual(rec["label"], "read_file")
+        # no code survived the truncation — still a usable record
+        self.assertIn("guardrail block", rec["error_message"])
+
+    def test_ignores_unrelated_log_lines(self):
+        self.assertIsNone(forwarder.parse_agent_log_line(
+            "2026-07-31 17:30:49,706 INFO [abc] agent.conversation_loop: "
+            "Turn ended: reason=stop model=hermes/main api_calls=3/150"))
+        self.assertIsNone(forwarder.parse_agent_log_line("not a log line"))
+
+    def test_text_tailer_seeds_at_eof_then_tails(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "agent.log"
+            path.write_text("historical line\n", encoding="utf-8")
+            state = {}
+            # First sight: history is skipped, offset seeds at EOF.
+            self.assertEqual(forwarder.read_new_text_lines(path, state), [])
+            self.assertEqual(state[str(path)], path.stat().st_size)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write("new line one\nnew line two\n")
+            self.assertEqual(forwarder.read_new_text_lines(path, state),
+                             ["new line one", "new line two"])
+            # Rotation (shrink) restarts from the beginning.
+            path.write_text("after rotation\n", encoding="utf-8")
+            self.assertEqual(forwarder.read_new_text_lines(path, state),
+                             ["after rotation"])
 
 
 class MoAFlatteningTests(unittest.TestCase):

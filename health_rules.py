@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Server-side port of the dashboard's health rules R1-R11.
+"""Server-side port of the dashboard's health rules R1-R13.
 
 The live widget computes these client-side over the selected range
 (static/compression.html: healthFindings(), analyse(), poolPressure(),
@@ -42,6 +42,8 @@ RULE_LABELS = {
     "R9": "residency churn",
     "R10": "idle residency",
     "R11": "agent-loop detector (beta)",
+    "R12": "guardrail-halt detector (beta)",
+    "R13": "empty-response / reasoning burn (beta)",
 }
 
 SEV_ORDER = {"crit": 0, "warn": 1, "info": 2, "ok": 3}
@@ -125,6 +127,7 @@ def analyse(records):
     pool_hist = {}    # "device|model" -> [ts, ...] for churn detection
     sessions = {}     # session_id -> {points, errors, model, platform}
     all_errors = []   # every error record, with or without a session
+    guardrails = []   # guardrail_halt / guardrail_block records (agent.log tail)
     latest_pool_ts = 0.0
 
     for r in sorted(records, key=lambda x: x.get("ts") or 0):
@@ -145,8 +148,15 @@ def analyse(records):
                 "ts": r.get("ts"), "tokens": r.get("input_tokens"),
                 "out": r.get("output_tokens"), "dur": r.get("duration_s"),
                 "tps": r.get("tps"), "model": r.get("model"),
-                "fin": r.get("finish_reason")})
+                "fin": r.get("finish_reason"),
+                "chars": r.get("assistant_content_chars"),
+                "rt": r.get("reasoning_tokens")})
             s["model"] = r.get("model") or s["model"]
+        elif kind in ("guardrail_halt", "guardrail_block"):
+            guardrails.append({
+                "ts": r.get("ts"), "kind": kind,
+                "sid": r.get("session_id") or "", "model": r.get("model"),
+                "tool": r.get("label"), "error": r.get("error") or ""})
         elif kind == "error":
             all_errors.append({
                 "ts": r.get("ts"),
@@ -183,6 +193,7 @@ def analyse(records):
             live[device] = keep
     return {"mem_series": mem_series, "live": live, "sessions": sessions,
             "compactions": compactions, "all_errors": all_errors,
+            "guardrails": guardrails,
             "pool_hist": pool_hist, "pressure": pool_pressure(sessions)}
 
 
@@ -204,25 +215,52 @@ def detect_agent_loop(s):
     return {"steps": len(deltas), "med": med}
 
 
+# [BETA] empty-response signature: assistant_content_chars == 0 on a call that
+# did NOT end in tool_calls (a pure tool-call turn legitimately has 0 visible
+# chars). Pathological when the turn ended (finish stop/length) with nothing
+# visible, or when reasoning tokens are ~all of the completion (>=90%) — the
+# model burned its budget thinking and answered with air. Born from session
+# 20260730_231425_926af4 (7 empty stop calls, "healed empty non-final message"
+# sanitizer warnings on every subsequent API call). Returns the matching
+# points, or an empty list.
+def detect_empty_responses(s):
+    out = []
+    for p in s["points"]:
+        if p.get("chars") != 0 or p["fin"] == "tool_calls":
+            continue
+        rt = p.get("rt") or 0
+        comp = p.get("out") or 0
+        if p["fin"] in ("length", "stop") or (comp and rt >= 0.9 * comp):
+            out.append(p)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Health rules (port of healthFindings()). Each finding carries its evidence
 # in the text so a reader never has to trust a bare verdict.
 
-def compute_findings(records, now, window_hours, beta_enabled=True):
-    """Run R1-R11 over `records` (records-table row dicts) as of `now`
+def compute_findings(records, now, window_hours, beta_enabled=True, beta_widgets=None):
+    """Run R1-R13 over `records` (records-table row dicts) as of `now`
     (epoch seconds) for a window of `window_hours`. Returns a list of
     {"rule", "sev", "text", "action", "beta"} dicts, severity-sorted; when
     nothing fires, a single sev="ok" finding leads.
 
-    `beta_enabled` stands in for the JS beta-widget lifecycle check
-    (betaWidgets["agent-loop-detector"].status !== "deleted") — callers pass
-    the real state.
+    `beta_enabled` is the master switch for the beta rules (R11-R13) and
+    stands in for the JS agent-loop-detector lifecycle check. `beta_widgets`
+    is the raw widgets dict from /api/beta-widgets; R12 and R13 additionally
+    honor their own per-widget keep/delete state (widget ids
+    guardrail-halt-detector / empty-response-detector) — a missing entry
+    means enabled, matching the client-side convention.
     """
     findings = []
 
     def add(rule, sev, text, action=None, beta=False):
         findings.append({"rule": rule, "sev": sev, "text": text,
                          "action": action, "beta": beta})
+
+    def widget_on(widget_id):
+        w = (beta_widgets or {}).get(widget_id) or {}
+        return w.get("status") != "deleted"
 
     a = analyse(records)
     live_models = {}  # ordered set, like the JS Set built from A.live
@@ -272,6 +310,46 @@ def compute_findings(records, now, window_hours, beta_enabled=True):
                 f"session {sid[:24]}… burned Σin {fmt_tok(tot_in)} for Σout {fmt_tok(tot_out)} "
                 f"({math.floor(tot_in / tot_out + 0.5)}:1)",
                 "check for a retry loop")
+        # R13 [BETA] — empty/reasoning-only responses: 0 visible chars on a
+        # finished turn, or reasoning tokens ~= the whole completion. Born from
+        # session 20260730_231425_926af4 (empty stop calls + a sanitizer
+        # "healed empty non-final message" warning on every later call).
+        if beta_enabled and widget_on("empty-response-detector"):
+            empties = detect_empty_responses(s)
+            if len(empties) >= 2:
+                burned = sum(p.get("rt") or 0 for p in empties)
+                fins = sorted({p["fin"] or "?" for p in empties})
+                add("R13", "crit" if len(empties) >= 5 else "warn",
+                    f"session {sid[:24]}… returned {len(empties)} empty responses "
+                    f"(0 chars, finish={'/'.join(fins)}; burned {fmt_tok(burned)} "
+                    f"reasoning tokens)",
+                    "the model is thinking without answering — check reasoning "
+                    "budget / sanitizer healing loop",
+                    beta=True)
+
+    # R12 [BETA] — guardrail-halt detector: hermes's tool guardrails blocked a
+    # repeated identical failing tool call and then ended the turn
+    # (reason=guardrail_halt). Signal comes from guardrail_halt /
+    # guardrail_block records tailed out of agent.log by forwarder.py.
+    if beta_enabled and widget_on("guardrail-halt-detector"):
+        halts_by_sid = {}
+        codes_by_sid = {}
+        for g in a["guardrails"]:
+            if g["kind"] == "guardrail_halt":
+                halts_by_sid.setdefault(g["sid"], []).append(g)
+            else:
+                codes_by_sid.setdefault(g["sid"], []).append(g)
+        for sid, halts in halts_by_sid.items():
+            blocks = codes_by_sid.get(sid) or []
+            tools = sorted({b["tool"] for b in blocks if b["tool"]})
+            last = halts[-1]
+            detail = f"; blocked tool(s): {', '.join(tools)}" if tools else ""
+            add("R12", "crit" if len(halts) >= 3 else "warn",
+                f"guardrail halted session {(sid or '?')[:24]}… "
+                f"{len(halts)}× (last at {fmt_time(last['ts'])}{detail})",
+                "the agent repeated an identical failing tool call until the "
+                "guardrail ended the turn — inspect the session",
+                beta=True)
 
     # R11 [BETA] — agent-loop detector: born from session 20260725_214717_a544de,
     # which repeated the same probes for 45 min (uniform ~600-tok steps, every

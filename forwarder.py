@@ -9,6 +9,12 @@ Sources (all best-effort; a missing file is simply skipped):
   ~/.hermes/metrics/moa-refs.jsonl   compact proposer/aggregator metrics
                                      written every MoA turn by the Hermes fork,
                                      independent of moa.save_traces
+  ~/.hermes/logs/agent.log           tool-guardrail events only: lines matching
+                                     "Turn ended: reason=guardrail_halt" and
+                                     tool errors carrying a guardrail block are
+                                     parsed into guardrail_halt / guardrail_block
+                                     records (first sight seeds at EOF — history
+                                     is not backfilled)
 
 Full ~/.hermes/moa-traces/*.jsonl files are audit-only and not tailed, avoiding
 double-counting and keeping message content out of the metrics pipeline.
@@ -20,6 +26,7 @@ Byte offsets are persisted so restarts neither drop nor duplicate records.
 Stdlib only. Run via launchd; see launchd/ plists.
 """
 import contextlib
+import datetime
 import json
 import os
 import re
@@ -37,6 +44,7 @@ import benchmark
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
 REQUESTS_FILE = HERMES_HOME / "metrics" / "requests.jsonl"
 MOA_REFS_FILE = HERMES_HOME / "metrics" / "moa-refs.jsonl"
+AGENT_LOG_FILE = HERMES_HOME / "logs" / "agent.log"
 STATE_FILE = HERMES_HOME / "metrics" / ".forwarder-state.json"
 STATE_DB = HERMES_HOME / "state.db"
 USAGE_MAP_FILE = HERMES_HOME / "metrics" / "usage-map.json"
@@ -486,6 +494,106 @@ def read_new_lines(path: Path, state: dict) -> list:
     return lines
 
 
+def read_new_text_lines(path: Path, state: dict) -> list:
+    """Plain-text variant of read_new_lines for agent.log (not JSONL).
+
+    On first sight the offset seeds at EOF: the log's history is not
+    backfilled, only lines written after the forwarder starts tailing.
+    """
+    key = str(path)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    offset = state.get(key)
+    if offset is None:
+        state[key] = size
+        return []
+    if size < offset:  # rotated/truncated
+        offset = 0
+    if size == offset:
+        return []
+    with path.open("rb") as f:
+        f.seek(offset)
+        chunk = f.read(size - offset)
+    nl = chunk.rfind(b"\n")
+    if nl == -1:
+        return []
+    state[key] = offset + nl + 1
+    return [ln.decode("utf-8", errors="replace")
+            for ln in chunk[:nl].split(b"\n") if ln.strip()]
+
+
+_LOG_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d{3})")
+_LOG_SESSION_RE = re.compile(r"^\S+ \S+ [A-Z]+ \[([^\]]+)\]")
+# agent.conversation_loop: Turn ended: reason=guardrail_halt model=hermes/main
+#   api_calls=21/150 budget=21/150 tool_turns=77 ... session=<sid>
+_GUARD_HALT_RE = re.compile(
+    r"Turn ended: reason=guardrail_halt model=(\S+)"
+    r" api_calls=(\d+)/\d+ .*?tool_turns=(\d+)")
+# agent.tool_executor: Tool read_file returned error (0.00s): {"error":
+#   "Blocked read_file: ...", "guardrail": {"action": "block", "code": "..."}}
+# NOTE: hermes truncates long log lines, so the JSON tail (incl. the code
+# value) is often cut mid-string — the regexes below tolerate that.
+_GUARD_BLOCK_RE = re.compile(
+    r"Tool (\S+) returned error .*?\"guardrail\":\s*\{\s*\"action\":\s*\"block\"")
+_GUARD_CODE_FULL_RE = re.compile(r"\"code\":\s*\"([A-Za-z0-9_]+)\"")
+_GUARD_CODE_PREFIX_RE = re.compile(r"\"code\":\s*\"([A-Za-z0-9_]+)")
+_GUARD_BLOCK_MSG_RE = re.compile(r"\{\"error\":\s*\"((?:[^\"\\]|\\.)*)\"")
+
+
+def _log_ts(line: str):
+    m = _LOG_TS_RE.match(line)
+    if not m:
+        return None
+    try:
+        dt = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+        return dt.timestamp() + int(m.group(2)) / 1000.0
+    except ValueError:
+        return None
+
+
+def parse_agent_log_line(line: str):
+    """One agent.log line -> a guardrail_halt / guardrail_block record, or None.
+
+    Only guardrail events are extracted; everything else in the log (including
+    message content) stays out of the metrics pipeline.
+    """
+    halt = _GUARD_HALT_RE.search(line)
+    block = None if halt else _GUARD_BLOCK_RE.search(line)
+    if not halt and not block:
+        return None
+    ts = _log_ts(line)
+    if ts is None:
+        return None
+    sid_m = _LOG_SESSION_RE.match(line)
+    sid = sid_m.group(1) if sid_m else ""
+    if halt:
+        model, api_calls, tool_turns = halt.group(1), halt.group(2), halt.group(3)
+        return {
+            "event": "guardrail_halt", "ts": ts, "session_id": sid,
+            "model": model, "finish_reason": "guardrail_halt",
+            "error_message": f"turn ended: reason=guardrail_halt after "
+                             f"{api_calls} api calls / {tool_turns} tool turns",
+        }
+    tool = block.group(1)
+    # The code value may survive intact, truncated to a prefix, or be cut
+    # entirely — degrade gracefully ("re…" reads as a truncated code).
+    code_m = _GUARD_CODE_FULL_RE.search(line)
+    if code_m:
+        code = code_m.group(1)
+    else:
+        code_m = _GUARD_CODE_PREFIX_RE.search(line)
+        code = code_m.group(1) + "…" if code_m else "block"
+    msg_m = _GUARD_BLOCK_MSG_RE.search(line)
+    msg = msg_m.group(1)[:160] if msg_m else ""
+    return {
+        "event": "guardrail_block", "ts": ts, "session_id": sid,
+        "label": tool,
+        "error_message": f"guardrail {code}: {msg}" if msg else f"guardrail {code}",
+    }
+
+
 def flatten_moa_turn(rec: dict) -> list:
     """One moa-trace turn record -> per-reference + aggregator metric records.
 
@@ -530,6 +638,13 @@ def collect(state: dict, sessions: SessionInfo, devices: DeviceMap) -> list:
     # land in both files.
     for turn in read_new_lines(MOA_REFS_FILE, state):
         for rec in flatten_moa_turn(turn):
+            rec.update(sessions.lookup(rec.get("session_id") or ""))
+            records.append(rec)
+    # Tool-guardrail events live only in agent.log (never in requests.jsonl) —
+    # tail it for guardrail halts / blocks so the dashboard can alert on them.
+    for line in read_new_text_lines(AGENT_LOG_FILE, state):
+        rec = parse_agent_log_line(line)
+        if rec:
             rec.update(sessions.lookup(rec.get("session_id") or ""))
             records.append(rec)
     for rec in records:

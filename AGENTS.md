@@ -20,6 +20,35 @@ Live per-request LLM metrics dashboard, served on the **mini at :8899**
 `python3 -m unittest discover -s tests -p "test_*.py"` (unittest, not pytest).
 JS syntax check: `node --check static/<file>.js`.
 
+## Overview workspace layout (#/)
+
+The overview is a sidebar-workspace layout (`static/workspace.css` +
+`static/workspace.js`, loaded before `main.js`):
+
+- Category switching (rail ⇄ tabs ⇄ `.workspace[data-ws]`) persists in
+  `localStorage["hermesMetricsWorkspace"]` — never the URL hash.
+- **Charts measure their containers at render time** — after any workspace
+  switch or `<details>` toggle, `workspace.js` calls `renderAll()`. Hidden
+  workspaces render zero-size until then.
+- Role usage (`#routerusage`/`#routerdegrade`) and analysis notes
+  (`#routernotes`) live in the right slide-out panel (`#wspanel`), moved out
+  of the router `<details>`. All other ids stayed put when the markup moved.
+- The "Guardrails & empty responses" diagnostic (Live ops workspace) renders
+  `guardrail_halt` / `guardrail_block` records (tailed from
+  `~/.hermes/logs/agent.log` by `forwarder.py`) plus client-side R13
+  empty-response stats from `assistant_content_chars` — mirrors of
+  `health_rules.py` R12/R13 (beta widgets `guardrail-halt-detector` /
+  `empty-response-detector`).
+- Themes: `html[data-theme]` = light / dark / hermes / auto. `hermes`
+  redefines the same CSS vars (index.html inline style) + loads
+  `hermes-*.woff2`; canvas colors resolve via `cssColorTriplet()`, SVG uses
+  `var()` directly — no JS changes per theme.
+- `/static/classic.html` is the frozen pre-workspace layout (escape hatch,
+  linked in the rail footer). Delete it once the new layout is proven.
+- `#page-overview[hidden]` must keep `display:none` — the workspace CSS sets
+  `display:flex` on the section, which would otherwise beat the `hidden`
+  attribute used by the benchmark/events routers.
+
 ## #/events page (hitl-v1 event feed)
 
 Data path: hitl-v1 (:8010) SSE → `hitl_forwarder.py` (launchd `ai.hermes.hitlfwd` on mini)

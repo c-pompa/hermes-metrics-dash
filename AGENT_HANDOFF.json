@@ -1,7 +1,7 @@
 {
   "$schema_note": "Machine-readable handoff for AI agents (Claude, Hermes, Kimi, ...) collaborating on this system. Human-readable narrative: CHANGELOG.md. Keep both updated together. All facts current as of last_updated.",
-  "last_updated": "2026-07-25",
-  "updated_by": "Claude Code (Fable 5) session on Christians-MacBook-Pro",
+  "last_updated": "2026-08-01",
+  "updated_by": "Kimi Code CLI session on cpompa-mac (guardrail-halt + empty-response detection R12/R13)",
   "provenance": {
     "claude_session_id": "7488fb67-9bf1-491f-ac7b-4e3c9afe1980",
     "claude_session_scope": "2026-07-24 .. 2026-07-25: KV-pool outage diagnosis + fixes, compression page (c0fbc21..d5c2d75), this handoff",
@@ -141,7 +141,8 @@
     "parallel x typical-session-tokens <= loaded ctx for every LM Studio model used by concurrent hermes sessions (all parallel slots share one KV pool)",
     "hermes compression must point at a model that is ALREADY LOADED and reachable (currently supergemma4-26b on the mini) \u2014 a JIT load that cannot fit fails silently as no-op compaction",
     "metricsdash _static route serves flat filenames only (static/sub/dir 404s)",
-    "compaction detection is derived client-side: input_tokens drop >=15% AND >=4k between consecutive api records of a session"
+    "compaction detection is derived client-side: input_tokens drop >=15% AND >=4k between consecutive api records of a session",
+    "hermes truncates long agent.log lines mid-JSON (the guardrail code value is often cut) — parse tolerantly, see forwarder._GUARD_CODE_*_RE"
   ],
   "health_rules": {
     "location": "static/compression.html healthFindings() \u2014 client-side, evidence in every finding",
@@ -160,7 +161,9 @@
       "host memory >=90/97%",
       ">=3 errors in 15min",
       "residency churn (pool_status gaps >180s \u00d72)",
-      "idle residency >5GB (range>=6h)"
+      "idle residency >5GB (range>=6h)",
+      "R12 (beta): turn ended reason=guardrail_halt — from guardrail_halt/guardrail_block records; forwarder.py tails ~/.hermes/logs/agent.log (seeds at EOF, no backfill)",
+      "R13 (beta): >=2 calls with assistant_content_chars=0 on finished (non-tool_calls) turns, or reasoning_tokens >=90% of completion"
     ],
     "error_buckets": "errorBuckets(): context exceeded / model load failed / timeout / connection / empty response / api request error / other"
   },
@@ -195,7 +198,9 @@
   "beta_widget_program": {
     "state_file": "~/.hermes/metrics/beta-widgets.json (served at GET /api/beta-widgets; decisions via POST /api/beta-widgets/decision {id, decision: keep|delete})",
     "active": {
-      "agent-loop-detector": "health rule on compression.html; review cron job 338c029f4c48 every 2 days x7 until 2026-08-08 appends reviews; final_analysis + recommendation trigger the keep/delete UI on the BETA tag"
+      "agent-loop-detector": "health rule on compression.html; review cron job 338c029f4c48 every 2 days x7 until 2026-08-08 appends reviews; final_analysis + recommendation trigger the keep/delete UI on the BETA tag",
+      "guardrail-halt-detector": "R12 (health_rules.py + compression.html + overview Live-ops diagnostic); born from session 20260730_231425_926af4; needs forwarder.py redeploy (agent.log tail) to produce guardrail_* records",
+      "empty-response-detector": "R13 (same surfaces); needs the assistant_content_chars column migration (automatic at app.py start) and hook payloads that carry the field"
     },
     "for_review_agents": "append to widgets[<id>].reviews via json read-modify-write preserving all other keys; set final_analysis + recommendation (keep|delete) when the series completes"
   }

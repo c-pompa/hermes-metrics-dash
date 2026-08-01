@@ -333,6 +333,68 @@ $("variance").addEventListener("pointerover", ev => {
 });
 $("variance").addEventListener("pointerleave", clearVarianceHover);
 
+/* ---------- guardrails & empty responses (R12/R13) ---------- */
+// Guardrail halts/blocks arrive as records tailed from agent.log
+// (forwarder.py); empty-response stats are computed from api records —
+// assistant_content_chars == 0 on a finished (non-tool_calls) turn, or
+// reasoning tokens >= 90% of the completion. Mirrors health_rules R12/R13.
+function emptyResponseStats(rs) {
+  const byKey = new Map();
+  for (const r of rs) {
+    if (r.kind !== "api" || !r.session_id) continue;
+    const key = r.session_id + "|" + (r.model || "?");
+    const b = byKey.get(key) || { sid: r.session_id, model: r.model, calls: 0, empty: 0, burned: 0, lastTs: 0 };
+    b.calls++;
+    const rt = r.reasoning_tokens || 0, out = r.output_tokens || 0;
+    if (r.assistant_content_chars === 0 && r.finish_reason !== "tool_calls" &&
+        (r.finish_reason === "length" || r.finish_reason === "stop" || (out && rt >= 0.9 * out))) {
+      b.empty++;
+      b.burned += rt;
+      b.lastTs = Math.max(b.lastTs, r.ts || 0);
+    }
+    byKey.set(key, b);
+  }
+  return [...byKey.values()].filter(b => b.empty > 0)
+    .sort((a, b) => b.empty - a.empty || b.lastTs - a.lastTs);
+}
+function renderGuardrails(rs) {
+  const el = $("guardrails");
+  if (!el) return;
+  const events = rs.filter(r => r.kind === "guardrail_halt" || r.kind === "guardrail_block")
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const empties = emptyResponseStats(rs);
+  if (!events.length && !empties.length) {
+    el.innerHTML = `<div class="empty">no guardrail events or empty responses in range</div>`;
+    return;
+  }
+  let html = "";
+  if (events.length) {
+    const halts = events.filter(r => r.kind === "guardrail_halt").length;
+    html += `<h3>Tool guardrails <span class="feed-meta">${halts} halt${halts === 1 ? "" : "s"} · ${events.length - halts} block${events.length - halts === 1 ? "" : "s"}</span></h3>
+    <div class="scroll-x"><table><thead><tr><th>time</th><th>event</th><th>session</th><th>model / tool</th><th>detail</th></tr></thead><tbody>` +
+    events.slice(0, 50).map(r => `<tr>
+      <td class="feed-meta">${fmtTime(r.ts)}</td>
+      <td>${r.kind === "guardrail_halt" ? "halt" : "block"}</td>
+      <td class="feed-meta" title="${esc(r.session_id || "")}">${esc(shortSess(r.session_id))}</td>
+      <td>${esc(r.kind === "guardrail_halt" ? (r.model || "?") : (r.label || "?"))}</td>
+      <td class="feed-meta">${esc(r.error || "")}</td>
+    </tr>`).join("") + `</tbody></table></div>`;
+  }
+  if (empties.length) {
+    html += `<h3>Empty / reasoning-only responses <span class="feed-meta">0 visible chars on a finished turn — R13 fires at ≥2</span></h3>
+    <div class="scroll-x"><table><thead><tr><th>session</th><th>model</th><th class="num">empty</th><th class="num">of calls</th><th class="num">reasoning burned</th><th>last</th></tr></thead><tbody>` +
+    empties.slice(0, 20).map(b => `<tr>
+      <td class="feed-meta" title="${esc(b.sid)}">${esc(shortSess(b.sid))}</td>
+      <td>${esc(b.model || "?")}</td>
+      <td class="num">${b.empty}</td>
+      <td class="num">${b.calls}</td>
+      <td class="num">${fmtTok(b.burned)}</td>
+      <td class="feed-meta">${b.lastTs ? fmtTime(b.lastTs) : "–"}</td>
+    </tr>`).join("") + `</tbody></table></div>`;
+  }
+  el.innerHTML = html;
+}
+
 /* ---------- conversations ---------- */
 const openConvos = new Set();
 /* R3: session titles are mostly NULL upstream, so cards fall back to the
@@ -664,6 +726,7 @@ function renderDiagnostic(detail, rs) {
   else if (name === "compression") renderKv(rs);
   else if (name === "efficiency") renderEff(rs);
   else if (name === "variance") renderVariance(rs);
+  else if (name === "guardrails") renderGuardrails(rs);
   else if (name === "conversations") renderConvos(rs);
 }
 function renderOpenDiagnostics(rs) {
@@ -704,6 +767,12 @@ function diagnosticSummary(name, rs, telemetry) {
     case "variance": {
       const models = new Set(reqs.map(r => r.model).filter(Boolean));
       return models.size ? [`${models.size} models`, true] : ["no calls", false];
+    }
+    case "guardrails": {
+      const n = rs.filter(r => r.kind === "guardrail_halt" || r.kind === "guardrail_block").length;
+      const e = emptyResponseStats(rs).length;
+      const total = n + e;
+      return total ? [`${n} events · ${e} empty-resp`, true] : ["none", false];
     }
     case "conversations": {
       const roots = new Set(reqs.map(r => rootOf(r)).filter(Boolean));

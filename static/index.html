@@ -11,7 +11,7 @@
   --grid: #efeee8; --axis: #b5b3a6; --ring: #e7e6e0;
   --good: #006300; --critical: #e05c5c; --warn: #8a6300;
   --s1: #4f7cf0; --s2: #12b5a5; --s3: #f0a04f; --s4: #008300;
-  --s5: #4a3aa7; --s6: #e34948; --s7: #e87ba4; --s8: #eb6834;
+  --s5: #7a6d00; --s6: #e34948; --s7: #e87ba4; --s8: #eb6834;
   --other: #898781;
   --fs-xs: 10.5px; --fs-sm: 11.5px; --fs-md: 12.5px; --fs-lg: 14px;
   --radius: 12px;
@@ -30,7 +30,7 @@ html[data-theme="dark"] {
   --grid: #262622; --axis: #5c5a50; --ring: #2c2c27;
   --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
   --s1: #7b9bf5; --s2: #2dd4c3; --s3: #f5b567; --s4: #008300;
-  --s5: #9085e9; --s6: #e66767; --s7: #d55181; --s8: #d95926;
+  --s5: #d6c53a; --s6: #e66767; --s7: #d55181; --s8: #d95926;
 }
 @media (prefers-color-scheme: dark) {
   html[data-theme="auto"] {
@@ -39,8 +39,46 @@ html[data-theme="dark"] {
     --grid: #262622; --axis: #5c5a50; --ring: #2c2c27;
     --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
     --s1: #7b9bf5; --s2: #2dd4c3; --s3: #f5b567; --s4: #008300;
-    --s5: #9085e9; --s6: #e66767; --s7: #d55181; --s8: #d95926;
+    --s5: #d6c53a; --s6: #e66767; --s7: #d55181; --s8: #d95926;
   }
+}
+/* Hermes theme: tokens + fonts lifted from compression.html ("Hermes Agent" theme).
+   Redefines the same var names only — SVG charts (var()) and canvas sparklines
+   (cssColorTriplet) pick it up with no JS changes. Explicit theme; no auto media query. */
+@font-face { font-family: "Rules Expanded"; src: url("/static/hermes-RulesExpanded-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Rules Expanded"; src: url("/static/hermes-RulesExpanded-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Collapse"; src: url("/static/hermes-Collapse-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Collapse"; src: url("/static/hermes-Collapse-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Mondwest"; src: url("/static/hermes-Mondwest-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+html[data-theme="hermes"] {
+  --surface-1: #06282a; --page: #041c1c;
+  --ink-1: #ffffff; --ink-2: rgba(255,230,203,.9); --ink-3: rgba(255,230,203,.55);
+  --grid: rgba(255,230,203,.12); --axis: rgba(255,230,203,.45); --ring: rgba(255,230,203,.16);
+  --good: #34d399; --critical: #ff7a6b; --warn: #ffac02;
+  --s1: #34d399; --s2: #ffe6cb; --s3: #ffac02; --s4: #2ea88a;
+  --s5: #7dd3fc; --s6: #c4b5fd; --s7: #f9a8d4; --s8: #fdba74;
+  --other: rgba(255,230,203,.5);
+  --radius: 0;
+  --card-shadow: none;
+}
+html[data-theme="hermes"] body {
+  font-family: "Collapse", system-ui, sans-serif;
+  background: linear-gradient(rgba(4,28,28,.92), rgba(4,28,28,.96)),
+    url("/static/hermes-bg.jpg") center / cover fixed no-repeat, var(--page);
+}
+html[data-theme="hermes"] h1,
+html[data-theme="hermes"] .card h2,
+html[data-theme="hermes"] .section-title,
+html[data-theme="hermes"] .diagnostic > summary {
+  font-family: "Rules Expanded", system-ui, sans-serif;
+  text-transform: uppercase; letter-spacing: .14em;
+}
+html[data-theme="hermes"] th,
+html[data-theme="hermes"] code,
+html[data-theme="hermes"] kbd,
+html[data-theme="hermes"] .feed-meta,
+html[data-theme="hermes"] .chip {
+  font-family: "Courier Prime", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 * { box-sizing: border-box; margin: 0; }
 .sr-only {
@@ -417,6 +455,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 }
 </style>
 <link rel="stylesheet" href="/static/benchmark.css">
+<link rel="stylesheet" href="/static/workspace.css">
 </head>
 <body>
 <nav class="topnav" id="topnav" aria-label="Primary">
@@ -427,55 +466,89 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 </nav>
 <section id="page-overview">
 <div id="healthbanner" class="healthbanner" hidden></div>
-<section class="controls" id="operations-controls">
-  <header>
-    <h1>Hermes LLM Operations</h1>
-    <span id="envbadge" class="envbadge">env: <b id="envbadge-mode">…</b></span>
-    <span class="spacer"></span>
-    <label class="control"><span>Host</span><select id="hostsel"><option value="">all hosts</option></select></label>
-    <label class="control"><span>Search</span><input id="searchfilter" type="search" placeholder="model, session, error, host"></label>
-    <label class="control"><span>Event</span><select id="kindfilter">
-      <option value="">all events</option><option value="api">api</option><option value="moa_turn">moa turn</option>
-      <option value="moa_ref">moa ref</option><option value="moa_agg">moa agg</option><option value="error">error</option>
-      <option value="subagent_stop">subagent</option><option value="host_stats">host stats</option><option value="pool_status">pool status</option>
-    </select></label>
-    <label class="control toggle"><input id="errorsonly" type="checkbox"> errors only</label>
-    <span class="control"><span>Theme</span><span class="seg" id="themesel" role="group" aria-label="Color theme">
-      <button type="button" data-theme="light" aria-pressed="false">Light</button>
-      <button type="button" data-theme="dark" aria-pressed="false">Dark</button>
-      <button type="button" data-theme="auto" class="on" aria-pressed="true">Auto</button>
-    </span></span>
-    <span class="kbd-hint" aria-hidden="true"><kbd>/</kbd> search · <kbd>j</kbd><kbd>k</kbd> feed · <kbd>e</kbd> errors</span>
-  </header>
-  <div class="control-row">
-    <span class="control"><span>Range</span><span class="seg" id="rangesel" role="group" aria-label="Time range">
+<div class="ws-layout">
+  <aside class="ws-rail" id="wsrail">
+    <div class="ws-brand"><span class="ws-lg" aria-hidden="true"></span><h1>Hermes LLM Ops</h1><span id="envbadge" class="envbadge">env: <b id="envbadge-mode">…</b></span></div>
+    <nav class="ws-nav" aria-label="Sections">
+      <div class="ws-rg"><h6>Monitor</h6>
+        <a class="on" data-cat="overview" href="#/" title="KPIs, main chart, fleet health and live feed at a glance">▦ <span>Overview</span></a>
+        <a data-cat="fleet" href="#/" title="Host resources over time and the live model pool">▣ <span>Fleet</span></a>
+        <a data-cat="live" href="#/" title="MoA turn waterfall and per-model variance">↯ <span>Live ops</span></a>
+      </div>
+      <div class="ws-rg"><h6>Models</h6>
+        <a data-cat="routing" href="#/" title="Presence-aware role routing from the router service">⑂ <span>Routing &amp; roles</span></a>
+        <a data-cat="memory" href="#/" title="Context growth, KV pool pressure and request efficiency">◫ <span>Memory &amp; KV</span></a>
+        <a href="#/benchmark" title="Infra benchmark runs">▤ <span>Benchmark</span></a>
+      </div>
+      <div class="ws-rg"><h6>History</h6>
+        <a data-cat="conv" href="#/" title="Conversations in the selected range">❏ <span>Convos</span></a>
+        <a href="#/events" title="Live event topology">≣ <span>Events</span></a>
+        <a href="/static/compression.html" title="Compression &amp; memory deep-dive">◷ <span>Compression</span></a>
+      </div>
+    </nav>
+    <div class="ws-foot">
+      <footer id="opsfooter" aria-label="About this deployment"></footer>
+      <a class="ws-classic" href="/static/classic.html" title="The previous stacked layout, frozen as-is">Classic view ›</a>
+    </div>
+  </aside>
+  <div class="ws-main">
+    <div class="ws-topbar">
+      <button type="button" id="wsham" aria-label="Open navigation">☰</button>
+      <span class="ws-crumb" id="wscrumb">Overview</span>
+      <span class="spacer"></span>
+      <span class="seg" id="rangesel" role="group" aria-label="Time range">
       <button type="button" data-h="1" aria-pressed="false">1h</button><button type="button" data-h="6" class="on" aria-pressed="true">6h</button><button type="button" data-h="12" aria-pressed="false">12h</button>
       <button type="button" data-h="24" aria-pressed="false">24h</button><button type="button" data-day="0" aria-pressed="false">today</button><button type="button" data-day="1" aria-pressed="false">yesterday</button>
       <button type="button" data-h="168" aria-pressed="false">7d</button><button type="button" data-h="custom" id="custbtn" aria-pressed="false" aria-expanded="false" aria-controls="custrange">custom</button>
-    </span></span>
-    <span id="custrange">
+    </span>
+      <span id="custrange">
       <label for="custfrom">From</label><input type="datetime-local" id="custfrom" aria-describedby="custerror" aria-invalid="false">
       <label for="custto">To</label><input type="datetime-local" id="custto" aria-describedby="custerror" aria-invalid="false">
       <button id="custapply" type="button">apply</button>
       <span id="custerror" role="alert" aria-atomic="true"></span>
     </span>
-    <span class="spacer"></span>
-    <span class="filter-actions"><span id="activefilters"></span><span id="filterstatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span><button id="clearfilters" type="button">clear all</button></span>
-  </div>
-  <div class="control-row" id="envmode-row">
-    <span class="control"><span>Env mode</span><span class="seg" id="envmodesel" role="group" aria-label="Hermes environment mode">
+      <input id="searchfilter" type="search" placeholder="model, session, error, host">
+      <div class="ws-popwrap" id="wsfilterwrap">
+        <button type="button" class="chip" id="wsfilterbtn" aria-expanded="false" aria-controls="wsfilterpop" title="Host / event filters, errors-only, env mode">Filters ▾</button>
+        <div class="ws-popover" id="wsfilterpop">
+          <label class="control"><span>Host</span><select id="hostsel"><option value="">all hosts</option></select></label>
+          <label class="control"><span>Event</span><select id="kindfilter">
+      <option value="">all events</option><option value="api">api</option><option value="moa_turn">moa turn</option>
+      <option value="moa_ref">moa ref</option><option value="moa_agg">moa agg</option><option value="error">error</option>
+      <option value="subagent_stop">subagent</option><option value="host_stats">host stats</option><option value="pool_status">pool status</option>
+    </select></label>
+          <label class="control toggle"><input id="errorsonly" type="checkbox"> errors only</label>
+          <div class="ws-poplab">Env mode</div>
+          <span class="seg" id="envmodesel" role="group" aria-label="Hermes environment mode">
       <button type="button" data-mode="optimized-moa" aria-pressed="false">Optimized MoA</button>
       <button type="button" data-mode="single-model" aria-pressed="false">Single-model</button>
       <button type="button" data-mode="restore-current" aria-pressed="false">Restore current</button>
-    </span></span>
-    <span id="envmode-badge" class="envmode-badge" role="status" aria-live="polite">mode: <strong id="envmode-active">…</strong></span>
-  </div>
-</section>
-
-<main>
-<section id="operations-summary">
-  <div class="fleet" id="fleet" aria-label="Fleet status"></div>
-  <div class="tiles">
+    </span>
+          <span id="envmode-badge" class="envmode-badge" role="status" aria-live="polite">mode: <strong id="envmode-active">…</strong></span>
+        </div>
+      </div>
+      <span class="seg" id="themesel" role="group" aria-label="Color theme">
+      <button type="button" data-theme="light" aria-pressed="false">Light</button>
+      <button type="button" data-theme="dark" aria-pressed="false">Dark</button>
+      <button type="button" data-theme="hermes" aria-pressed="false">Hermes</button>
+      <button type="button" data-theme="auto" class="on" aria-pressed="true">Auto</button>
+    </span>
+      <span class="filter-actions"><span id="activefilters"></span><span id="filterstatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span><button id="clearfilters" type="button">clear all</button></span>
+      <span class="kbd-hint" aria-hidden="true"><kbd>/</kbd> search · <kbd>j</kbd><kbd>k</kbd> feed · <kbd>e</kbd> errors</span>
+    </div>
+    <div class="ws-cats" id="wscats" role="tablist" aria-label="Overview sections">
+      <button type="button" class="on" data-cat="overview" title="KPIs, main chart, fleet health and live feed at a glance">Overview</button>
+      <button type="button" data-cat="fleet" title="Host resources over time and the live model pool">Fleet</button>
+      <button type="button" data-cat="live" title="MoA turn waterfall and per-model variance">Live ops</button>
+      <button type="button" data-cat="routing" title="Presence-aware role routing from the router service">Routing &amp; roles</button>
+      <button type="button" data-cat="memory" title="Context growth, KV pool pressure and request efficiency">Memory &amp; KV</button>
+      <button type="button" data-cat="conv" title="Conversations in the selected range">Conversations</button>
+      <button type="button" class="ws-actbtn" id="wsact" title="Router analysis notes and role usage">◔ Recent changes</button>
+    </div>
+    <div class="ws-workspaces">
+      <section class="workspace on" data-ws="overview" id="operations-summary" aria-label="Overview">
+        <div class="ws-kchips">
+<div class="tiles">
     <div class="tile tip-target" id="tile-conn" data-tip-scope="tile" data-tip-key="conn"><div class="k">Connection / service</div><div class="v status"><span id="conn" role="status" aria-live="polite" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="connlabel">connecting…</span></span></div><div class="sub"><button id="retryload" type="button" hidden>retry history</button></div></div>
     <div class="tile tip-target" id="tile-err" data-tip-scope="tile" data-tip-key="err"><div class="k">Errors</div><div class="v" id="t-err">–</div><div class="sub" id="t-err-sub">in selected range</div><canvas class="kspark" id="spark-err" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-latency" data-tip-scope="tile" data-tip-key="latency"><div class="k">Median latency</div><div class="v" id="t-latency">–</div><div class="sub">seconds per request</div><canvas class="kspark" id="spark-latency" aria-hidden="true"></canvas></div>
@@ -488,10 +561,8 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     <div class="tile tip-target" id="tile-cache" data-tip-scope="tile" data-tip-key="cache"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div><canvas class="kspark" id="spark-cache" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-pool" data-tip-scope="tile" data-tip-key="pool"><div class="k">Peak pool pressure</div><div class="v" id="t-pool">–</div><div class="sub" id="t-pool-sub">concurrent context vs loaded ctx</div><canvas class="kspark" id="spark-pool" aria-hidden="true"></canvas></div>
   </div>
-</section>
 
-<section id="primary-activity">
-<h2 class="section-title">Live operations</h2>
+        </div>
 <div class="card">
   <h2>
     <span id="charttitle">Speed over time</span>
@@ -513,6 +584,9 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   <div id="modelstats" class="modelstats"></div>
 </div>
 
+        <div class="card ws-fleetcard"><h2>Fleet</h2>
+          <div class="fleet" id="fleet" aria-label="Fleet status"></div>
+        </div>
 <div class="cols">
   <div class="card">
     <h2>Recent errors <span id="errorcount" class="feed-meta"></span>
@@ -540,6 +614,8 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   </div>
 </div>
 
+        <details class="diagnostic ws-fold" open><summary>Token volume <span class="feed-meta">stacked by model</span></summary>
+          <div class="diagnostic-body">
 <div class="card">
   <h2>
     Token volume <span style="font-weight:400;color:var(--ink-3)">stacked by model</span>
@@ -556,32 +632,26 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     <div id="voltip" class="tipbox"></div>
   </div>
 </div>
-</section>
 
-<section id="diagnostics">
-<h2 class="section-title">Diagnostics</h2>
+          </div>
+        </details>
+      </section>
+      <section class="workspace" data-ws="fleet" aria-label="Fleet">
+<details class="diagnostic" data-diagnostic="host">
+  <summary>Host resources</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>CPU and memory <span id="hostlegend"></span>
+      <button type="button" class="help-btn" data-help="host" aria-label="What do host resources show?">ⓘ</button>
+    </h2>
+    <div id="hostres"></div>
+  </div>
+</div></details>
 <details class="diagnostic" data-diagnostic="pool" open>
   <summary>Model pool</summary>
   <div class="diagnostic-body"><div id="poolnow"></div></div>
 </details>
-<details class="diagnostic" data-diagnostic="router" open>
-  <summary>Model router — roles &amp; analysis</summary>
-  <div class="diagnostic-body">
-    <div class="card">
-      <h2>Role routing <span class="feed-meta" id="routermeta">presence-aware aliases → live models</span></h2>
-      <div id="routerroles"><div class="empty">Loading router status…</div></div>
-    </div>
-    <div class="card">
-      <h2>Role usage <span class="feed-meta" id="routerusagemeta">last 24h · from the router execution log</span></h2>
-      <div id="routerusage"><div class="empty">Loading usage…</div></div>
-      <div id="routerdegrade"></div>
-    </div>
-    <div class="card">
-      <h2>Analysis &amp; recommended-setup notes <span class="feed-meta">from the router service — see server/model-router/analysis/</span></h2>
-      <div id="routernotes"><div class="empty">Loading notes…</div></div>
-    </div>
-  </div>
-</details>
+      </section>
+      <section class="workspace" data-ws="live" aria-label="Live ops">
 <details class="diagnostic" data-diagnostic="moa">
   <summary>MoA execution</summary>
   <div class="diagnostic-body"><div class="card">
@@ -592,15 +662,36 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     <div id="waterfall"><div class="empty">no MoA turns in range</div></div>
   </div>
 </div></details>
-<details class="diagnostic" data-diagnostic="host">
-  <summary>Host resources</summary>
+<details class="diagnostic" data-diagnostic="variance">
+  <summary>Per-model variance</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>CPU and memory <span id="hostlegend"></span>
-      <button type="button" class="help-btn" data-help="host" aria-label="What do host resources show?">ⓘ</button>
+    <h2>Per-model variance <span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span>
+      <button type="button" class="help-btn" data-help="variance" aria-label="What does per-model variance show?">ⓘ</button>
     </h2>
-    <div id="hostres"></div>
+    <div id="variance"><div class="empty">waiting for records…</div></div>
+  </div></div>
+</details>
+<details class="diagnostic" data-diagnostic="guardrails">
+  <summary>Guardrails &amp; empty responses</summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2>Guardrails &amp; empty responses
+      <span class="meta" style="font-weight:400;color:var(--ink-3)">tool-guardrail halts (agent.log) and reasoning-only replies — rules R12/R13</span></h2>
+    <div id="guardrails"><div class="empty">no guardrail events in range</div></div>
+  </div></div>
+</details>
+      </section>
+      <section class="workspace" data-ws="routing" aria-label="Routing and roles">
+<details class="diagnostic" data-diagnostic="router" open>
+  <summary>Model router — roles &amp; analysis</summary>
+  <div class="diagnostic-body">
+    <div class="card">
+      <h2>Role routing <span class="feed-meta" id="routermeta">presence-aware aliases → live models</span></h2>
+      <div id="routerroles"><div class="empty">Loading router status…</div></div>
+    </div>
   </div>
-</div></details>
+</details>
+      </section>
+      <section class="workspace" data-ws="memory" aria-label="Memory and KV">
 <details class="diagnostic" data-diagnostic="context">
   <summary>Context growth</summary>
   <div class="diagnostic-body"><div class="card">
@@ -637,15 +728,8 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     </div>
   </div>
 </div></details>
-<details class="diagnostic" data-diagnostic="variance">
-  <summary>Per-model variance</summary>
-  <div class="diagnostic-body"><div class="card">
-    <h2>Per-model variance <span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span>
-      <button type="button" class="help-btn" data-help="variance" aria-label="What does per-model variance show?">ⓘ</button>
-    </h2>
-    <div id="variance"><div class="empty">waiting for records…</div></div>
-  </div></div>
-</details>
+      </section>
+      <section class="workspace" data-ws="conv" aria-label="Conversations">
 <details class="diagnostic" data-diagnostic="conversations">
   <summary>Conversations</summary>
   <div class="diagnostic-body"><div class="card">
@@ -653,11 +737,31 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     <div id="convos"><div class="empty">waiting for records…</div></div>
   </div>
 </div></details>
-</section>
-</main>
-
-<footer id="opsfooter" aria-label="About this deployment"></footer>
-
+      </section>
+    </div>
+  </div>
+</div>
+<div class="ws-scrim" id="wsscrim"></div>
+<aside class="ws-panel" id="wspanel" aria-label="Router analysis and role usage">
+  <header><h3>Recent changes &amp; usage</h3><button type="button" class="ws-x" id="wspclose" aria-label="Close panel">✕</button></header>
+  <div class="ws-tabs" role="tablist">
+    <button type="button" class="on" data-pane="notes" role="tab">Analysis &amp; notes</button>
+    <button type="button" data-pane="usage" role="tab">Role usage</button>
+  </div>
+  <div class="ws-pane on" data-pane="notes">
+    <div class="card">
+      <h2>Analysis &amp; recommended-setup notes <span class="feed-meta">from the router service — see server/model-router/analysis/</span></h2>
+      <div id="routernotes"><div class="empty">Loading notes…</div></div>
+    </div>
+  </div>
+  <div class="ws-pane" data-pane="usage">
+    <div class="card">
+      <h2>Role usage <span class="feed-meta" id="routerusagemeta">last 24h · from the router execution log</span></h2>
+      <div id="routerusage"><div class="empty">Loading usage…</div></div>
+      <div id="routerdegrade"></div>
+    </div>
+  </div>
+</aside>
 <div id="contexttip" class="tipbox context-tip" role="tooltip" hidden></div>
 </section><!-- /page-overview -->
 
@@ -811,6 +915,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 <script src="/static/fleet.js"></script>
 <script src="/static/filters.js"></script>
 <script src="/static/envmode.js"></script>
+<script src="/static/workspace.js"></script>
 <script src="/static/main.js"></script>
 </body>
 </html>

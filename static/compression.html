@@ -270,6 +270,8 @@ const RULE_DESCS = {
   R9:  "Residency churn — a model flapped in/out of the LM Link pool (≥2 gaps in its pool_status trail): TTL eviction, engine crash, or link instability.",
   R10: "Idle residency — a large model (>5 GB) stayed loaded but served no requests over the range; wasted memory.",
   R11: "Agent-loop detector (beta) — ≥6 consecutive tool_calls with uniform context growth, the signature of an agent repeating the same probe.",
+  R12: "Guardrail-halt detector (beta) — hermes's tool guardrails blocked a repeated identical failing tool call and ended the turn (reason=guardrail_halt). Signal tailed from agent.log by forwarder.py.",
+  R13: "Empty-response / reasoning burn (beta) — calls with 0 visible assistant chars on a finished turn (finish stop/length), or reasoning tokens ≈ the whole completion: the model thinks without answering.",
 };
 
 let hours = 6;
@@ -341,6 +343,7 @@ function analyse() {
   const poolHist = new Map();  // "device|model" -> [ts, ...] for churn detection
   const sessions = new Map();  // session_id -> {points:[], errors:[], model, platform}
   const allErrors = [];        // every error record, with or without a session
+  const guardrails = [];       // guardrail_halt / guardrail_block records (agent.log tail)
   let latestPoolTs = 0;
 
   for (const r of records) {
@@ -355,9 +358,11 @@ function analyse() {
       latestPoolTs = Math.max(latestPoolTs, r.ts);
     } else if (r.kind === "api" && r.session_id && r.input_tokens != null) {
       const s = sessions.get(r.session_id) || { points: [], errors: [], model: r.model, platform: r.platform };
-      s.points.push({ ts: r.ts, tokens: r.input_tokens, out: r.output_tokens, dur: r.duration_s, tps: r.tps, model: r.model, fin: r.finish_reason });
+      s.points.push({ ts: r.ts, tokens: r.input_tokens, out: r.output_tokens, dur: r.duration_s, tps: r.tps, model: r.model, fin: r.finish_reason, chars: r.assistant_content_chars, rt: r.reasoning_tokens });
       s.model = r.model || s.model;
       sessions.set(r.session_id, s);
+    } else if (r.kind === "guardrail_halt" || r.kind === "guardrail_block") {
+      guardrails.push({ ts: r.ts, kind: r.kind, sid: r.session_id || "", model: r.model, tool: r.label, error: r.error || "" });
     } else if (r.kind === "error") {
       allErrors.push({ ts: r.ts, error: r.error || r.event || "error", sid: r.session_id || "", model: r.model });
       if (r.session_id) {
@@ -386,7 +391,7 @@ function analyse() {
     const keep = [...models].filter(([, ts]) => latestPoolTs - ts < 120);
     if (keep.length) live.set(device, keep.map(([m]) => m));
   }
-  return { memSeries, live, sessions, compactions, allErrors, poolHist, pressure: poolPressure(sessions) };
+  return { memSeries, live, sessions, compactions, allErrors, guardrails, poolHist, pressure: poolPressure(sessions) };
 }
 
 // Concurrent-context demand per model: each request occupies its input_tokens
@@ -460,6 +465,42 @@ function healthFindings(A, now) {
     const totOut = s.points.reduce((a, p) => a + (p.out || 0), 0);
     if (totIn > 200000 && totOut > 0 && totIn / totOut > 50) {
       F.push({ rule: "R4", sev: "warn", text: `session ${sid.slice(0, 24)}… burned Σin ${fmtTok(totIn)} for Σout ${fmtTok(totOut)} (${Math.round(totIn / totOut)}:1)`, action: "check for a retry loop" });
+    }
+    // R13 [BETA] — empty/reasoning-only responses: 0 visible chars on a
+    // finished turn, or reasoning tokens ~= the whole completion. Born from
+    // session 20260730_231425_926af4 (empty stop calls + sanitizer "healed
+    // empty non-final message" warnings on every later call).
+    if ((betaWidgets["empty-response-detector"] || {}).status !== "deleted") {
+      const empties = detectEmptyResponses(s);
+      if (empties.length >= 2) {
+        const burned = empties.reduce((a, p) => a + (p.rt || 0), 0);
+        const fins = [...new Set(empties.map(p => p.fin || "?"))].sort().join("/");
+        F.push({ rule: "R13", sev: empties.length >= 5 ? "crit" : "warn", beta: true,
+          text: `session ${sid.slice(0, 24)}… returned ${empties.length} empty responses (0 chars, finish=${fins}; burned ${fmtTok(burned)} reasoning tokens)`,
+          action: "the model is thinking without answering — check reasoning budget / sanitizer healing loop" });
+      }
+    }
+  }
+
+  // R12 [BETA] — guardrail-halt detector: hermes's tool guardrails blocked a
+  // repeated identical failing tool call and then ended the turn
+  // (reason=guardrail_halt). Signal: guardrail_halt / guardrail_block records
+  // tailed out of agent.log by forwarder.py.
+  if ((betaWidgets["guardrail-halt-detector"] || {}).status !== "deleted") {
+    const haltsBySid = new Map(), codesBySid = new Map();
+    for (const g of A.guardrails) {
+      const m = g.kind === "guardrail_halt" ? haltsBySid : codesBySid;
+      if (!m.has(g.sid)) m.set(g.sid, []);
+      m.get(g.sid).push(g);
+    }
+    for (const [sid, halts] of haltsBySid) {
+      const blocks = codesBySid.get(sid) || [];
+      const tools = [...new Set(blocks.map(b => b.tool).filter(Boolean))].sort();
+      const last = halts[halts.length - 1];
+      const detail = tools.length ? `; blocked tool(s): ${tools.join(", ")}` : "";
+      F.push({ rule: "R12", sev: halts.length >= 3 ? "crit" : "warn", beta: true,
+        text: `guardrail halted session ${(sid || "?").slice(0, 24)}… ${halts.length}× (last at ${fmtTime(last.ts)}${detail})`,
+        action: "the agent repeated an identical failing tool call until the guardrail ended the turn — inspect the session" });
     }
   }
 
@@ -560,6 +601,19 @@ function detectAgentLoop(s) {
   const med = sorted[Math.floor(sorted.length / 2)];
   if (!deltas.every(d => Math.abs(d - med) <= Math.max(med * 0.45, 250))) return null;
   return { steps: deltas.length, med };
+}
+
+// [BETA] empty-response signature: assistant_content_chars == 0 on a call that
+// did NOT end in tool_calls (a pure tool-call turn legitimately has 0 visible
+// chars). Pathological when the turn ended (finish stop/length) with nothing
+// visible, or when reasoning tokens are ~all of the completion (>=90%).
+// Mirror of health_rules.detect_empty_responses.
+function detectEmptyResponses(s) {
+  return s.points.filter(p => {
+    if (p.chars !== 0 || p.fin === "tool_calls") return false;
+    const rt = p.rt || 0, comp = p.out || 0;
+    return p.fin === "length" || p.fin === "stop" || (comp && rt >= 0.9 * comp);
+  });
 }
 
 const ERROR_BUCKETS = [
@@ -1003,7 +1057,7 @@ $("#tableToggle").addEventListener("click", () => {
 const trendsTip = $("#trendsTip");
 const TRENDS_TIP_HTML =
   `<div class="t-model">Health findings history</div>
-   <div class="tip-note">Rules R1–R11 are snapshotted server-side every 30 min into the metrics DB — this card is the 7-day rollup of /api/findings?days=7.</div>
+   <div class="tip-note">Rules R1–R13 are snapshotted server-side every 30 min into the metrics DB — this card is the 7-day rollup of /api/findings?days=7.</div>
    <div class="tip-note">Weekly digest (rule rollup + session deep-dives): <b>~/hermes-metrics-dash/docs/health-digest-*.md</b> on the mini, Sundays 18:00 (launchd ai.hermes.healthdigest).</div>
    <div class="tip-note">Run now: <b>scripts/health_weekly_digest.py</b> · one session: <b>scripts/session_deepdive.py --session &lt;id&gt;</b></div>
    <div class="tip-note">Logs: ~/.hermes/logs/healthdigest.log + metricsdash.err.log</div>`;

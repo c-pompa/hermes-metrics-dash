@@ -144,6 +144,9 @@ MIGRATION_COLUMNS = {
     # started_at, for source-based conversation labels.
     "session_source": "TEXT",
     "session_started_at": "REAL",
+    # Visible assistant text length per API call (from the metrics hook).
+    # 0 with finish_reason stop/length = empty/reasoning-only response (R13).
+    "assistant_content_chars": "INTEGER",
 }
 
 COLUMNS = [
@@ -572,6 +575,7 @@ def normalize(rec: dict, host: str) -> dict:
         "mem_total_gb": rec.get("mem_total_gb"),
         "session_source": rec.get("session_source"),
         "session_started_at": rec.get("session_started_at"),
+        "assistant_content_chars": rec.get("assistant_content_chars"),
     }
     # Idempotency key: the forwarder is at-least-once (a batch is retried
     # until the dashboard acks it), so an ack lost after a successful insert
@@ -1150,17 +1154,19 @@ class Handler(BaseHTTPRequestHandler):
 
 def run_health_snapshot(store: "Store", now: float = None) -> int:
     """One snapshot pass: score the trailing window of records with the
-    R1-R11 rules and persist one row per finding. Returns rows inserted.
+    R1-R13 rules and persist one row per finding. Returns rows inserted.
 
-    The R11 beta rule rides the beta-widget lifecycle: it only runs while the
-    agent-loop-detector widget hasn't been deleted on the dashboard (same
-    state /api/beta-widgets serves)."""
+    The beta rules (R11-R13) ride the beta-widget lifecycle: each only runs
+    while its widget hasn't been deleted on the dashboard (same state
+    /api/beta-widgets serves)."""
     now = time.time() if now is None else now
     records = store.recent(now - HEALTH_SNAPSHOT_WINDOW_H * 3600, now, MAX_RECENT_LIMIT)
-    widget = read_beta_widgets()["widgets"].get("agent-loop-detector") or {}
+    widgets = read_beta_widgets()["widgets"]
+    widget = widgets.get("agent-loop-detector") or {}
     findings = health_rules.compute_findings(
         records, now, HEALTH_SNAPSHOT_WINDOW_H,
-        beta_enabled=widget.get("status") != "deleted")
+        beta_enabled=widget.get("status") != "deleted",
+        beta_widgets=widgets)
     rows = [dict(f, ts=now, window_hours=HEALTH_SNAPSHOT_WINDOW_H) for f in findings]
     return store.insert_health_findings(rows)
 

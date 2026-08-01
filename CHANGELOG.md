@@ -1,5 +1,41 @@
 # Changelog
 
+## 2026-08-01 — Guardrail-halt + empty-response detection (R12/R13, beta)
+
+Born from session `20260730_231425_926af4` (2026-07-31): a read_file loop
+tripped hermes's tool guardrails until the turn ended
+(`reason=guardrail_halt`), and the model repeatedly returned 0 visible chars
+with finish=stop (reasoning-only replies, "healed empty non-final message"
+sanitizer warnings on every later call). Both failure modes were invisible on
+the dashboard — guardrail events never reached requests.jsonl.
+
+- **R12 [BETA] guardrail-halt detector** (`guardrail-halt-detector` widget):
+  fires when a session's turn ends `reason=guardrail_halt` (warn; crit at
+  ≥3 halts), naming the blocked tools. New signal source: `forwarder.py`
+  additionally tails `~/.hermes/logs/agent.log` (plain-text tailer, seeds at
+  EOF on first sight — no history backfill) and parses only the
+  `Turn ended: reason=guardrail_halt` and tool-guardrail block lines into
+  `guardrail_halt` / `guardrail_block` records. Parser tolerates hermes's
+  truncated log lines (the guardrail JSON tail, incl. the code value, is
+  often cut mid-string).
+- **R13 [BETA] empty-response / reasoning burn** (`empty-response-detector`
+  widget): fires at ≥2 calls in a session with `assistant_content_chars=0`
+  on a finished (non-tool_calls) turn, or reasoning tokens ≥90% of the
+  completion (warn; crit at ≥5). 0 chars with finish=tool_calls stays
+  normal. New `records.assistant_content_chars` column (migration), fed by
+  the existing metrics hook payload.
+- Both rules live in `health_rules.py` (snapshotted server-side every
+  30 min) and mirrored in `static/compression.html` (`RULE_DESCS`,
+  `analyse()`, `healthFindings()`), riding the beta-widget lifecycle like
+  R11 — delete their widget ids in the beta program to disable.
+- New "Guardrails & empty responses" diagnostic on the overview's Live ops
+  workspace: guardrail halt/block table (time, session, model/tool, detail)
+  plus per-session empty-response stats (empty/total calls, reasoning tokens
+  burned), computed client-side from the records already in range.
+- Verified against the real incident data (130 api records + 6 guardrail
+  events): R12 crit (3 halts; tools patch, read_file) and R13 crit (7 empty
+  stop responses, 2.1k reasoning tokens burned) both fire.
+
 ## 2026-07-29 — Session deep-dive template in the weekly digest
 
 - New `scripts/session_deepdive.py`: the standardized per-session breakdown

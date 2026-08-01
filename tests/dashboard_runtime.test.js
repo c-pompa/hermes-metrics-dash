@@ -142,7 +142,7 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
   const elements = new Map();
   const focusTargets = [];
   const diagnostics = new Map(
-    ["pool", "moa", "host", "context", "efficiency", "variance", "conversations"].map(name => {
+    ["pool", "moa", "host", "context", "efficiency", "variance", "guardrails", "conversations"].map(name => {
       const summary = element({ tagName: "SUMMARY" });
       const detail = element({
         dataset: { diagnostic: name },
@@ -436,16 +436,18 @@ test("late SSE handshake refreshes fallback history to close the gap", () => {
   assert.equal(harness.fetches[1].options.signal.aborted, true);
 });
 
-test("operations controls precede summary, primary activity, and diagnostics", () => {
-  const controls = html.indexOf('id="operations-controls"');
+test("operations controls precede the workspaces in the sidebar layout", () => {
+  const rail = html.indexOf('id="wsrail"');
+  const topbar = html.indexOf('class="ws-topbar"');
+  const cats = html.indexOf('id="wscats"');
   const summary = html.indexOf('id="operations-summary"');
-  const activity = html.indexOf('id="primary-activity"');
-  const diagnostics = html.indexOf('id="diagnostics"');
+  const workspaces = html.indexOf('class="ws-workspaces"');
 
-  assert.ok(controls > 0, "unified operations controls are present");
-  assert.ok(controls < summary, "controls precede the operations summary");
-  assert.ok(summary < activity, "summary precedes speed and live activity");
-  assert.ok(activity < diagnostics, "primary activity precedes diagnostics");
+  assert.ok(rail > 0, "sidebar rail is present");
+  assert.ok(rail < topbar, "rail precedes the topbar controls");
+  assert.ok(topbar < cats, "topbar controls precede the category tabs");
+  assert.ok(cats < workspaces, "category tabs precede the workspaces");
+  assert.ok(summary > workspaces, "overview workspace sits inside the workspace container");
   for (const id of ["searchfilter", "kindfilter", "errorsonly", "clearfilters"]) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
@@ -752,6 +754,58 @@ test("diagnostic chips summarize data and auto-open sections until user toggles"
   host.open = false;
   harness.run(`refreshDiagnosticSummaries(filteredRecords());`);
   assert.equal(host.open, false, "user-closed section stays closed");
+});
+
+test("guardrails diagnostic lists halts, blocks, and empty-response sessions", () => {
+  const harness = createHarness({ diagnosticState: { guardrails: true } });
+
+  harness.run(`
+    renderGuardrails([
+      { ts: 100, kind: "guardrail_halt", session_id: "20260730_231425_926af4", model: "hermes/main",
+        error: "turn ended: reason=guardrail_halt after 21 api calls / 77 tool turns" },
+      { ts: 99, kind: "guardrail_block", session_id: "20260730_231425_926af4", label: "read_file",
+        error: "guardrail repeated_exact_failure_block: Blocked read_file" },
+      { ts: 98, kind: "api", session_id: "20260730_231425_926af4", model: "m",
+        finish_reason: "stop", assistant_content_chars: 0, output_tokens: 538, reasoning_tokens: 513 },
+      { ts: 97, kind: "api", session_id: "20260730_231425_926af4", model: "m",
+        finish_reason: "stop", assistant_content_chars: 0, output_tokens: 538, reasoning_tokens: 513 },
+      // pure tool-call turn with 0 chars is NORMAL and must not count
+      { ts: 96, kind: "api", session_id: "20260730_231425_926af4", model: "m",
+        finish_reason: "tool_calls", assistant_content_chars: 0, output_tokens: 66, reasoning_tokens: 35 }
+    ]);
+  `);
+
+  const html = harness.run('$("guardrails").innerHTML');
+  assert.match(html, /1 halt · 1 block/);
+  assert.match(html, /read_file/);
+  assert.match(html, /guardrail_halt after 21 api calls/);
+  assert.match(html, /Empty \/ reasoning-only responses/);
+  // 2 empty finished calls out of 3 total (the tool_calls row excluded from empties)
+  assert.match(html, /<td class="num">2<\/td>/);
+
+  harness.run("renderGuardrails([])");
+  assert.match(harness.run('$("guardrails").innerHTML'), /no guardrail events/i);
+});
+
+test("guardrails diagnostic chip counts events and empty-response sessions", () => {
+  const harness = createHarness({ diagnosticState: { guardrails: true } });
+  const guardrails = harness.diagnostics.get("guardrails");
+  assert.ok(guardrails.querySelector(".diagsum"), "chip injected at boot");
+
+  harness.run(`
+    const now = Date.now() / 1000;
+    curWin = [now - 3600, now + 60];
+    getWindow = () => curWin;
+    records.length = 0;
+    telemetry.length = 0;
+    appendLiveRecord({ id: 1, ts: now - 10, kind: "guardrail_halt", session_id: "s1", model: "m" });
+    appendLiveRecord({ id: 2, ts: now - 9, kind: "api", session_id: "s2", model: "m",
+      finish_reason: "stop", assistant_content_chars: 0, output_tokens: 100, reasoning_tokens: 95 });
+    refreshDiagnosticSummaries(filteredRecords());
+  `);
+
+  assert.match(guardrails.querySelector(".diagsum").textContent, /1 events · 1 empty-resp/);
+  assert.ok(guardrails.querySelector(".diagsum").classList.contains("has-data"));
 });
 
 test("20k chart records stay within deterministic SVG budget and preserve critical points", () => {
