@@ -1,0 +1,13 @@
+name: metrics-dashboard
+version: 0.2.0
+description: >-
+  Live LLM metrics dashboard — recent requests, health findings, usage map,
+  and a model-router interop view. Backend routes mount at
+  /api/plugins/metrics-dashboard/; the desktop plugin (same id) renders the
+  statusbar chip and metrics pane.
+# Informational from day one so the manifest stays stable: no agent tools in
+# this phase; the hooks phase adds post_llm_call to feed token metrics
+# (eventually replacing the metrics-emit.py shell hook).
+provides_tools: []
+provides_hooks:
+  - post_llm_call
