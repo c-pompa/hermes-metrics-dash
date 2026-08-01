@@ -149,7 +149,8 @@ METRICS_BACKEND env (http | sqlite-stub)
   `~/.hermes/desktop-plugins/…`), then add `metrics-dashboard` to
   `plugins.enabled` in `config.yaml` and restart the backend. The official
   `hermes plugins install "<git-url>#plugin" --enable` installs the Python
-  half only — no dashboard tab/desktop half from this repo's layout.
+  half **including the web dashboard tab** (everything under `plugin/`), but
+  not the desktop half (`desktop-plugin/` lives outside `plugin/`).
 - **Caveat**: launchd runs `forwarder.py` straight from this repo checkout —
   edits take effect on the next `launchctl kickstart -k`, and the mini's
   checkout usually carries uncommitted WIP (`git stash push/pop` around
