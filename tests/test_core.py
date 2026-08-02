@@ -152,26 +152,43 @@ class ForwarderTailingTests(unittest.TestCase):
             state = {}
 
             self.assertEqual(forwarder.read_new_lines(path, state), [first])
-            self.assertEqual(state[str(path)], len(first_line))
+            self.assertEqual(state[str(path)]["offset"], len(first_line))
             self.assertEqual(forwarder.read_new_lines(path, state), [])
-            self.assertEqual(state[str(path)], len(first_line))
+            self.assertEqual(state[str(path)]["offset"], len(first_line))
 
             with path.open("ab") as stream:
                 stream.write(second_line[12:] + b"\n")
 
             self.assertEqual(forwarder.read_new_lines(path, state), [second])
-            self.assertEqual(state[str(path)], path.stat().st_size)
+            self.assertEqual(state[str(path)]["offset"], path.stat().st_size)
 
     def test_truncation_restarts_tailing_from_beginning(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "requests.jsonl"
             path.write_text('{"event":"old"}\n', encoding="utf-8")
+            # Legacy int offsets (pre-inode state files) are still honored.
             state = {str(path): 10_000}
             replacement = {"event": "replacement"}
             path.write_text(json.dumps(replacement) + "\n", encoding="utf-8")
 
             self.assertEqual(forwarder.read_new_lines(path, state), [replacement])
-            self.assertEqual(state[str(path)], path.stat().st_size)
+            self.assertEqual(state[str(path)]["offset"], path.stat().st_size)
+
+    def test_rename_rotation_detected_even_when_new_file_is_larger(self):
+        # Size-shrink heuristics miss rename-rotation when the fresh file
+        # already grew past the old offset; the inode check catches it.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "requests.jsonl"
+            path.write_text('{"event":"old"}\n', encoding="utf-8")
+            state = {}
+            self.assertEqual(forwarder.read_new_lines(path, state),
+                             [{"event": "old"}])
+
+            path.replace(Path(temp_dir) / "requests.jsonl.1")
+            fresh = {"event": "fresh-after-rotation", "model": "a-longer-line"}
+            path.write_text(json.dumps(fresh) + "\n", encoding="utf-8")
+
+            self.assertEqual(forwarder.read_new_lines(path, state), [fresh])
 
 
 class AgentLogGuardrailTests(unittest.TestCase):
@@ -225,7 +242,7 @@ class AgentLogGuardrailTests(unittest.TestCase):
             state = {}
             # First sight: history is skipped, offset seeds at EOF.
             self.assertEqual(forwarder.read_new_text_lines(path, state), [])
-            self.assertEqual(state[str(path)], path.stat().st_size)
+            self.assertEqual(state[str(path)]["offset"], path.stat().st_size)
             with path.open("a", encoding="utf-8") as stream:
                 stream.write("new line one\nnew line two\n")
             self.assertEqual(forwarder.read_new_text_lines(path, state),
@@ -285,6 +302,174 @@ class MoAFlatteningTests(unittest.TestCase):
         )
 
         self.assertEqual(records, [])
+
+
+class RouterSourceTests(unittest.TestCase):
+    # Real schema from hermes-model-router router.py do_POST + exec_log.
+    ROUTER_LINE = {
+        "role": "hermes/main",
+        "model": "qwen3-32b-mlx",
+        "status": 200,
+        "reason": "live",
+        "path": "/v1/chat/completions",
+        "duration_s": 2.5,
+        "usage": {"prompt_tokens": 120, "completion_tokens": 50,
+                  "total_tokens": 170},
+        "ts": "2026-08-02T10:03:42+0200",
+    }
+
+    def test_flattens_router_request(self):
+        rec = forwarder.flatten_router_request(self.ROUTER_LINE)
+
+        self.assertEqual(rec["event"], "router_request")
+        self.assertEqual(rec["label"], "hermes/main")
+        self.assertEqual(rec["model"], "qwen3-32b-mlx")
+        self.assertEqual(rec["duration_s"], 2.5)
+        self.assertEqual(rec["usage"],
+                         {"input_tokens": 120, "output_tokens": 50})
+        self.assertNotIn("error_type", rec)
+        # ISO ts is converted to epoch seconds, not passed through as a string.
+        self.assertIsInstance(rec["ts"], float)
+        self.assertGreater(rec["ts"], 0)
+
+    def test_flattens_router_503_as_error_record(self):
+        rec = forwarder.flatten_router_request(
+            {"role": "hermes/main", "model": None, "status": 503,
+             "reason": "no-live-candidate", "path": "/v1/chat/completions",
+             "ts": "2026-08-02T10:03:42+0200"})
+
+        self.assertEqual(rec["event"], "router_request")
+        self.assertIsNone(rec["model"])
+        self.assertEqual(rec["usage"], {})
+        self.assertEqual(rec["error_type"], "http_503")
+        self.assertIn("no-live-candidate", rec["error_message"])
+
+    def test_router_record_lands_in_generic_records_table_shape(self):
+        # app.normalize must accept the new event without an accept-list change.
+        row = app.normalize(
+            forwarder.flatten_router_request(self.ROUTER_LINE), "mini")
+
+        self.assertEqual(row["event"], "router_request")
+        self.assertEqual(row["kind"], "router_request")
+        self.assertEqual(row["label"], "hermes/main")
+        self.assertEqual(row["model"], "qwen3-32b-mlx")
+        self.assertEqual(row["duration_s"], 2.5)
+        self.assertEqual(row["input_tokens"], 120)
+        self.assertEqual(row["output_tokens"], 50)
+        self.assertEqual(row["tps"], 20.0)
+        self.assertIsInstance(row["ts"], float)
+
+    def test_iso_ts_parsing(self):
+        self.assertAlmostEqual(
+            forwarder._iso_ts("1970-01-01T01:00:00+0100"), 0.0)
+        self.assertEqual(forwarder._iso_ts(123.5), 123.5)
+        self.assertIsNone(forwarder._iso_ts("not a timestamp"))
+        self.assertIsNone(forwarder._iso_ts(None))
+
+
+class ClientgateSourceTests(unittest.TestCase):
+    # Real schema from hermes-model-router clientgate.py _proxy + log_usage.
+    CLIENTGATE_LINE = {
+        "client": "open-webui",
+        "role": "chat",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "hermes/main",
+        "status": 200,
+        "duration_ms": 2500.0,
+        "prompt_tokens": 120,
+        "completion_tokens": 50,
+        "total_tokens": 170,
+        "ts": "2026-08-02T10:03:42+0200",
+    }
+
+    def test_flattens_clientgate_request_attributed_to_client(self):
+        rec = forwarder.flatten_clientgate_request(self.CLIENTGATE_LINE)
+
+        self.assertEqual(rec["event"], "clientgate_request")
+        self.assertEqual(rec["label"], "open-webui")
+        self.assertEqual(rec["model"], "hermes/main")
+        self.assertEqual(rec["duration_ms"], 2500.0)
+        self.assertEqual(rec["usage"],
+                         {"input_tokens": 120, "output_tokens": 50})
+        self.assertNotIn("error_type", rec)
+
+    def test_flattens_clientgate_error_status(self):
+        rec = forwarder.flatten_clientgate_request(
+            dict(self.CLIENTGATE_LINE, status=502, prompt_tokens=None,
+                 completion_tokens=None))
+
+        self.assertEqual(rec["error_type"], "http_502")
+        self.assertIn("open-webui", rec["error_message"])
+        self.assertEqual(rec["usage"], {})
+
+    def test_clientgate_record_lands_in_generic_records_table_shape(self):
+        row = app.normalize(
+            forwarder.flatten_clientgate_request(self.CLIENTGATE_LINE), "mini")
+
+        self.assertEqual(row["event"], "clientgate_request")
+        self.assertEqual(row["kind"], "clientgate_request")
+        self.assertEqual(row["label"], "open-webui")
+        self.assertEqual(row["duration_s"], 2.5)  # duration_ms / 1000
+        self.assertEqual(row["input_tokens"], 120)
+        self.assertEqual(row["output_tokens"], 50)
+
+
+class RouterTailingTests(unittest.TestCase):
+    def test_missing_file_is_skipped_and_retried(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "model-router-requests.jsonl"
+            state = {}
+
+            self.assertEqual(forwarder.read_new_lines(path, state, seed_eof=True),
+                             [])
+            self.assertNotIn(str(path), state)  # no offset committed; retried
+
+    def test_first_sight_seeds_at_eof_then_tails(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "model-router-requests.jsonl"
+            historical = {"role": "old", "model": "m1", "status": 200}
+            path.write_text(json.dumps(historical) + "\n", encoding="utf-8")
+            state = {}
+
+            # History is not backfilled (file can be 50 MB pre-rotation).
+            self.assertEqual(forwarder.read_new_lines(path, state, seed_eof=True),
+                             [])
+            self.assertEqual(state[str(path)]["offset"], path.stat().st_size)
+
+            new = {"role": "hermes/main", "model": "m2", "status": 200}
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(new) + "\n")
+            self.assertEqual(forwarder.read_new_lines(path, state, seed_eof=True),
+                             [new])
+
+    def test_rotation_restarts_from_beginning_of_new_file(self):
+        # router.py rotates by renaming the log aside; the tailer sees the
+        # inode change and restarts at offset 0 (same handling as agent.log).
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "model-router-requests.jsonl"
+            old = {"role": "old", "model": "m1", "status": 200}
+            path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+            state = {}
+            forwarder.read_new_lines(path, state, seed_eof=True)
+
+            path.replace(Path(temp_dir) / "model-router-requests.jsonl.1")
+            fresh = {"role": "hermes/main", "model": "m2", "status": 200}
+            path.write_text(json.dumps(fresh) + "\n", encoding="utf-8")
+
+            self.assertEqual(forwarder.read_new_lines(path, state, seed_eof=True),
+                             [fresh])
+            self.assertEqual(state[str(path)]["offset"], path.stat().st_size)
+
+    def test_default_behavior_without_seed_eof_unchanged(self):
+        # requests.jsonl keeps its backfill-from-offset-0 semantics.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "requests.jsonl"
+            rec = {"event": "post_api_request", "model": "m1"}
+            path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+            state = {}
+
+            self.assertEqual(forwarder.read_new_lines(path, state), [rec])
 
 
 if __name__ == "__main__":

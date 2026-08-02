@@ -15,6 +15,28 @@ Sources (all best-effort; a missing file is simply skipped):
                                      parsed into guardrail_halt / guardrail_block
                                      records (first sight seeds at EOF — history
                                      is not backfilled)
+  ~/.hermes/logs/model-router-requests.jsonl
+                                     hermes-model-router exec log (one JSONL
+                                     line per routed request: role, resolved
+                                     model, status, duration_s, OpenAI-style
+                                     token usage) -> router_request records.
+                                     Rotates at 50 MB (.1/.2/.3 backups) —
+                                     shrink resets the offset like any tail.
+                                     First sight seeds at EOF: backfilling a
+                                     possibly-50MB history would flood the
+                                     pending backlog and get shed by
+                                     trim_pending anyway.
+  ~/.hermes/clientgate/clientgate-usage.jsonl
+                                     clientgate per-client usage attribution
+                                     (client key name, role, path, model,
+                                     status, duration_ms, prompt/completion/
+                                     total tokens) -> clientgate_request
+                                     records, labelled with the client name.
+                                     First sight seeds at EOF, as above.
+
+Both router files close the audit gap from the model-router security review:
+clients hitting the router daemon or the clientgate proxy directly never fire
+the Hermes metrics hook, so they never reach requests.jsonl.
 
 Full ~/.hermes/moa-traces/*.jsonl files are audit-only and not tailed, avoiding
 double-counting and keeping message content out of the metrics pipeline.
@@ -45,6 +67,9 @@ HERMES_HOME = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
 REQUESTS_FILE = HERMES_HOME / "metrics" / "requests.jsonl"
 MOA_REFS_FILE = HERMES_HOME / "metrics" / "moa-refs.jsonl"
 AGENT_LOG_FILE = HERMES_HOME / "logs" / "agent.log"
+ROUTER_REQUESTS_FILE = HERMES_HOME / "logs" / "model-router-requests.jsonl"
+# install-clientgate.sh (hermes-model-router) absolutizes usage_log into ~/.hermes/logs
+CLIENTGATE_USAGE_FILE = HERMES_HOME / "logs" / "clientgate-usage.jsonl"
 STATE_FILE = HERMES_HOME / "metrics" / ".forwarder-state.json"
 STATE_DB = HERMES_HOME / "state.db"
 USAGE_MAP_FILE = HERMES_HOME / "metrics" / "usage-map.json"
@@ -462,16 +487,47 @@ class SessionInfo:
         return info
 
 
-def read_new_lines(path: Path, state: dict) -> list:
-    """Return new complete lines from *path* since the stored offset."""
+def _tail_offset(stored, size: int, ino: int):
+    """Resolve the stored tail position to a byte offset.
+
+    *stored* is the persisted per-file position: current format is
+    {"ino": st_ino, "offset": int}; legacy int offsets (pre-inode state files)
+    are still accepted. Returns 0 when the file was rotated (renamed aside and
+    recreated — the inode changes) or truncated (size shrinks below the stored
+    offset). A spurious inode change just re-reads from 0 — app.py's dedup_key
+    collapses exact redeliveries.
+    """
+    if isinstance(stored, dict):
+        if stored.get("ino") != ino or size < stored.get("offset", 0):
+            return 0
+        return stored.get("offset", 0)
+    offset = stored or 0
+    return 0 if size < offset else offset
+
+
+def read_new_lines(path: Path, state: dict, seed_eof: bool = False) -> list:
+    """Return new complete lines from *path* since the stored offset.
+
+    A missing file yields nothing and leaves no state, so it is retried every
+    poll. Rotation/truncation restarts from the beginning of the new file (see
+    _tail_offset). With seed_eof, first sight seeds at EOF instead of
+    backfilling the whole file — used for large rotating logs whose history
+    would flood the pending backlog (see trim_pending).
+    """
     key = str(path)
     try:
-        size = path.stat().st_size
+        st = path.stat()
     except OSError:
         return []
-    offset = state.get(key, 0)
-    if size < offset:  # rotated/truncated
+    size, ino = st.st_size, st.st_ino
+    stored = state.get(key)
+    if stored is None:
+        if seed_eof:
+            state[key] = {"ino": ino, "offset": size}
+            return []
         offset = 0
+    else:
+        offset = _tail_offset(stored, size, ino)
     if size == offset:
         return []
     with path.open("rb") as f:
@@ -490,7 +546,7 @@ def read_new_lines(path: Path, state: dict) -> list:
             lines.append(json.loads(rawline.decode("utf-8")))
         except Exception:
             continue  # corrupt line; skip (offset still advances past it)
-    state[key] = offset + nl + 1
+    state[key] = {"ino": ino, "offset": offset + nl + 1}
     return lines
 
 
@@ -502,15 +558,15 @@ def read_new_text_lines(path: Path, state: dict) -> list:
     """
     key = str(path)
     try:
-        size = path.stat().st_size
+        st = path.stat()
     except OSError:
         return []
-    offset = state.get(key)
-    if offset is None:
-        state[key] = size
+    size, ino = st.st_size, st.st_ino
+    stored = state.get(key)
+    if stored is None:
+        state[key] = {"ino": ino, "offset": size}
         return []
-    if size < offset:  # rotated/truncated
-        offset = 0
+    offset = _tail_offset(stored, size, ino)
     if size == offset:
         return []
     with path.open("rb") as f:
@@ -519,7 +575,7 @@ def read_new_text_lines(path: Path, state: dict) -> list:
     nl = chunk.rfind(b"\n")
     if nl == -1:
         return []
-    state[key] = offset + nl + 1
+    state[key] = {"ino": ino, "offset": offset + nl + 1}
     return [ln.decode("utf-8", errors="replace")
             for ln in chunk[:nl].split(b"\n") if ln.strip()]
 
@@ -625,6 +681,88 @@ def flatten_moa_turn(rec: dict) -> list:
     return out
 
 
+def _iso_ts(value):
+    """Router/clientgate ts ("2026-08-02T10:03:42+0200", %z format) -> epoch.
+
+    Both writers stamp with time.strftime("%Y-%m-%dT%H:%M:%S%z"). Returns None
+    for anything unparseable; callers fall back to time.time().
+    """
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return datetime.datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def _openai_usage(prompt_tokens, completion_tokens) -> dict:
+    """OpenAI-style token counts -> the input/output names app.normalize reads."""
+    usage = {}
+    if isinstance(prompt_tokens, int):
+        usage["input_tokens"] = prompt_tokens
+    if isinstance(completion_tokens, int):
+        usage["output_tokens"] = completion_tokens
+    return usage
+
+
+def flatten_router_request(rec: dict) -> dict:
+    """One model-router exec-log line -> a router_request record.
+
+    Source schema (hermes-model-router router.py do_POST / exec_log):
+    {role, model, status, reason, path, duration_s, usage?, ts} where usage is
+    OpenAI-style {prompt_tokens, completion_tokens, total_tokens, ...}. The
+    role lands in `label`; usage is renamed to the hook's input/output names
+    so app.normalize needs no change. HTTP >= 400 becomes an error record.
+    """
+    usage = rec.get("usage")
+    out = {
+        "event": "router_request",
+        "ts": _iso_ts(rec.get("ts")) or time.time(),
+        "label": rec.get("role") or None,
+        "model": rec.get("model"),
+        "duration_s": rec.get("duration_s"),
+        "usage": _openai_usage(
+            usage.get("prompt_tokens"), usage.get("completion_tokens")
+        ) if isinstance(usage, dict) else {},
+    }
+    status = rec.get("status")
+    if isinstance(status, int) and status >= 400:
+        out["error_type"] = f"http_{status}"
+        reason = rec.get("reason") or ""
+        out["error_message"] = (
+            f"router returned {status} for role {rec.get('role') or '?'}"
+            f" on {rec.get('path') or '?'}" + (f" ({reason})" if reason else "")
+        )
+    return out
+
+
+def flatten_clientgate_request(rec: dict) -> dict:
+    """One clientgate usage-log line -> a clientgate_request record.
+
+    Source schema (hermes-model-router clientgate.py _proxy / log_usage):
+    {client, role, method, path, model, status, duration_ms, prompt_tokens,
+    completion_tokens, total_tokens, ts}. The per-client key name lands in
+    `label`; tokens are renamed like flatten_router_request. HTTP >= 400
+    becomes an error record.
+    """
+    out = {
+        "event": "clientgate_request",
+        "ts": _iso_ts(rec.get("ts")) or time.time(),
+        "label": rec.get("client") or None,
+        "model": rec.get("model") or None,
+        "duration_ms": rec.get("duration_ms"),
+        "usage": _openai_usage(rec.get("prompt_tokens"), rec.get("completion_tokens")),
+    }
+    status = rec.get("status")
+    if isinstance(status, int) and status >= 400:
+        out["error_type"] = f"http_{status}"
+        out["error_message"] = (
+            f"clientgate returned {status} for client {rec.get('client') or '?'}"
+            f" on {rec.get('path') or '?'}"
+        )
+    return out
+
+
 def collect(state: dict, sessions: SessionInfo, devices: DeviceMap) -> list:
     records = []
     for rec in read_new_lines(REQUESTS_FILE, state):
@@ -647,6 +785,18 @@ def collect(state: dict, sessions: SessionInfo, devices: DeviceMap) -> list:
         if rec:
             rec.update(sessions.lookup(rec.get("session_id") or ""))
             records.append(rec)
+    # Router daemon exec log: clients hitting :8867 directly never fire the
+    # Hermes metrics hook, so this is their only trail (seed at EOF — the file
+    # can hold 50 MB of history and rotates with .1/.2/.3 backups).
+    for line in read_new_lines(ROUTER_REQUESTS_FILE, state, seed_eof=True):
+        rec = flatten_router_request(line)
+        rec.update(sessions.lookup(rec.get("session_id") or ""))
+        records.append(rec)
+    # clientgate per-client usage attribution (same audit gap, edge proxy).
+    for line in read_new_lines(CLIENTGATE_USAGE_FILE, state, seed_eof=True):
+        rec = flatten_clientgate_request(line)
+        rec.update(sessions.lookup(rec.get("session_id") or ""))
+        records.append(rec)
     for rec in records:
         model = rec.get("model")
         if model and "device" not in rec:
