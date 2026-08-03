@@ -230,6 +230,47 @@ class HttpNewEndpointsTest(unittest.TestCase):
         self.assertEqual(len(body["marks"]), 1)
         self.assertEqual(body["marks"][0]["label"], "exp-1")
 
+    def test_moa_summary_endpoint(self):
+        # No MoA records yet: idle payload, no lineup.
+        status, body = get_json(self.base_url + "/api/moa/summary?hours=1")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+        self.assertEqual(body["runs"], 0)
+        self.assertEqual(body["voices"], [])
+
+        # Ingest one MoA run in the raw forwarder shape (flatten_moa_turn
+        # output): three moa_reference records + one moa_aggregator.
+        now = time.time()
+        base = {"ts": now, "session_id": "s-moa", "preset": "nvidia"}
+        records = [
+            dict(base, event="moa_reference", label=f"nvidia:voice-{i}",
+                 model=f"voice-{i}", provider="nvidia", duration_s=dur)
+            for i, dur in enumerate((10.0, 20.0, 30.0))
+        ]
+        records.append(dict(base, event="moa_aggregator",
+                            label="nvidia:agg", model="agg-model",
+                            provider="nvidia"))
+        status, ingest = self.post_json("/ingest", {"host": "t", "records": records})
+        self.assertEqual((status, ingest["ingested"]), (200, 4))
+
+        status, body = get_json(self.base_url + "/api/moa/summary?hours=1")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertEqual(body["runs"], 1)
+        self.assertEqual(body["preset"], "nvidia")
+        self.assertEqual(body["voices_live"], 3)
+        self.assertEqual([v["role"] for v in body["voices"]],
+                         ["ref-a", "ref-b", "ref-c"])
+        self.assertEqual(body["voices"][1]["avg_s"], 20.0)
+        self.assertEqual(body["p95_fanout_s"], 30.0)
+        self.assertEqual(body["aggregator"]["model"], "agg-model")
+
+        try:
+            get_json(self.base_url + "/api/moa/summary?hours=bogus")
+            self.fail("non-numeric hours should return 400")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

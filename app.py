@@ -14,6 +14,9 @@ Endpoints:
                              delivery (hooks.outbound in config.yaml), HMAC
                              verified, translated into the /ingest record shape
   GET  /api/recent?hours=24&limit=3000   recent records, newest last
+  GET  /api/moa/summary?hours=1   MoA run aggregate for the desktop pane
+                             (runs, per-voice calls/latency, aggregator,
+                             p95 fan-out; available:false when no runs)
   GET  /api/findings?days=7   aggregated health-rule finding history (snapshots)
   GET  /api/hitl-events?since_h=24&limit=1000   recent hitl-v1 lifecycle events
   GET  /api/benchmark/samples
@@ -834,6 +837,30 @@ class Store:
         keys = ["id"] + COLUMNS
         return [dict(zip(keys, r)) for r in reversed(rows)]
 
+    def moa_rows(self, since: float = None, newest_first: bool = False,
+                 limit: int = None) -> list:
+        """MoA reference/aggregator rows (kinds moa_ref/moa_agg) for moa_summary.
+
+        Default order is oldest-first by (ts, id) — id order preserves the
+        voice order flatten_moa_turn wrote within a run. newest_first+limit
+        scans the tail for the idle-state lineup fallback.
+        """
+        cols = ("id", "ts", "session_id", "kind", "preset", "label", "model",
+                "provider", "duration_s")
+        sql = (f"SELECT {','.join(cols)} FROM records "
+               "WHERE kind IN ('moa_ref', 'moa_agg')")
+        args: list = []
+        if since is not None:
+            sql += " AND ts >= ?"
+            args.append(since)
+        sql += " ORDER BY ts DESC, id DESC" if newest_first else " ORDER BY ts, id"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [dict(zip(cols, r)) for r in rows]
+
     def count_records(self) -> int:
         with self._lock:
             return self._conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]
@@ -993,6 +1020,156 @@ class Store:
         }
 
 
+# ---------------------------------------------------------------------------
+# MoA summary (GET /api/moa/summary)
+#
+# Source records: the forwarder tails ~/.hermes/metrics/moa-refs.jsonl (one
+# compact line per MoA turn) and flatten_moa_turn emits one moa_ref record
+# per voice plus one moa_agg record per run; all records of a run share the
+# run's exact (session_id, ts). Full moa-traces/*.jsonl stay audit-only.
+
+# Tail-scan size for the idle-state lineup fallback (the most recent run on
+# record, any age, supplies the dimmed voice cards and preset name).
+MOA_LINEUP_SCAN_ROWS = 200
+
+
+def _moa_percentile(sorted_vals, p):
+    """Index-pick percentile (same convention as router_usage)."""
+    if not sorted_vals:
+        return None
+    return sorted_vals[min(len(sorted_vals) - 1,
+                           max(0, round(p / 100 * (len(sorted_vals) - 1))))]
+
+
+def _moa_run_key(row):
+    return (row.get("session_id") or "", row.get("ts"))
+
+
+def _moa_preset(rows):
+    """Most recent non-null preset, or None when the records never carried one."""
+    for row in reversed(rows):
+        if row.get("preset"):
+            return row["preset"]
+    return None
+
+
+def _moa_voice_rows(rows):
+    """Per-voice aggregation over moa_ref rows, keyed by voice label.
+
+    Roles (ref-a, ref-b, ...) are positional: assigned by first-seen row id,
+    which matches the voice order flatten_moa_turn wrote within a run.
+    """
+    voices = {}
+    for row in rows:
+        if row.get("kind") != "moa_ref":
+            continue
+        label = row.get("label") or row.get("model") or "?"
+        voice = voices.get(label)
+        if voice is None:
+            voice = voices[label] = {
+                "label": label, "calls": 0, "durs": [],
+                "model": None, "provider": None, "first_id": row.get("id") or 0,
+            }
+        voice["calls"] += 1
+        if row.get("duration_s") is not None:
+            voice["durs"].append(float(row["duration_s"]))
+        if row.get("model"):
+            voice["model"] = row["model"]
+            voice["provider"] = row.get("provider")
+    out = []
+    for i, label in enumerate(sorted(voices, key=lambda l: voices[l]["first_id"])):
+        voice = voices[label]
+        role = "ref-%s" % chr(ord("a") + i) if i < 26 else "ref-%d" % (i + 1)
+        durs = voice["durs"]
+        out.append({
+            "role": role,
+            "label": label,
+            "model": voice["model"],
+            "provider": voice["provider"],
+            "calls": voice["calls"],
+            "avg_s": round(sum(durs) / len(durs), 2) if durs else None,
+        })
+    return out
+
+
+def _moa_aggregator_row(rows):
+    """Aggregator summary over moa_agg rows (latest identity, call count).
+
+    avg_s is usually None: the moa-refs source has no aggregator latency
+    (the aggregator streams inline), so the field stays honest instead of
+    fabricating one from unrelated records.
+    """
+    aggs = [r for r in rows if r.get("kind") == "moa_agg"]
+    if not aggs:
+        return None
+    latest = aggs[-1]  # rows arrive (ts, id)-ordered
+    durs = [float(r["duration_s"]) for r in aggs
+            if r.get("duration_s") is not None]
+    return {
+        "label": latest.get("label"),
+        "model": latest.get("model"),
+        "provider": latest.get("provider"),
+        "calls": len(aggs),
+        "avg_s": round(sum(durs) / len(durs), 2) if durs else None,
+    }
+
+
+def moa_summary(store: "Store", hours: float, now: float = None) -> dict:
+    """Aggregate moa_ref/moa_agg records over the trailing window.
+
+    available=False means no runs in the window; the payload then still
+    carries the voice lineup / aggregator / preset of the most recent run on
+    record (any age, plus last_run_ts) so the desktop pane can render its
+    dimmed idle state instead of an empty box.
+    """
+    now = time.time() if now is None else now
+    rows = store.moa_rows(since=now - hours * 3600)
+    if not rows:
+        tail = store.moa_rows(newest_first=True, limit=MOA_LINEUP_SCAN_ROWS)
+        lineup = []
+        if tail:
+            latest_key = _moa_run_key(tail[0])
+            lineup = [r for r in tail if _moa_run_key(r) == latest_key]
+            lineup.reverse()  # back to id order = voice order within the run
+        return {
+            "available": False,
+            "hours": hours,
+            "runs": 0,
+            "voices": _moa_voice_rows(lineup),
+            "aggregator": _moa_aggregator_row(lineup),
+            "preset": _moa_preset(lineup),
+            "last_run_ts": tail[0].get("ts") if tail else None,
+        }
+    runs = {}
+    for row in rows:
+        runs.setdefault(_moa_run_key(row), []).append(row)
+    fanouts = []
+    for run_rows in runs.values():
+        durs = [float(r["duration_s"]) for r in run_rows
+                if r.get("kind") == "moa_ref" and r.get("duration_s") is not None]
+        if durs:
+            # Voices fan out in parallel, so the run's fan-out duration is
+            # the slowest voice, not the sum.
+            fanouts.append(max(durs))
+    p95 = _moa_percentile(sorted(fanouts), 95)
+    voices = _moa_voice_rows(rows)
+    latest_run = runs[_moa_run_key(rows[-1])]  # rows are (ts, id)-ordered
+    voices_live = len({r.get("label") or r.get("model") or "?"
+                       for r in latest_run if r.get("kind") == "moa_ref"})
+    return {
+        "available": True,
+        "hours": hours,
+        "runs": len(runs),
+        "voices_live": voices_live,
+        "voices_total": len(voices),
+        "voices": voices,
+        "aggregator": _moa_aggregator_row(rows),
+        "p95_fanout_s": round(p95, 2) if p95 is not None else None,
+        "preset": _moa_preset(rows),
+        "last_run_ts": rows[-1].get("ts"),
+    }
+
+
 class Broadcaster:
     def __init__(self):
         self._subs = set()
@@ -1126,6 +1303,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc)}, 400)
                 return
             self._json({"records": self.store.recent(since, until, limit, exclude_kinds)})
+        elif parsed.path == "/api/moa/summary":
+            qs = parse_qs(parsed.query)
+            try:
+                hours = float((qs.get("hours") or ["1"])[0])
+            except ValueError:
+                self._json({"error": "hours must be a number"}, 400)
+                return
+            hours = min(720.0, max(0.1, hours))
+            self._json(moa_summary(self.store, hours))
         elif parsed.path == "/api/findings":
             qs = parse_qs(parsed.query)
             try:

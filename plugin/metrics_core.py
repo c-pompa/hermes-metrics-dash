@@ -11,6 +11,7 @@ Backend seam
 All reads go through a small backend interface::
 
     recent(hours=1, limit=500) -> dict   # GET /api/recent, or the local JSONL
+    moa_summary(hours=1) -> dict         # GET /api/moa/summary (server-only)
     findings() -> dict                   # GET /api/findings (server-only)
     usage_map() -> dict                  # GET /api/usage-map (server-only)
     health() -> dict                     # GET /health, or local-file liveness
@@ -141,6 +142,10 @@ class MetricsBackend(abc.ABC):
         """Aggregated health-rule finding history."""
 
     @abc.abstractmethod
+    def moa_summary(self, hours=1):
+        """MoA run aggregate over the trailing window (server-only)."""
+
+    @abc.abstractmethod
     def usage_map(self):
         """Dashboard-managed model -> usage map (``{}`` when unset)."""
 
@@ -188,6 +193,9 @@ class HttpBackend(MetricsBackend):
     def findings(self):
         return self._get("/api/findings")
 
+    def moa_summary(self, hours=1):
+        return self._get("/api/moa/summary", {"hours": hours})
+
     def usage_map(self):
         return self._get("/api/usage-map")
 
@@ -218,6 +226,9 @@ class SqliteBackend(MetricsBackend):
         self._todo()
 
     def findings(self):
+        self._todo()
+
+    def moa_summary(self, hours=1):
         self._todo()
 
     def usage_map(self):
@@ -392,6 +403,12 @@ class LocalFileBackend(MetricsBackend):
             "unavailable in local-file mode"
         )
 
+    def moa_summary(self, hours=1):
+        raise MetricsUnavailable(
+            "the MoA summary is computed by the dashboard server; "
+            "unavailable in local-file mode"
+        )
+
     def usage_map(self):
         raise MetricsUnavailable(
             "the usage map is managed by the dashboard server; "
@@ -458,6 +475,10 @@ def recent(hours=1, limit=500):
 
 def findings():
     return get_backend().findings()
+
+
+def moa_summary(hours=1):
+    return get_backend().moa_summary(hours=hours)
 
 
 def usage_map():

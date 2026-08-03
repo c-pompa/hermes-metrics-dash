@@ -41,6 +41,9 @@ class StubHandler(BaseHTTPRequestHandler):
             self._json({"records": [{"kind": "api", "model": "m-a"}]})
         elif parsed.path == "/api/findings":
             self._json({"days": 7, "findings": []})
+        elif parsed.path == "/api/moa/summary":
+            self._json({"available": True, "runs": 1, "preset": "nvidia",
+                        "voices": [], "aggregator": None, "p95_fanout_s": 9.5})
         elif parsed.path == "/api/usage-map":
             self._json({"m-a": "chat"})
         else:
@@ -166,6 +169,22 @@ class PluginApiTest(unittest.TestCase):
         resp = self.client.get("/findings")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["findings"], [])
+
+    def test_moa_summary_passthrough(self):
+        resp = self.client.get("/moa/summary", params={"hours": 2})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["available"])
+        self.assertEqual(body["runs"], 1)
+        self.assertEqual(body["preset"], "nvidia")
+
+    def test_moa_summary_unreachable_degrades_cleanly(self):
+        os.environ["METRICS_DASH_URL"] = closed_port_url()
+        resp = self.client.get("/moa/summary")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertFalse(body["available"])
+        self.assertIn("error", body)
 
     def test_usage_map_passthrough(self):
         resp = self.client.get("/usage-map")

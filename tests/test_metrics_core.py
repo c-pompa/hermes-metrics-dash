@@ -26,6 +26,16 @@ RECENT_PAYLOAD = {
 }
 FINDINGS_PAYLOAD = {"days": 7, "findings": [{"rule": "R12", "count": 3}]}
 USAGE_MAP_PAYLOAD = {"m-a": "chat", "m-b": "code"}
+MOA_SUMMARY_PAYLOAD = {
+    "available": True,
+    "runs": 2,
+    "voices": [{"role": "ref-a", "model": "m-a", "provider": "nvidia",
+                "calls": 2, "avg_s": 11.0}],
+    "aggregator": {"model": "m-agg", "provider": "nvidia", "calls": 2,
+                   "avg_s": None},
+    "p95_fanout_s": 32.0,
+    "preset": "nvidia",
+}
 
 
 class StubHandler(BaseHTTPRequestHandler):
@@ -41,6 +51,8 @@ class StubHandler(BaseHTTPRequestHandler):
             self._json(RECENT_PAYLOAD)
         elif parsed.path == "/api/findings":
             self._json(FINDINGS_PAYLOAD)
+        elif parsed.path == "/api/moa/summary":
+            self._json(MOA_SUMMARY_PAYLOAD)
         elif parsed.path == "/api/usage-map":
             self._json(USAGE_MAP_PAYLOAD)
         else:
@@ -114,6 +126,14 @@ class MetricsCoreTest(unittest.TestCase):
         os.environ["METRICS_DASH_URL"] = self.base_url
         self.assertEqual(metrics_core.findings(), FINDINGS_PAYLOAD)
         self.assertEqual(self.server.requests[-1][0], "/api/findings")
+
+    def test_moa_summary_maps_endpoint_and_params(self):
+        os.environ["METRICS_DASH_URL"] = self.base_url
+        result = metrics_core.moa_summary(hours=2)
+        self.assertEqual(result, MOA_SUMMARY_PAYLOAD)
+        path, query = self.server.requests[-1]
+        self.assertEqual(path, "/api/moa/summary")
+        self.assertEqual(urllib.parse.parse_qs(query)["hours"], ["2"])
 
     def test_usage_map_maps_endpoint(self):
         os.environ["METRICS_DASH_URL"] = self.base_url
@@ -367,6 +387,9 @@ class MetricsCoreTest(unittest.TestCase):
             self.assertIn("local-file", str(ctx.exception))
             with self.assertRaises(metrics_core.MetricsUnavailable):
                 backend.usage_map()
+            with self.assertRaises(metrics_core.MetricsUnavailable) as ctx:
+                backend.moa_summary()
+            self.assertIn("local-file", str(ctx.exception))
             missing = metrics_core.LocalFileBackend(str(Path(tmpdir) / "nope.jsonl"))
             with self.assertRaises(metrics_core.MetricsUnavailable):
                 missing.health()

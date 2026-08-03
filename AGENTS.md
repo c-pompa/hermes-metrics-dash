@@ -61,9 +61,10 @@ adapter over it.
   topology changes (mini appears/disappears) flip sources within a minute.
   `findings()`/`usage_map()` are server-only — they raise in local-file mode.
 - `plugin/dashboard/plugin_api.py` mounts at `/api/plugins/metrics-dashboard/`
-  (`/recent` `/findings` `/usage-map` `/health` `/summary` + `/router-view`
-  interop with the sibling `model-router` plugin). Everything degrades to
-  `{"available": false}` instead of hanging. It also serves `WS /events`:
+  (`/recent` `/findings` `/usage-map` `/health` `/summary` `/moa/summary` +
+  `/router-view` interop with the sibling `model-router` plugin). Everything
+  degrades to `{"available": false}` instead of hanging. It also serves
+  `WS /events`:
   a 2s server-side tail of the active `metrics_core` backend with a
   timestamp watermark (`diff_records`), pushing only unseen records; auth
   delegates to `hermes_cli.web_server._ws_auth_ok` (kanban pattern).

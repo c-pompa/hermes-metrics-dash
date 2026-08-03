@@ -28,6 +28,9 @@
  *                        routingCollapsed key: '1' there defaults Roles to
  *                        collapsed)
  *   g1NotesCollapsed   — '0' expands the Notes section (default collapsed)
+ *   g1MoaCollapsed     — tri-state: unset = auto (expanded while MoA is
+ *                        active, collapsed when idle); once toggled, '1'/'0'
+ *                        pin the MoA section collapsed/expanded
  *
  * Live updates: a WebSocket to the backend's /events stream (ctx.socket)
  * pushes new records as they land; the 10s poll stays as the fallback for
@@ -47,6 +50,7 @@ const WINDOW_S = 3600 // matches the /recent ?hours=1 window
 const MAX_RECORDS = 500 // matches the /recent ?limit=500 cap
 const RECENT_KEY = [ID, 'recent']
 const ROUTER_VIEW_KEY = [ID, 'router-view']
+const MOA_KEY = [ID, 'moa-summary']
 const DEFAULT_DASHBOARD_URL = 'http://10.88.1.208:8899'
 
 // Semantic colors: the desktop theme is not guaranteed to define success/
@@ -238,6 +242,10 @@ export default {
     const g1RolesCollapsed = atom(
       storage.get('g1RolesCollapsed', legacyRoutingCollapsed ? '1' : '0') === '1')
     const g1NotesCollapsed = atom(storage.get('g1NotesCollapsed', '1') === '1')
+    // Tri-state: null = auto (expanded while MoA is active, collapsed when
+    // idle). Once the user toggles, '1'/'0' persist and pin the state.
+    const storedMoaCollapsed = storage.get('g1MoaCollapsed', '')
+    const g1MoaCollapsed = atom(storedMoaCollapsed === '' ? null : storedMoaCollapsed === '1')
 
     function dashboardUrl() {
       return storage.get('dashboardUrl', DEFAULT_DASHBOARD_URL)
@@ -250,6 +258,10 @@ export default {
 
     function fetchRouterView() {
       return ctx.rest('/router-view')
+    }
+
+    function fetchMoaSummary() {
+      return ctx.rest('/moa/summary?hours=1')
     }
 
     // Instant-updates channel: the backend's /events stream pushes only
@@ -473,6 +485,79 @@ export default {
       })
     }
 
+    // --- MoA section ---------------------------------------------------------
+    // /moa/summary payload (backend plugin_api.py -> app.py):
+    //   { available, runs, voices_live, voices_total,
+    //     voices: [{ role, label, model, provider, calls, avg_s }],
+    //     aggregator: { label, model, provider, calls, avg_s } | null,
+    //     p95_fanout_s, preset, last_run_ts }
+    // available:false = no runs in the window; voices/aggregator/preset then
+    // describe the most recent run on record so the idle state can show the
+    // dimmed lineup. An `error` key means the metrics source is down.
+
+    // One voice (or aggregator) card: live/idle dot + role, model · provider,
+    // call count + avg latency when not dimmed.
+    function MoaVoiceCard({ voice, unit = 'calls', dimmed }) {
+      return jsxs('div', {
+        className: cn(
+          'min-w-0 flex-1 rounded border border-(--ui-stroke-secondary) px-1.5 py-1',
+          dimmed && 'opacity-50'
+        ),
+        children: [
+          jsxs('div', {
+            className: 'flex items-center gap-1 text-xs',
+            children: [
+              jsx('span', {
+                className: 'h-1.5 w-1.5 shrink-0 rounded-full',
+                style: { background: dimmed ? 'var(--ui-text-quaternary)' : DOT_LIVE }
+              }),
+              jsx('span', { className: 'truncate', children: voice.role })
+            ]
+          }),
+          jsxs('div', {
+            className: 'truncate font-mono text-[0.6875rem] text-(--ui-text-secondary)',
+            children: [
+              voice.model ?? '—',
+              voice.provider
+                ? jsx('span', {
+                    className: 'text-(--ui-accent)',
+                    children: ` · ${voice.provider}`
+                  })
+                : null
+            ]
+          }),
+          !dimmed && voice.calls != null
+            ? jsx('div', {
+                className: 'text-[0.6875rem] text-(--ui-text-tertiary)',
+                children: `${voice.calls} ${unit}` +
+                  (voice.avg_s != null ? ` · avg ${voice.avg_s.toFixed(1)}s` : '')
+              })
+            : null
+        ]
+      })
+    }
+
+    // Fan-in row: one card per voice, ⟶ arrow, then the aggregator card.
+    function MoaFanIn({ voices, aggregator, dimmed }) {
+      return jsxs('div', {
+        className: 'flex flex-wrap items-stretch gap-1',
+        children: [
+          ...voices.map(v => jsx(MoaVoiceCard, { voice: v, dimmed, key: v.role })),
+          jsx('span', {
+            className: 'self-center text-(--ui-text-quaternary)',
+            children: '⟶'
+          }),
+          aggregator
+            ? jsx(MoaVoiceCard, {
+                voice: { role: 'agg', ...aggregator },
+                unit: 'merges',
+                dimmed
+              })
+            : null
+        ]
+      })
+    }
+
     function MetricsPane() {
       const gateway = useValue(host.state.gateway)
       const model = useValue(host.state.model)
@@ -480,6 +565,7 @@ export default {
       const metricsCollapsed = useValue(g1MetricsCollapsed)
       const rolesCollapsed = useValue(g1RolesCollapsed)
       const notesCollapsed = useValue(g1NotesCollapsed)
+      const moaStoredCollapsed = useValue(g1MoaCollapsed)
       const { data, isError, error } = useQuery({
         queryKey: RECENT_KEY,
         queryFn: fetchRecent,
@@ -492,12 +578,24 @@ export default {
         refetchInterval: POLL_MS,
         retry: false
       })
+      const moaQuery = useQuery({
+        queryKey: MOA_KEY,
+        queryFn: fetchMoaSummary,
+        refetchInterval: POLL_MS,
+        retry: false
+      })
 
       const down = isDown(data, isError)
       const s = !down && data ? summarize(data) : null
       const rv = routerSections(routerView.data)
       const usageRoles = rv.usage?.roles ?? {}
       const noteList = notesOf(rv.notes)
+
+      const moa = moaQuery.data ?? null
+      const moaDown = moaQuery.isError || (moa != null && moa.error != null)
+      const moaActive = !moaDown && moa?.available === true
+      // Auto default: expanded while MoA is active, collapsed when idle.
+      const moaCollapsed = moaStoredCollapsed == null ? !moaActive : moaStoredCollapsed
 
       const toggle = (a, key, current) => () => {
         const next = !current
@@ -572,6 +670,84 @@ export default {
                     ]
                   })
                 : null,
+              jsx(Section, {
+                title: jsxs('span', {
+                  className: 'flex items-center gap-1',
+                  children: [
+                    jsx('span', { children: 'MoA' }),
+                    jsx('span', {
+                      className: cn('font-normal', !moaActive && 'text-(--ui-text-quaternary)'),
+                      style: moaActive ? { color: DOT_LIVE } : undefined,
+                      children: `· ${moaDown ? 'unavailable' : moaActive ? 'active' : 'idle'}`
+                    }),
+                    moa?.preset
+                      ? jsx('span', {
+                          className: 'font-normal text-(--ui-text-quaternary)',
+                          children: `· preset: ${moa.preset}`
+                        })
+                      : null
+                  ]
+                }),
+                collapsed: moaCollapsed,
+                onToggle: toggle(g1MoaCollapsed, 'g1MoaCollapsed', moaCollapsed),
+                children: [
+                  moaDown
+                    ? jsx('div', {
+                        className: 'text-xs text-(--ui-text-tertiary)',
+                        children: `MoA summary unavailable: ${moaQuery.error?.message ?? moa?.error ?? 'unknown error'}`
+                      })
+                    : moaActive
+                      ? jsxs('div', {
+                          className: 'flex flex-col gap-1.5',
+                          children: [
+                            jsxs('div', {
+                              className: 'flex gap-1.5',
+                              children: [
+                                jsx(Kpi, { value: String(moa.runs ?? 0), label: 'MoA runs' }),
+                                jsx(Kpi, {
+                                  value: `${moa.voices_live ?? 0}/${moa.voices_total ?? (moa.voices ?? []).length}`,
+                                  label: 'voices live'
+                                }),
+                                jsx(Kpi, {
+                                  value: moa.p95_fanout_s != null ? `${moa.p95_fanout_s.toFixed(0)}s` : '—',
+                                  label: 'p95 fan-out'
+                                })
+                              ]
+                            }),
+                            jsx(MoaFanIn, {
+                              voices: moa.voices ?? [],
+                              aggregator: moa.aggregator ?? null
+                            }),
+                            jsx('div', {
+                              className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
+                              children: 'Voices fan out in parallel; a failed voice degrades the run to fewer voices instead of failing it.'
+                            })
+                          ]
+                        })
+                      : jsxs('div', {
+                          className: 'flex flex-col gap-1.5',
+                          children: [
+                            jsxs('div', {
+                              className: 'rounded border border-dashed border-(--ui-stroke-secondary) px-3 py-2.5 text-center text-xs text-(--ui-text-quaternary)',
+                              children: [
+                                jsx('div', { children: 'No MoA runs in the last hour.' }),
+                                jsx('div', {
+                                  className: 'mt-0.5 text-[0.6875rem]',
+                                  children: `Opt in per request with /moa — ${(moa?.voices ?? []).length || '…'} voices + aggregator.`
+                                })
+                              ]
+                            }),
+                            moa && ((moa.voices ?? []).length > 0 || moa.aggregator)
+                              ? jsx(MoaFanIn, {
+                                  voices: moa.voices ?? [],
+                                  aggregator: moa.aggregator ?? null,
+                                  dimmed: true
+                                })
+                              : null
+                          ]
+                        })
+                ]
+              }),
               rv.up
                 ? jsx(Section, {
                     title: `Notes (${noteList.length})`,

@@ -304,6 +304,138 @@ class MoAFlatteningTests(unittest.TestCase):
         self.assertEqual(records, [])
 
 
+class MoASummaryTests(unittest.TestCase):
+    NOW = 1_000_000.0
+    REFS = [("nvidia:glm", "glm-5.2"), ("nvidia:mm", "minimax-m3"),
+            ("nvidia:ds", "ds-v4-flash")]
+
+    def _store(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        store = app.Store(str(Path(temp_dir.name) / "metrics.db"))
+        self.addCleanup(store._conn.close)
+        return store
+
+    def _turn(self, ts, session_id, preset, ref_durations):
+        """One moa-refs.jsonl line (the real schema, minus message content)."""
+        return {
+            "ts": ts,
+            "session_id": session_id,
+            "preset": preset,
+            "references": [
+                {
+                    "label": label,
+                    "model": model,
+                    "provider": "nvidia",
+                    "duration_s": duration,
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                }
+                for (label, model), duration in zip(self.REFS, ref_durations)
+            ],
+            "aggregator": {
+                "label": "nvidia:ds-pro",
+                "model": "ds-v4-pro",
+                "provider": "nvidia",
+            },
+        }
+
+    def _insert_turn(self, store, turn):
+        return store.insert(
+            [
+                app.normalize(rec, "test-host")
+                for rec in forwarder.flatten_moa_turn(turn)
+            ]
+        )
+
+    def _two_run_store(self):
+        store = self._store()
+        self._insert_turn(
+            store, self._turn(self.NOW - 100, "s-1", "nvidia", [10.0, 20.0, 30.0]))
+        self._insert_turn(
+            store, self._turn(self.NOW - 50, "s-2", "nvidia", [12.0, 22.0, 32.0]))
+        return store
+
+    def test_empty_store_is_unavailable_without_lineup(self):
+        summary = app.moa_summary(self._store(), 1, now=self.NOW)
+
+        self.assertFalse(summary["available"])
+        self.assertEqual(summary["runs"], 0)
+        self.assertEqual(summary["voices"], [])
+        self.assertIsNone(summary["aggregator"])
+        self.assertIsNone(summary["preset"])
+        self.assertIsNone(summary["last_run_ts"])
+
+    def test_active_window_aggregates_runs_voices_and_fanout(self):
+        summary = app.moa_summary(self._two_run_store(), 1, now=self.NOW)
+
+        self.assertTrue(summary["available"])
+        self.assertEqual(summary["runs"], 2)
+        self.assertEqual(summary["voices_live"], 3)
+        self.assertEqual(summary["voices_total"], 3)
+        self.assertEqual(summary["preset"], "nvidia")
+        self.assertEqual(summary["last_run_ts"], self.NOW - 50)
+        voices = summary["voices"]
+        self.assertEqual([v["role"] for v in voices], ["ref-a", "ref-b", "ref-c"])
+        self.assertEqual([v["calls"] for v in voices], [2, 2, 2])
+        self.assertEqual(voices[0]["label"], "nvidia:glm")
+        self.assertEqual(voices[0]["model"], "glm-5.2")
+        self.assertEqual(voices[0]["provider"], "nvidia")
+        self.assertEqual(voices[0]["avg_s"], 11.0)
+        self.assertEqual(voices[2]["avg_s"], 31.0)
+        # Fan-out per run is the slowest voice; p95 of [30, 32] picks 32.
+        self.assertEqual(summary["p95_fanout_s"], 32.0)
+        agg = summary["aggregator"]
+        self.assertEqual(agg["model"], "ds-v4-pro")
+        self.assertEqual(agg["provider"], "nvidia")
+        self.assertEqual(agg["calls"], 2)
+        # The moa-refs source carries no aggregator latency — no fabrication.
+        self.assertIsNone(agg["avg_s"])
+
+    def test_idle_window_falls_back_to_latest_run_lineup(self):
+        store = self._store()
+        # Both runs older than the window; the older one inserted second to
+        # prove the lineup picks by ts, not row id.
+        self._insert_turn(
+            store, self._turn(self.NOW - 4000, "s-1", "nvidia", [10.0, 20.0, 30.0]))
+        self._insert_turn(
+            store, self._turn(self.NOW - 7200, "s-0", "nvidia", [1.0, 2.0, 3.0]))
+
+        summary = app.moa_summary(store, 1, now=self.NOW)
+
+        self.assertFalse(summary["available"])
+        self.assertEqual(summary["runs"], 0)
+        self.assertEqual(summary["preset"], "nvidia")
+        self.assertEqual(summary["last_run_ts"], self.NOW - 4000)
+        self.assertEqual([v["role"] for v in summary["voices"]],
+                         ["ref-a", "ref-b", "ref-c"])
+        self.assertEqual([v["calls"] for v in summary["voices"]], [1, 1, 1])
+        self.assertEqual(summary["aggregator"]["model"], "ds-v4-pro")
+
+    def test_window_excludes_older_runs(self):
+        store = self._two_run_store()  # runs at NOW-100 and NOW-50
+        self._insert_turn(
+            store, self._turn(self.NOW - 5000, "s-0", "nvidia", [1.0, 2.0, 3.0]))
+
+        one_hour = app.moa_summary(store, 1, now=self.NOW)
+        two_hours = app.moa_summary(store, 2, now=self.NOW)
+
+        self.assertEqual(one_hour["runs"], 2)
+        self.assertEqual([v["calls"] for v in one_hour["voices"]], [2, 2, 2])
+        self.assertEqual(two_hours["runs"], 3)
+        self.assertEqual([v["calls"] for v in two_hours["voices"]], [3, 3, 3])
+        self.assertEqual(two_hours["aggregator"]["calls"], 3)
+
+    def test_preset_is_none_when_records_lack_one(self):
+        store = self._store()
+        self._insert_turn(
+            store, self._turn(self.NOW - 10, "s-1", None, [5.0, 6.0, 7.0]))
+
+        summary = app.moa_summary(store, 1, now=self.NOW)
+
+        self.assertTrue(summary["available"])
+        self.assertIsNone(summary["preset"])
+
+
 class RouterSourceTests(unittest.TestCase):
     # Real schema from hermes-model-router router.py do_POST + exec_log.
     ROUTER_LINE = {

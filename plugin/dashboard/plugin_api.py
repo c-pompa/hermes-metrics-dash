@@ -117,6 +117,21 @@ def recent(
         return {"available": False, "records": [], "error": str(exc)}
 
 
+@router.get("/moa/summary")
+def moa_summary(hours: float = Query(1.0, ge=0.1, le=720.0)):
+    """MoA run aggregate for the desktop pane's MoA section.
+
+    ``available: false`` means no MoA runs in the window (idle state — the
+    payload still carries the last known voice lineup and preset); a raised
+    backend error degrades to ``available: false`` with an ``error`` key.
+    """
+    core = _core()
+    try:
+        return core.moa_summary(hours=hours)
+    except Exception as exc:
+        return {"available": False, "error": str(exc)}
+
+
 @router.get("/findings")
 def findings():
     core = _core()
