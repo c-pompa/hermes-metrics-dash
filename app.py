@@ -233,6 +233,21 @@ ROUTER_URL = os.environ.get("MODEL_ROUTER_URL", "http://127.0.0.1:8867")
 ROUTER_NOTES_PATH = Path.home() / ".hermes" / "model-router" / "notes.json"
 
 
+def router_token() -> str:
+    """Daemon bearer token (H1): $MODEL_ROUTER_TOKEN / $ROUTER_TOKEN env,
+    else ~/.hermes/model-router/router.token. "" = daemon in legacy open
+    mode (same resolution as the model-router plugin's router_core)."""
+    for var in ("MODEL_ROUTER_TOKEN", "ROUTER_TOKEN"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+    try:
+        with open(Path.home() / ".hermes" / "model-router" / "router.token") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def read_router_notes() -> dict:
     """Analysis/recommendation notes written by the model-router rollout events.
 
@@ -253,8 +268,13 @@ def fetch_router_status() -> dict:
     """Proxy the loopback-only router status for the browser (LAN clients
     cannot reach 127.0.0.1:8867 themselves)."""
     import urllib.request
+    headers = {}
+    token = router_token()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(ROUTER_URL + "/router/status", headers=headers)
     try:
-        with urllib.request.urlopen(ROUTER_URL + "/router/status", timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=3) as r:
             return json.load(r)
     except Exception as exc:
         return {"error": str(exc)}

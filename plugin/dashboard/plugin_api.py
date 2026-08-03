@@ -213,7 +213,12 @@ def _router_http_getters():
     base = os.environ.get("MODEL_ROUTER_URL", _ROUTER_DEFAULT_URL).rstrip("/")
 
     def _get(path):
-        with urllib.request.urlopen(base + path, timeout=_ROUTER_TIMEOUT_S) as resp:
+        headers = {}
+        token = _router_token()
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        req = urllib.request.Request(base + path, headers=headers)
+        with urllib.request.urlopen(req, timeout=_ROUTER_TIMEOUT_S) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def _usage_unavailable():
