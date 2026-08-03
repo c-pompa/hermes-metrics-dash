@@ -5,23 +5,28 @@ sharing one id (`metrics-dashboard`):
 
 - **Backend half** (`../plugin/`, installed to `~/.hermes/plugins/metrics-dashboard/`):
   FastAPI routes mounted at `/api/plugins/metrics-dashboard/` —
-  `GET /recent`, `/findings`, `/usage-map`, `/health`, and `/router-view`
-  (interop with the sibling `model-router` plugin; degrades to hidden when
-  the router is absent or down). The data layer (`metrics_core.py`) talks to
-  this repo's `app.py` server over HTTP when one is reachable, and otherwise
-  falls back to reading the local pipeline file directly — see
+  `GET /recent`, `/findings`, `/usage-map`, `/health`, `/summary`, and
+  `/router-view` (interop with the sibling `model-router` plugin; degrades to
+  hidden when the router is absent or down), plus `WS /events` pushing new
+  records for instant desktop updates. The data layer (`metrics_core.py`)
+  talks to this repo's `app.py` server over HTTP when one is reachable, and
+  otherwise falls back to reading the local pipeline file directly — see
   [Topology behavior](#topology-behavior).
 - **Desktop half** (`plugin.js`, installed to
   `~/.hermes/desktop-plugins/metrics-dashboard/`):
-  - **Statusbar chip** (bottom-right): rolling tokens/sec, updated every 10s.
-    Click to open the full dashboard. Shows `metrics down` when unreachable.
+  - **Statusbar chip** (bottom-right): rolling tokens/sec. Click to open the
+    full dashboard. Shows `metrics down` when unreachable.
   - **`metrics` pane** (right sidebar): request count, output tokens, and
     per-model breakdown for the last hour, plus a collapsible **Routing &
     roles** section (role → live-model resolutions + router notes) that
     hides itself when the model-router plugin is unavailable.
 
 The desktop half talks only to the backend namespace via `ctx.rest` — the
-CORS-open LAN endpoint is no longer needed by the plugin.
+CORS-open LAN endpoint is no longer needed by the plugin. Live updates ride
+`ctx.socket` to the backend's `WS /events` stream (new records pushed as they
+land); the 10s poll stays as the fallback for remotes where `ctx.socket` is a
+no-op, and backs off to 60s while the socket is live. Both sources merge
+through one dedupe path, so records never double-append.
 
 ## Topology behavior
 
@@ -128,13 +133,6 @@ Walk this checklist top to bottom; each step is the most common miss:
 ```
 
 then remove `metrics-dashboard` from `plugins.enabled` and restart the app.
-
-## Deprecated
-
-`desktop-plugin/install.sh` (single-file copy + `DEFAULT_API` sed-patch) is
-**deprecated** and left in place only for reference — `plugin.js` no longer
-contains a `DEFAULT_API` constant or a localStorage URL override, so the old
-patch flow does nothing. Use `install-plugin.sh` instead.
 
 ## Note on the live pipeline
 

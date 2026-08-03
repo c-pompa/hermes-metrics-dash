@@ -15,17 +15,29 @@ Interop: ``/router-view`` prefers importing ``router_core`` from the sibling
 resolved at call time) and falls back to the router daemon's loopback HTTP
 (``$MODEL_ROUTER_URL``). Each section is wrapped independently so one failing
 piece degrades only itself. Both plugins work standalone.
+
+Live push: ``/events`` (WebSocket) streams new records to desktop clients so
+the UI updates instantly instead of waiting for its 10s poll (the poll stays
+as the fallback for remotes where the SDK socket is a no-op). This backend
+owns no event source, so the handler tails the same ``metrics_core`` backend
+the REST routes use — a short server-side poll with a timestamp watermark,
+pushing only records the client has not seen yet (same pattern as the
+upstream kanban plugin's ``/events``).
 """
 
+import asyncio
 import json
+import logging
 import os
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -220,3 +232,144 @@ def router_view():
         except Exception as exc:
             payload[key] = {"available": False, "error": str(exc)}
     return payload
+
+
+# ---------------------------------------------------------------------------
+# WebSocket: /events — instant record push, layered over the client's poll
+# ---------------------------------------------------------------------------
+
+# Internal tail interval for the WS loop. Each tick is a metrics_core read —
+# usually an HTTP/LAN round trip to app.py, not a local DB read — so this
+# stays well above kanban's 0.3s SQLite tail.
+_EVENT_STREAM_POLL_S = 2.0
+
+# The stream mirrors what the desktop pane/chip poll: /recent?hours=1&limit=500.
+_EVENT_STREAM_HOURS = 1
+_EVENT_STREAM_LIMIT = 500
+
+
+def _ws_upgrade_authorized(ws):
+    """Authorize a WebSocket upgrade by delegating to the dashboard's canonical
+    WS auth gate (``hermes_cli.web_server._ws_auth_ok``) — the same pattern the
+    upstream kanban plugin uses. The HTTP routes above sit behind the
+    dashboard's session-token middleware, but that middleware does not cover
+    WS upgrades, so this endpoint checks the query-string credential
+    (``?token=`` / ``?ticket=`` / ``?internal=``) itself; the desktop SDK
+    assembles it.
+
+    Imported lazily so this module still loads in test contexts where the
+    dashboard ``web_server`` module isn't importable (the bare-FastAPI test
+    harness); there we accept so the tail loop stays testable.
+    """
+    try:
+        from hermes_cli import web_server as _web_server
+    except Exception:
+        return True
+    return bool(_web_server._ws_auth_ok(ws))
+
+
+def _record_fingerprint(rec):
+    """Stable content identity for one record. Records carry no row id, so the
+    watermark dedupes same-timestamp ties by content."""
+    return json.dumps(rec, sort_keys=True, default=str)
+
+
+def _record_ts(rec):
+    """Numeric ``ts`` of a record, else None (bool excluded — it is an int)."""
+    ts = rec.get("ts")
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    return float(ts)
+
+
+def diff_records(state, records):
+    """Pure watermark diff: ``(state, batch) -> (new_state, new_records)``.
+
+    ``records`` is one ``/recent`` batch (oldest -> newest). ``state`` is
+    ``None`` (first call — every record is new, which doubles as the client's
+    initial sync frame) or ``{"ts": float, "sent": [fingerprint, ...]}`` where
+    ``sent`` holds the fingerprints of already-emitted records AT the
+    watermark timestamp, so a record landing in the same second as the
+    watermark is not dropped. Records without a numeric ``ts`` are always
+    emitted and never advance the watermark (the client dedupes repeats by
+    the same content fingerprint).
+    """
+    prev_ts = state["ts"] if state else None
+    prev_sent = set(state["sent"]) if state else set()
+    new = []
+    max_ts = prev_ts
+    for rec in records:
+        ts = _record_ts(rec)
+        if prev_ts is None or ts is None or ts > prev_ts:
+            new.append(rec)
+        elif ts == prev_ts and _record_fingerprint(rec) not in prev_sent:
+            new.append(rec)
+        if ts is not None and (max_ts is None or ts > max_ts):
+            max_ts = ts
+    if max_ts is None:
+        # No timestamped record ever seen — nothing to watermark on.
+        return None, new
+    sent = [_record_fingerprint(r) for r in records if _record_ts(r) == max_ts]
+    return {"ts": max_ts, "sent": sent}, new
+
+
+@router.websocket("/events")
+async def stream_events(ws: WebSocket):
+    # Browsers can't set Authorization on a WS upgrade, so the credential
+    # rides in the query string (the desktop SDK assembles it).
+    if not _ws_upgrade_authorized(ws):
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    await ws.accept()
+    core = _core()
+    state = None      # diff_records watermark; None = not primed
+    available = None  # last pushed availability; None = nothing pushed yet
+    try:
+        while True:
+            try:
+                payload = await asyncio.to_thread(
+                    core.recent, _EVENT_STREAM_HOURS, _EVENT_STREAM_LIMIT)
+                if payload.get("available") is False:
+                    raise RuntimeError(
+                        payload.get("error") or "metrics source unavailable")
+                state, new_records = diff_records(state, payload.get("records") or [])
+                # Push on the first tick (initial sync / liveness signal) and
+                # whenever there are unseen records; stay quiet otherwise.
+                if available is not True or new_records:
+                    await ws.send_json({"available": True, "records": new_records})
+                available = True
+            except WebSocketDisconnect:
+                raise
+            except Exception as exc:
+                # Degrade, don't die: tell the client once per transition and
+                # keep tailing — the source may come back.
+                if available is not False:
+                    await ws.send_json(
+                        {"available": False, "records": [], "error": str(exc)})
+                available = False
+                # Re-prime on recovery so records written while the source
+                # was down are not skipped.
+                state = None
+            # The client never sends; awaiting a receive purely detects
+            # disconnects and doubles as the tail interval (a bare sleep
+            # would leak the loop for dead connections when no new records
+            # ever trigger a send).
+            try:
+                await asyncio.wait_for(
+                    ws.receive_text(), timeout=_EVENT_STREAM_POLL_S)
+            except asyncio.TimeoutError:
+                pass
+    except WebSocketDisconnect:
+        return
+    except asyncio.CancelledError:
+        # Normal shutdown path (see kanban): process exit cancels the
+        # websocket task while it waits between tail ticks; without this
+        # clause Uvicorn surfaces the cancellation as an application
+        # traceback. Quiet it.
+        return
+    except Exception as exc:  # defensive: never crash the backend worker
+        log.warning("metrics event stream error: %s", exc)
+        try:
+            await ws.close()
+        except Exception:
+            pass

@@ -19,15 +19,23 @@
  *                       (default http://10.88.1.208:8899)
  *   routingCollapsed  — '1' collapses the Routing & roles section
  *
- * Polling only (10s) — works on OAuth remotes where ctx.socket is a no-op.
+ * Live updates: a WebSocket to the backend's /events stream (ctx.socket)
+ * pushes new records as they land; the 10s poll stays as the fallback for
+ * OAuth remotes where ctx.socket is a no-op, and backs off to 60s once a
+ * frame confirms the socket is live. Socket frames and poll responses merge
+ * through ONE path (mergePayload), so the two sources never double-append.
  * Plain ESM, loaded uncompiled — jsx() calls only, no JSX syntax.
  */
 
-import { atom, cn, host, Tip, useQuery, useValue } from '@hermes/plugin-sdk'
+import { atom, cn, host, queryClient, Tip, useQuery, useValue } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'metrics-dashboard'
-const POLL_MS = 10_000
+const POLL_MS = 10_000 // poll cadence until a socket frame confirms live push
+const LIVE_POLL_MS = 60_000 // backed-off fallback cadence once the socket is live
+const WINDOW_S = 3600 // matches the /recent ?hours=1 window
+const MAX_RECORDS = 500 // matches the /recent ?limit=500 cap
+const RECENT_KEY = [ID, 'recent']
 const DEFAULT_DASHBOARD_URL = 'http://10.88.1.208:8899'
 
 // Tolerate both `{ records: [...] }` and bare `[...]` shapes.
@@ -37,6 +45,41 @@ function recordsOf(data) {
   }
 
   return data?.records ?? data?.items ?? []
+}
+
+// Records carry no row id, so identity is a content fingerprint: the same
+// record arriving from the poll window and a pushed frame collapses into one.
+// Both are serialized by the same backend from the same dicts, so key order
+// is stable across the two paths.
+function recordKey(r) {
+  return JSON.stringify(r)
+}
+
+// The ONE record merge/dedupe path — poll responses and socket frames both
+// funnel through mergePayload, so the two sources can never double-append.
+// Dedupe, sort oldest->newest, then trim to the ?hours=1 window (anchored at
+// the newest record's own ts, not the client clock) and the ?limit=500 cap.
+function mergeRecords(existing, incoming) {
+  const byKey = new Map()
+  for (const r of existing) byKey.set(recordKey(r), r)
+  for (const r of incoming) byKey.set(recordKey(r), r) // incoming wins ties
+  const merged = [...byKey.values()].sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0))
+  const newest = merged.length ? merged[merged.length - 1].ts ?? 0 : 0
+  return merged.filter(r => (r.ts ?? 0) >= newest - WINDOW_S).slice(-MAX_RECORDS)
+}
+
+// Normalize + merge any /recent-shaped payload (poll response or socket
+// frame). prev == null means a full-window replace (the poll is authoritative
+// for what aged out); otherwise delta-merge the frame over the cached list.
+function mergePayload(prev, payload) {
+  if (!payload || payload.available === false) {
+    return payload
+  }
+  const incoming = recordsOf(payload)
+  if (prev && incoming.length === 0) {
+    return prev
+  }
+  return { ...payload, records: mergeRecords(recordsOf(prev), incoming) }
 }
 
 function summarize(data) {
@@ -133,18 +176,45 @@ export default {
     }
 
     function fetchRecent() {
-      return ctx.rest('/recent?hours=1&limit=500')
+      // Full-window replace — the poll is authoritative for what aged out.
+      return ctx.rest('/recent?hours=1&limit=500').then(data => mergePayload(null, data))
     }
 
     function fetchRouterView() {
       return ctx.rest('/router-view')
     }
 
+    // Instant-updates channel: the backend's /events stream pushes only
+    // records the client has not seen (server-side watermark tail over the
+    // same metrics source /recent reads). Frames merge into the shared
+    // RECENT_KEY cache through the same mergePayload path the poll uses, so
+    // the UI re-renders immediately and nothing double-appends. ctx.socket is
+    // a no-op on OAuth remotes — the poll above stays the fallback there.
+    // Once any frame arrives the socket is confirmed live and the poll backs
+    // off to LIVE_POLL_MS; an unavailable frame (metrics source down) drops
+    // back to the fast cadence so recovery shows promptly.
+    const socketLive = atom(false)
+
+    function onEventsFrame(data) {
+      if (!data || typeof data !== 'object') {
+        return
+      }
+      socketLive.set(data.available !== false)
+      queryClient.setQueryData(RECENT_KEY, prev => mergePayload(prev, data))
+    }
+
+    const closeSocket = ctx.socket('/events', onEventsFrame)
+    ctx.onDispose(() => {
+      closeSocket()
+      socketLive.set(false)
+    })
+
     function MetricsChip() {
+      const live = useValue(socketLive)
       const { data, isError } = useQuery({
-        queryKey: [ID, 'recent'],
+        queryKey: RECENT_KEY,
         queryFn: fetchRecent,
-        refetchInterval: POLL_MS,
+        refetchInterval: live ? LIVE_POLL_MS : POLL_MS,
         retry: false
       })
 
@@ -266,10 +336,11 @@ export default {
     function MetricsPane() {
       const gateway = useValue(host.state.gateway)
       const model = useValue(host.state.model)
+      const live = useValue(socketLive)
       const { data, isError, error } = useQuery({
-        queryKey: [ID, 'recent'],
+        queryKey: RECENT_KEY,
         queryFn: fetchRecent,
-        refetchInterval: POLL_MS,
+        refetchInterval: live ? LIVE_POLL_MS : POLL_MS,
         retry: false
       })
 

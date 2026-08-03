@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-08-02 — Push-based event delivery: plugin WS channel + Hermes outbound-webhook ingest
+
+Two halves of one theme — metrics reach the dashboard by push instead of
+polling/tailing wherever the transport allows it.
+
+- **Plugin `WS /events` channel** (`plugin/dashboard/plugin_api.py` +
+  `desktop-plugin/plugin.js`): the Hermes desktop plugin tails the active
+  `metrics_core` backend server-side (~2s, fingerprint watermark) and pushes
+  only new records to connected desktop clients; the desktop pane merges
+  frames into its React Query cache for instant render and backs the poll
+  off 10s → 60s while the socket is live. Poll-only behavior is preserved
+  verbatim on OAuth remotes where `ctx.socket` is a no-op. Disconnects are
+  reaped via receive-timeout (no per-client task leaks). Dead code removed:
+  `desktop-plugin/install.sh` (deprecated DEFAULT_API-era sed patch flow).
+- **Hermes outbound-webhook ingest** (`app.py`:
+  `POST /ingest/hermes-webhook?host=<label>`): receives signed lifecycle
+  events from Hermes' new `hooks.outbound` feature (HMAC-SHA256,
+  `X-Hermes-Signature-256`, secret from env or `~/.hermes/.env`), dedupes by
+  `delivery_id` (bounded FIFO + sqlite `dedup_key` backstop), and translates
+  `post_api_request` / `api_request_error` / `subagent_stop` payloads into
+  the existing record schema — storage reuses `normalize()`/`Store.insert`,
+  no parallel pipeline. Error records now carry the actual error message
+  (the webhook wire delivers `error={type,message}`; the jsonl path never
+  had it). Replaces the `metrics-emit.py` shell-hook wiring (removed from
+  both gateways' configs to avoid double-counting); `forwarder.py` stays
+  for guardrail tailing, router/clientgate logs, `moa-refs.jsonl`, and
+  host/pool stats — no hook events cover those yet.
+- Tests: `tests/test_plugin_ws.py` (11), `tests/test_hermes_webhook.py`
+  (23) — full suite green on system python and the fastapi venv.
+
 ## 2026-08-01 — Guardrail-halt + empty-response detection (R12/R13, beta)
 
 Born from session `20260730_231425_926af4` (2026-07-31): a read_file loop

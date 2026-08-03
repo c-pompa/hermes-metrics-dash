@@ -10,6 +10,9 @@ Endpoints:
   GET  /static/<file>        static assets (benchmark.js, …)
   GET  /health               liveness probe
   POST /ingest               {"host": "...", "records": [...]}  (from forwarder)
+  POST /ingest/hermes-webhook?host=<label>   one Hermes outbound-webhook
+                             delivery (hooks.outbound in config.yaml), HMAC
+                             verified, translated into the /ingest record shape
   GET  /api/recent?hours=24&limit=3000   recent records, newest last
   GET  /api/findings?days=7   aggregated health-rule finding history (snapshots)
   GET  /api/hitl-events?since_h=24&limit=1000   recent hitl-v1 lifecycle events
@@ -26,6 +29,7 @@ Core dashboard is stdlib-only. Env-mode apply uses PyYAML (already on Mini/MBP).
 import argparse
 import datetime
 import hashlib
+import hmac
 import json
 import math
 import mimetypes
@@ -37,6 +41,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -589,6 +594,171 @@ def normalize(rec: dict, host: str) -> dict:
     return row
 
 
+# ---------------------------------------------------------------------------
+# Hermes outbound-webhook ingest (POST /ingest/hermes-webhook)
+#
+# Push-based mirror of the forwarder's requests.jsonl tail: Hermes'
+# hooks.outbound POSTs one lifecycle delivery per hook firing (see
+# agent/outbound_webhooks.py in the Hermes fork), signed GitHub-style with
+# HMAC-SHA256 over the raw body. translate_webhook() renders the delivery
+# into the exact raw-record shape hooks/metrics-emit.py writes (and the
+# forwarder ships), so normalize()/Store need no webhook-specific path.
+# ---------------------------------------------------------------------------
+
+WEBHOOK_SECRET_ENV = "HERMES_OUTBOUND_WEBHOOK_SECRET"
+WEBHOOK_DELIVERY_CACHE_MAX = 2000
+
+# Keys copied out of the delivery's `extra` for LLM request/error events —
+# the same list hooks/metrics-emit.py uses, so both push paths produce
+# identical records.
+_WEBHOOK_RECORD_KEYS = (
+    "task_id", "turn_id", "api_request_id", "platform",
+    "model", "provider", "base_url", "api_mode",
+    "api_call_count", "api_duration", "started_at", "ended_at",
+    "finish_reason", "message_count", "response_model",
+    "usage", "stats", "assistant_content_chars",
+    "assistant_tool_call_count", "error_type", "error_message",
+)
+
+_WEBHOOK_SUBAGENT_KEYS = (
+    "child_session_id", "child_role", "child_status",
+    "child_summary", "duration_ms", "parent_turn_id",
+)
+
+
+def _hermes_env_value(name):
+    """One KEY=value from $HERMES_HOME/.env (the file Hermes itself loads).
+
+    Lets the dashboard share the webhook secret with the Hermes processes on
+    this machine without duplicating it into the launchd plist. Env vars
+    still win — this only runs when ``os.environ`` lacks the name."""
+    home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    try:
+        text = Path(home, ".env").read_text()
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and line.startswith(name + "="):
+            return line[len(name) + 1:].strip().strip('"').strip("'")
+    return ""
+
+
+def webhook_secret():
+    """The shared HMAC secret: env var first, then ~/.hermes/.env."""
+    return os.environ.get(WEBHOOK_SECRET_ENV) or _hermes_env_value(WEBHOOK_SECRET_ENV)
+
+
+def verify_webhook_signature(secret, body, header):
+    """GitHub-style ``sha256=<hex>`` HMAC over the raw body, constant-time.
+
+    With no secret configured the endpoint runs unsigned (same trust posture
+    as the plain /ingest on this LAN) and every delivery verifies."""
+    if not secret:
+        return True
+    if not header or not header.startswith("sha256="):
+        return False
+    expected = hmac.new(
+        secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header[len("sha256="):])
+
+
+def _parse_webhook_ts(value):
+    """Epoch seconds from a webhook timestamp: number or ISO-8601 (Z or
+    offset; naive treated as UTC). None when unparseable."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            dt = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    return None
+
+
+def translate_webhook(payload):
+    """One outbound-webhook delivery -> a raw record in the forwarder shape
+    (what normalize() accepts), or None when there is no event name.
+
+    Deterministic in the payload: a retried delivery (same delivery_id,
+    same body) translates to the identical record, so the records-table
+    dedup_key collapses it even across a dashboard restart.
+    """
+    if not isinstance(payload, dict):
+        return None
+    event = payload.get("hook_event_name") or ""
+    if not event:
+        return None
+    extra = payload.get("extra")
+    if not isinstance(extra, dict):
+        extra = {}
+
+    rec = {
+        # ended_at (when the API call finished) is the most faithful record
+        # time; the delivery timestamp is the fallback (subagent_stop has no
+        # ended_at).
+        "ts": (_parse_webhook_ts(extra.get("ended_at"))
+               or _parse_webhook_ts(payload.get("timestamp"))
+               or time.time()),
+        "event": event,
+        "session_id": payload.get("session_id") or "",
+        "parent_session_id": payload.get("parent_session_id"),
+    }
+
+    if event in ("post_api_request", "api_request_error"):
+        for key in _WEBHOOK_RECORD_KEYS:
+            if key in extra:
+                rec[key] = extra[key]
+        # The error hook packs {"error": {"type", "message"}} — the flat
+        # error_type/error_message keys metrics-emit looks for never actually
+        # arrive, so unpack here (this closes a gap in the jsonl path, whose
+        # error records carry no message).
+        err = extra.get("error")
+        if isinstance(err, dict):
+            if rec.get("error_type") is None:
+                rec["error_type"] = err.get("type")
+            if rec.get("error_message") is None:
+                rec["error_message"] = err.get("message")
+    elif event == "subagent_stop":
+        for key in _WEBHOOK_SUBAGENT_KEYS:
+            if key in extra:
+                rec[key] = extra[key]
+    else:
+        rec["extra_keys"] = sorted(extra.keys())
+    return rec
+
+
+class DeliveryDedupe:
+    """Bounded memory of recently seen webhook delivery_ids (FIFO eviction).
+
+    Hermes retries a delivery once on connection errors/5xx; the first POST
+    may have succeeded server-side, so the retry must not double-insert.
+    This cache short-circuits in-memory; the deterministic translation plus
+    the records-table dedup_key is the cross-restart backstop."""
+
+    def __init__(self, max_size=WEBHOOK_DELIVERY_CACHE_MAX):
+        self._max = max_size
+        self._order = deque()
+        self._seen = set()
+
+    def is_dup(self, delivery_id):
+        """True when this delivery_id was already recorded; record it otherwise."""
+        if not delivery_id:
+            return False
+        if delivery_id in self._seen:
+            return True
+        self._seen.add(delivery_id)
+        self._order.append(delivery_id)
+        while len(self._order) > self._max:
+            self._seen.discard(self._order.popleft())
+        return False
+
+
 class Store:
     def __init__(self, db_path: str):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -855,6 +1025,7 @@ class Broadcaster:
 class Handler(BaseHTTPRequestHandler):
     store: Store = None
     bus: Broadcaster = None
+    webhook_dedupe: DeliveryDedupe = None
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # quiet access log
@@ -870,8 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json_body(self) -> dict:
-        """Read and parse a JSON POST body with strict transport checks.
+    def _read_raw_body(self) -> bytes:
+        """Read the POST body with strict transport checks.
 
         Requiring an explicit application/json Content-Type forces a CORS
         preflight for cross-origin browser requests — closing the drive-by
@@ -891,8 +1062,12 @@ class Handler(BaseHTTPRequestHandler):
             raise BodyRejected(400, "missing or invalid Content-Length")
         if length > MAX_BODY_BYTES:
             raise BodyRejected(413, "request body too large")
+        return self.rfile.read(length) or b"{}"
+
+    def _read_json_body(self) -> dict:
+        """Read and parse a JSON POST body (transport checks in _read_raw_body)."""
         try:
-            return json.loads(self.rfile.read(length) or b"{}")
+            return json.loads(self._read_raw_body())
         except json.JSONDecodeError as exc:
             raise BodyRejected(400, f"invalid JSON: {exc}") from None
 
@@ -1010,10 +1185,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map", "/api/beta-widgets/decision"):
+        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map", "/api/beta-widgets/decision", "/ingest/hermes-webhook"):
             self._json({"error": "not found"}, 404)
             return
         try:
+            if parsed.path == "/ingest/hermes-webhook":
+                # Raw body: the HMAC signs the exact bytes on the wire.
+                self._ingest_hermes_webhook(parsed, self._read_raw_body())
+                return
             payload = self._read_json_body()
         except BodyRejected as exc:
             self._json({"ok": False, "error": str(exc)}, exc.code)
@@ -1101,6 +1280,46 @@ class Handler(BaseHTTPRequestHandler):
             # Server-side failure (DB, disk) — distinct from a bad payload so
             # the forwarder's indefinite retry at least means something.
             self._json({"ok": False, "error": str(exc)}, 500)
+
+    def _ingest_hermes_webhook(self, parsed, raw_body: bytes):
+        """POST /ingest/hermes-webhook — one Hermes outbound-webhook delivery.
+
+        HMAC-verified (when the shared secret is configured), deduped on
+        delivery_id, translated into the forwarder record shape, and stored
+        through the same normalize()/Store path as /ingest.
+        """
+        if not verify_webhook_signature(
+                webhook_secret(), raw_body,
+                self.headers.get("X-Hermes-Signature-256") or ""):
+            self._json({"ok": False, "error": "invalid signature"}, 401)
+            return
+        try:
+            payload = json.loads(raw_body)
+        except json.JSONDecodeError as exc:
+            self._json({"ok": False, "error": f"invalid JSON: {exc}"}, 400)
+            return
+        delivery_id = payload.get("delivery_id") if isinstance(payload, dict) else None
+        if self.webhook_dedupe.is_dup(delivery_id):
+            # Hermes retried a delivery we already stored — ack it so the
+            # sender stops, but do not double-insert.
+            self._json({"ok": True, "ingested": 0, "deduped": True})
+            return
+        rec = translate_webhook(payload)
+        if rec is None:
+            self._json({"ok": False, "error": "missing hook_event_name"}, 400)
+            return
+        qs = parse_qs(parsed.query)
+        host = (qs.get("host") or [""])[0].strip() or self.client_address[0]
+        try:
+            row = normalize(rec, host)
+            inserted = self.store.insert([row])
+        except Exception as exc:
+            # Server-side failure (DB, disk) — 500 so Hermes retries once.
+            self._json({"ok": False, "error": str(exc)}, 500)
+            return
+        for r in inserted:
+            self.bus.publish(r)
+        self._json({"ok": True, "ingested": len(inserted)})
 
     def _static(self, rel: str):
         # Only allow simple filenames under static/.
@@ -1252,6 +1471,11 @@ def main():
 
     Handler.store = Store(args.db)
     Handler.bus = Broadcaster()
+    Handler.webhook_dedupe = DeliveryDedupe()
+    if not webhook_secret():
+        print("warning: %s not set (env or ~/.hermes/.env) — "
+              "/ingest/hermes-webhook accepts UNSIGNED deliveries"
+              % WEBHOOK_SECRET_ENV, file=sys.stderr, flush=True)
     global APP_REVISION
     APP_REVISION = _git_revision()
     if RETENTION_DAYS > 0:

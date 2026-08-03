@@ -8,9 +8,8 @@
 # Copies:
 #   plugin/                 -> ${HERMES_HOME:-~/.hermes}/plugins/metrics-dashboard/
 #   desktop-plugin/plugin.js -> ${HERMES_HOME:-~/.hermes}/desktop-plugins/metrics-dashboard/
-# (replacing the old single-file desktop-plugin/install.sh + sed-patch flow,
-# which is deprecated). Idempotent: safe to re-run; the installed copies are
-# fully replaced each time.
+# Idempotent: safe to re-run; the installed copies are fully replaced each
+# time.
 #
 # This script only copies files. It does NOT edit config.yaml or restart
 # anything — see the printed manual steps.

@@ -20,6 +20,29 @@ Live per-request LLM metrics dashboard, served on the **mini at :8899**
 `python3 -m unittest discover -s tests -p "test_*.py"` (unittest, not pytest).
 JS syntax check: `node --check static/<file>.js`.
 
+## Hermes outbound-webhook ingest (push-based records)
+
+`POST /ingest/hermes-webhook?host=<label>` receives Hermes' outbound-webhook
+deliveries (`hooks.outbound` in `~/.hermes/config.yaml`, see
+`agent/outbound_webhooks.py` in the fork): one POST per hook firing, HMAC
+`X-Hermes-Signature-256: sha256=<hex>` over the raw body. `app.py` verifies
+the signature (shared secret from env `HERMES_OUTBOUND_WEBHOOK_SECRET`, else
+`~/.hermes/.env`; no secret ⇒ unsigned mode + startup warning), dedupes on
+`delivery_id` (bounded in-memory cache + deterministic translation so the
+sqlite `dedup_key` is the cross-restart backstop), translates the delivery
+into the exact raw-record shape `hooks/metrics-emit.py` writes
+(`translate_webhook`), and stores via the same `normalize()`/`Store` path as
+`/ingest`. The `?host=` query param carries the machine label (mbp/mini).
+Tests: `tests/test_hermes_webhook.py`.
+
+When the webhook covers `post_api_request` / `api_request_error` /
+`subagent_stop` for a machine, that machine's `hooks:` shell-hook wiring for
+`metrics-emit.py` must come OUT of config.yaml or every request double-counts
+(webhook + forwarder-tail records differ in ts/enrichment, so dedup_key does
+not collapse them). The forwarder still runs for what the webhook can't see:
+guardrail_halt/guardrail_block (agent.log tail), router/clientgate JSONL,
+moa-refs.jsonl, and the periodic host_stats/benchmark samples.
+
 ## Hermes plugin (`plugin/`)
 
 The repo also ships a Hermes plugin (id `metrics-dashboard`), installed by
@@ -40,17 +63,21 @@ adapter over it.
 - `plugin/dashboard/plugin_api.py` mounts at `/api/plugins/metrics-dashboard/`
   (`/recent` `/findings` `/usage-map` `/health` `/summary` + `/router-view`
   interop with the sibling `model-router` plugin). Everything degrades to
-  `{"available": false}` instead of hanging.
+  `{"available": false}` instead of hanging. It also serves `WS /events`:
+  a 2s server-side tail of the active `metrics_core` backend with a
+  timestamp watermark (`diff_records`), pushing only unseen records; auth
+  delegates to `hermes_cli.web_server._ws_auth_ok` (kanban pattern).
 - `plugin/dashboard/dist/index.js` is the web dashboard tab bundle (plain
   IIFE classic script, no build step; `window.__HERMES_PLUGIN_SDK__` only).
   Pure helpers are exported as `window.__METRICS_PAGE_HELPERS__` /
   `module.exports` and tested by `tests/page-helpers.test.js` (`node --test`).
-- `desktop-plugin/plugin.js` uses the desktop SDK (`ctx.rest`, `ctx.storage`,
-  `host.state` atoms) — no `DEFAULT_API`/localStorage URL config anymore.
+- `desktop-plugin/plugin.js` uses the desktop SDK (`ctx.rest`, `ctx.socket`,
+  `ctx.storage`, `host.state` atoms) — no `DEFAULT_API`/localStorage URL
+  config anymore. Socket frames and poll responses share ONE merge/dedupe
+  path (`mergePayload`); the 10s poll stays as fallback (OAuth remotes where
+  `ctx.socket` is a no-op) and backs off to 60s once the socket is live.
 - The Python half only loads when `metrics-dashboard` is in `plugins.enabled`
   in `config.yaml`; restart the desktop backend after changing that.
-- `desktop-plugin/install.sh` (sed-patch flow) is deprecated; use
-  `install-plugin.sh`.
 
 ## Overview workspace layout (#/)
 
