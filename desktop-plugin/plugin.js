@@ -13,8 +13,9 @@
  * CORS-open LAN endpoint and no install-time DEFAULT_API sed-patch. The
  * dashboard server URL is configured server-side (METRICS_DASH_URL env on
  * the Hermes backend; see plugin/metrics_core.py). Router data rides the
- * backend's /router-view interop route (status + usage + notes, each
- * section degrading independently).
+ * backend's /router-view interop route (status + usage + notes + the
+ * write_enabled gate flag, each section degrading independently); the
+ * footer's "reload config" action POSTs the gated /router-reload proxy.
  *
  * INSTALL: run ./install-plugin.sh at the repo root (copies both halves),
  * then add metrics-dashboard to plugins.enabled in ~/.hermes/config.yaml and
@@ -258,6 +259,32 @@ export default {
 
     function fetchRouterView() {
       return ctx.rest('/router-view')
+    }
+
+    // G1 footer "reload config": POSTs the backend's /router-reload proxy
+    // (daemon POST /router/reload). The write gate lives server-side; a 403
+    // means MODEL_ROUTER_ALLOW_WRITE is off on the backend.
+    function reloadRouterConfig() {
+      return ctx.rest('/router-reload', { method: 'POST' })
+        .then(out => {
+          host.notify({
+            kind: 'success',
+            message: `router config reloaded — ${(out?.roles ?? []).length} roles live`
+          })
+          queryClient.invalidateQueries({ queryKey: ROUTER_VIEW_KEY })
+        })
+        .catch(err => {
+          const msg = String(err?.message ?? err ?? '')
+          if (/403|ALLOW_WRITE|writes are disabled/i.test(msg)) {
+            host.notify({
+              kind: 'warning',
+              message: 'router writes are gated off',
+              detail: 'set MODEL_ROUTER_ALLOW_WRITE=1 on the backend to enable'
+            })
+          } else {
+            host.notifyError(err, 'router reload failed')
+          }
+        })
     }
 
     function fetchMoaSummary() {
@@ -770,11 +797,36 @@ export default {
                 : null
             ]
           }),
-          jsx('button', {
-            className: 'mt-auto self-start text-xs text-(--ui-accent) hover:underline',
-            type: 'button',
-            onClick: () => window.open(dashboardUrl(), '_blank'),
-            children: `open full dashboard (${gateway})`
+          jsxs('div', {
+            className: 'mt-auto flex items-center gap-3',
+            children: [
+              // "reload config" only when router interop is up; disabled with
+              // the gate hint when the backend reports writes gated off.
+              rv.up
+                ? routerView.data?.write_enabled === true
+                  ? jsx('button', {
+                      className: 'text-xs text-(--ui-accent) hover:underline',
+                      type: 'button',
+                      onClick: () => void reloadRouterConfig(),
+                      children: 'reload config'
+                    })
+                  : jsx(Tip, {
+                      label: 'set MODEL_ROUTER_ALLOW_WRITE=1 on the backend to enable',
+                      children: jsx('button', {
+                        className: 'cursor-default text-xs text-(--ui-text-quaternary)',
+                        type: 'button',
+                        disabled: true,
+                        children: 'reload config'
+                      })
+                    })
+                : null,
+              jsx('button', {
+                className: 'text-xs text-(--ui-accent) hover:underline',
+                type: 'button',
+                onClick: () => window.open(dashboardUrl(), '_blank'),
+                children: `open full dashboard (${gateway})`
+              })
+            ]
           })
         ]
       })

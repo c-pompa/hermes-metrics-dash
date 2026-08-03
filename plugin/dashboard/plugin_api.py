@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
 log = logging.getLogger(__name__)
@@ -232,14 +232,18 @@ def router_view():
 
     ``available`` is true when at least one section resolved; each section is
     ``{"available": bool, "data": ...}`` or ``{"available": false, "error":
-    ...}`` so a partial outage degrades only that section.
+    ...}`` so a partial outage degrades only that section. ``write_enabled``
+    mirrors the router's MODEL_ROUTER_ALLOW_WRITE gate (read from this
+    process's env — exactly what router_core._require_write checks) so the
+    pane can render gated actions disabled instead of failing a POST.
     """
     try:
         source, getters = _router_core_getters()
     except ImportError:
         source, getters = _router_http_getters()
 
-    payload = {"available": False, "source": source}
+    payload = {"available": False, "source": source,
+               "write_enabled": os.environ.get("MODEL_ROUTER_ALLOW_WRITE") == "1"}
     for key, getter in getters.items():
         try:
             payload[key] = {"available": True, "data": getter()}
@@ -247,6 +251,61 @@ def router_view():
         except Exception as exc:
             payload[key] = {"available": False, "error": str(exc)}
     return payload
+
+
+def _router_token():
+    """Daemon bearer token, same resolution as router_core._token:
+    $MODEL_ROUTER_TOKEN / $ROUTER_TOKEN env, else
+    $HERMES_HOME/model-router/router.token. "" = legacy open mode."""
+    for var in ("MODEL_ROUTER_TOKEN", "ROUTER_TOKEN"):
+        tok = os.environ.get(var, "").strip()
+        if tok:
+            return tok
+    hermes_home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
+    try:
+        with open(os.path.join(hermes_home, "model-router", "router.token")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+@router.post("/router-reload")
+def router_reload():
+    """Proxy the router daemon's POST /router/reload (loopback, bearer token
+    via _router_token) for the G1 pane's "reload config" footer action.
+
+    Enforces the same MODEL_ROUTER_ALLOW_WRITE=1 gate as the router plugin's
+    own /admin/reload — the gate is a client-side posture (the daemon's
+    endpoint itself is not gated), so it must be re-checked here: gate off is
+    a 403 with the reason. Daemon down is a 503; a daemon error answer
+    (bad config on reload, bad token) is a 502 with the daemon's message.
+    """
+    if os.environ.get("MODEL_ROUTER_ALLOW_WRITE") != "1":
+        raise HTTPException(
+            status_code=403,
+            detail="router writes are disabled — set MODEL_ROUTER_ALLOW_WRITE=1 "
+                   "in the backend environment to enable")
+    base = os.environ.get("MODEL_ROUTER_URL", _ROUTER_DEFAULT_URL).rstrip("/")
+    headers = {"Content-Type": "application/json"}
+    token = _router_token()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(base + "/router/reload", data=b"{}",
+                                 headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=_ROUTER_TIMEOUT_S) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read())
+            msg = body.get("error") or body
+        except Exception:
+            msg = exc.reason
+        raise HTTPException(status_code=502,
+                            detail="router reload failed: HTTP %d %s" % (exc.code, msg))
+    except Exception as exc:
+        raise HTTPException(status_code=503,
+                            detail="router unreachable at %s: %s" % (base, exc))
 
 
 # ---------------------------------------------------------------------------

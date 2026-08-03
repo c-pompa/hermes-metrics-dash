@@ -62,7 +62,10 @@ adapter over it.
   `findings()`/`usage_map()` are server-only — they raise in local-file mode.
 - `plugin/dashboard/plugin_api.py` mounts at `/api/plugins/metrics-dashboard/`
   (`/recent` `/findings` `/usage-map` `/health` `/summary` `/moa/summary` +
-  `/router-view` interop with the sibling `model-router` plugin). Everything
+  `/router-view` interop with the sibling `model-router` plugin — the payload
+  also carries the router's `write_enabled` gate flag — and
+  `POST /router-reload`, a `MODEL_ROUTER_ALLOW_WRITE`-gated proxy for the
+  daemon's `/router/reload` used by the G1 pane footer). Everything
   degrades to `{"available": false}` instead of hanging. It also serves
   `WS /events`:
   a 2s server-side tail of the active `metrics_core` backend with a

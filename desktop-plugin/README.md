@@ -7,7 +7,10 @@ sharing one id (`metrics-dashboard`):
   FastAPI routes mounted at `/api/plugins/metrics-dashboard/` —
   `GET /recent`, `/findings`, `/usage-map`, `/health`, `/summary`, and
   `/router-view` (interop with the sibling `model-router` plugin; degrades to
-  hidden when the router is absent or down), plus `WS /events` pushing new
+  hidden when the router is absent or down; also carries the router's
+  `write_enabled` gate flag), `POST /router-reload` (gated proxy for the
+  daemon's `/router/reload`, same `MODEL_ROUTER_ALLOW_WRITE=1` posture as the
+  router plugin's own write routes), plus `WS /events` pushing new
   records for instant desktop updates. The data layer (`metrics_core.py`)
   talks to this repo's `app.py` server over HTTP when one is reachable, and
   otherwise falls back to reading the local pipeline file directly — see
@@ -26,7 +29,10 @@ sharing one id (`metrics-dashboard`):
     themselves when the model-router plugin is unavailable; the header reads
     `metrics · model router` when the interop payload is up. When both
     plugins are enabled this pane is the shared column — the model-router
-    desktop half suppresses its own pane.
+    desktop half suppresses its own pane. The footer has **reload config**
+    (visible when router interop is up; disabled with the
+    `MODEL_ROUTER_ALLOW_WRITE=1` hint while the backend gate is off) and
+    **open full dashboard**.
 
 The desktop half talks only to the backend namespace via `ctx.rest` — the
 CORS-open LAN endpoint is no longer needed by the plugin. Live updates ride

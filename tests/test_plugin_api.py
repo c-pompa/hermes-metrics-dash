@@ -64,12 +64,22 @@ class StubHandler(BaseHTTPRequestHandler):
 class StubRouterHandler(BaseHTTPRequestHandler):
     """Stand-in for the model-router daemon (loopback HTTP fallback)."""
 
+    last_reload_auth = None  # Authorization header seen on POST /router/reload
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/router/status":
             self._json({"roles": {"main": "m-a"}})
         elif parsed.path == "/router/notes":
             self._json({"notes": ["rolled main to m-a"]})
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/router/reload":
+            type(self).last_reload_auth = self.headers.get("Authorization")
+            self._json({"ok": True, "roles": ["main"]})
         else:
             self._json({"error": "not found"}, 404)
 
@@ -129,7 +139,9 @@ class PluginApiTest(unittest.TestCase):
     def setUp(self):
         self._env = {
             key: os.environ.get(key)
-            for key in ("METRICS_DASH_URL", "METRICS_BACKEND", "HERMES_HOME", "MODEL_ROUTER_URL")
+            for key in ("METRICS_DASH_URL", "METRICS_BACKEND", "HERMES_HOME",
+                        "MODEL_ROUTER_URL", "MODEL_ROUTER_ALLOW_WRITE",
+                        "MODEL_ROUTER_TOKEN", "ROUTER_TOKEN")
         }
         self._path_before = list(sys.path)
         sys.modules.pop("router_core", None)
@@ -380,6 +392,60 @@ class PluginApiTest(unittest.TestCase):
         self.assertTrue(body["available"])  # status still resolved
         self.assertTrue(body["status"]["available"])
         self.assertFalse(body["notes"]["available"])
+
+    # -- /router-view write_enabled + /router-reload proxy ----------------------
+
+    def test_router_view_write_gate_off_by_default(self):
+        os.environ.pop("MODEL_ROUTER_ALLOW_WRITE", None)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.environ["HERMES_HOME"] = tmpdir
+            os.environ["MODEL_ROUTER_URL"] = closed_port_url()
+            resp = self.client.get("/router-view")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["write_enabled"])
+
+    def test_router_view_write_gate_on(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.environ["HERMES_HOME"] = tmpdir
+            os.environ["MODEL_ROUTER_URL"] = closed_port_url()
+            os.environ["MODEL_ROUTER_ALLOW_WRITE"] = "1"
+            resp = self.client.get("/router-view")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["write_enabled"])
+
+    def test_router_reload_gate_off_is_403(self):
+        os.environ.pop("MODEL_ROUTER_ALLOW_WRITE", None)
+        resp = self.client.post("/router-reload")
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn("MODEL_ROUTER_ALLOW_WRITE", resp.json()["detail"])
+
+    def test_router_reload_proxies_with_token(self):
+        StubRouterHandler.last_reload_auth = None
+        router_server, router_url = start_stub(StubRouterHandler)
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                token_dir = Path(tmpdir) / "model-router"
+                token_dir.mkdir()
+                (token_dir / "router.token").write_text("sekret\n")
+                os.environ["HERMES_HOME"] = tmpdir
+                os.environ["MODEL_ROUTER_URL"] = router_url
+                os.environ["MODEL_ROUTER_ALLOW_WRITE"] = "1"
+                os.environ.pop("MODEL_ROUTER_TOKEN", None)
+                os.environ.pop("ROUTER_TOKEN", None)
+                resp = self.client.post("/router-reload")
+        finally:
+            router_server.shutdown()
+            router_server.server_close()
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["ok"])
+        self.assertEqual(StubRouterHandler.last_reload_auth, "Bearer sekret")
+
+    def test_router_reload_daemon_down_is_503(self):
+        os.environ["MODEL_ROUTER_URL"] = closed_port_url()
+        os.environ["MODEL_ROUTER_ALLOW_WRITE"] = "1"
+        resp = self.client.post("/router-reload")
+        self.assertEqual(resp.status_code, 503)
+        self.assertIn("router unreachable", resp.json()["detail"])
 
 
 if __name__ == "__main__":
