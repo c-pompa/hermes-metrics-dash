@@ -16,10 +16,17 @@ sharing one id (`metrics-dashboard`):
   `~/.hermes/desktop-plugins/metrics-dashboard/`):
   - **Statusbar chip** (bottom-right): rolling tokens/sec. Click to open the
     full dashboard. Shows `metrics down` when unreachable.
-  - **`metrics` pane** (right sidebar): request count, output tokens, and
-    per-model breakdown for the last hour, plus a collapsible **Routing &
-    roles** section (role → live-model resolutions + router notes) that
-    hides itself when the model-router plugin is unavailable.
+  - **`metrics` pane** (right sidebar): the merged "G1" single-column
+    layout. Collapsible sections, top to bottom: **Metrics · last hour**
+    (KPI strip — requests / output tokens / best t/s — plus per-model rows
+    with token-share bars and the `gateway · model` line), **Roles** (the
+    sibling model-router's role table: status dot, live-model resolution,
+    strict badge, 24h usage stats), and **Notes (N)** (parsed router
+    analysis notes, collapsed by default). The Roles/Notes sections hide
+    themselves when the model-router plugin is unavailable; the header reads
+    `metrics · model router` when the interop payload is up. When both
+    plugins are enabled this pane is the shared column — the model-router
+    desktop half suppresses its own pane.
 
 The desktop half talks only to the backend namespace via `ctx.rest` — the
 CORS-open LAN endpoint is no longer needed by the plugin. Live updates ride
@@ -50,8 +57,8 @@ The backend half picks its data source per call, in this order:
   plugin flips HTTP ↔ local-file within a minute. No restart needed.
 - **What stays unavailable in local-file mode**: `/findings` and
   `/usage-map` are server-side computations — they degrade to
-  `{"available": false}` with a clear reason. The Routing section is
-  unaffected (it comes from the sibling model-router plugin).
+  `{"available": false}` with a clear reason. The Roles/Notes sections are
+  unaffected (they come from the sibling model-router plugin).
 - `/health` and `/summary` report the active source (`"source": "http"` +
   `base_url`, or `"source": "local-file"` + `path`); the web tab's Server
   card shows it.
@@ -105,9 +112,9 @@ Walk this checklist top to bottom; each step is the most common miss:
    exactly.
 5. **Chip shows `metrics down`?** The desktop half loaded but its backend
    calls fail — that's steps 1–3.
-6. **No "Routing & roles" section?** Expected when the sibling
+6. **No "Roles"/"Notes" sections?** Expected when the sibling
    `model-router` plugin is absent/disabled or the router daemon is down —
-   the section hides itself by design. Check
+   the sections hide themselves by design. Check
    `/api/plugins/metrics-dashboard/router-view` → `"available"`.
 7. **Connected to a remote backend?** The Python half must be installed and
    enabled on *that* machine's `~/.hermes` too — each backend mounts its own
@@ -123,8 +130,10 @@ Walk this checklist top to bottom; each step is the most common miss:
   (default `http://10.88.1.208:8899`), e.g. in the app's devtools console:
   `hermes.plugin.metrics-dashboard.dashboardUrl` — set via the plugin
   storage API or by editing localStorage directly.
-- "Routing & roles" collapsed state persists in `ctx.storage` key
-  `routingCollapsed`.
+- Pane section collapse states persist in `ctx.storage` keys
+  `g1MetricsCollapsed`, `g1RolesCollapsed`, and `g1NotesCollapsed` (Notes
+  defaults to collapsed). The retired `routingCollapsed` key is read once
+  to seed `g1RolesCollapsed`.
 
 ## Uninstall
 
