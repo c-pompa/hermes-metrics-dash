@@ -463,6 +463,12 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   <a href="#/benchmark" data-nav="benchmark">Benchmark</a>
   <a href="/static/compression.html">Compression &amp; Memory</a>
   <a href="#/events" data-nav="events">Events</a>
+  <!-- Hermes core web UI (loopback :9119 — on the mini directly, on the MBP via
+       hermes-tunnel.sh). Errors = api error store; Usage = per-model token
+       analytics (/api/analytics/models). Core owns these since 2026-08-02, so
+       the dashboard links out instead of duplicating them. -->
+  <a href="http://localhost:9119/errors" target="_blank" rel="noopener">Errors ↗</a>
+  <a href="http://localhost:9119/models" target="_blank" rel="noopener">Usage ↗</a>
 </nav>
 <section id="page-overview">
 <div id="healthbanner" class="healthbanner" hidden></div>
