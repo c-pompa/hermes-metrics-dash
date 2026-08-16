@@ -14,15 +14,15 @@
     "repo": "gitlab.local:cpompa/hermes-metrics-dash.git (gitlab.cpompa.com, project cpompa/hermes-metrics-dash)",
     "checkout": "christianpompa@10.88.1.208:~/hermes-metrics-dash",
     "server": {
-      "url": "http://10.88.1.208:8899",
+      "url": "http://100.73.11.35:8899",
       "process": "launchd ai.hermes.metricsdash -> /usr/bin/python3 ~/hermes-metrics-dash/app.py",
       "restart": "launchctl kickstart -k gui/$(id -u)/ai.hermes.metricsdash",
       "db": "~/.hermes/metrics/metrics.db (sqlite, records table; fed by forwarder.py on mini+mbp via POST /ingest)"
     },
     "pages": {
-      "overview": "http://10.88.1.208:8899/ (Hermes LLM Operations; light/dark card theme)",
-      "compression": "http://10.88.1.208:8899/static/compression.html (Hermes Agent teal/cream theme, 'template v4')",
-      "benchmark": "http://10.88.1.208:8899/#/benchmark"
+      "overview": "http://100.73.11.35:8899/ (Hermes LLM Operations; light/dark card theme)",
+      "compression": "http://100.73.11.35:8899/static/compression.html (Hermes Agent teal/cream theme, 'template v4')",
+      "benchmark": "http://100.73.11.35:8899/#/benchmark"
     },
     "api": {
       "GET /api/recent?hours=H&limit=N": "raw records (kinds: api, error, host_stats, pool_status, moa_*); limit cap 20000",

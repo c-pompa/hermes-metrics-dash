@@ -90,10 +90,10 @@ class MetricsCoreTest(unittest.TestCase):
     def setUp(self):
         self._env = {
             key: os.environ.get(key)
-            for key in ("METRICS_DASH_URL", "METRICS_BACKEND", "HERMES_HOME")
+            for key in ("METRICS_DASH_URL", "METRICS_DASH_REMOTES", "METRICS_BACKEND", "HERMES_HOME")
         }
         self._loopback = metrics_core.LOOPBACK_BASE_URL
-        self._lan = metrics_core.LAN_BASE_URL
+        self._remotes = metrics_core.REMOTE_BASE_URLS
         metrics_core._reset_base_url_cache()
         self.server = start_stub()
         self.base_url = "http://127.0.0.1:%d" % self.server.server_address[1]
@@ -102,7 +102,7 @@ class MetricsCoreTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         metrics_core.LOOPBACK_BASE_URL = self._loopback
-        metrics_core.LAN_BASE_URL = self._lan
+        metrics_core.REMOTE_BASE_URLS = self._remotes
         metrics_core._reset_base_url_cache()
         for key, value in self._env.items():
             if value is None:
@@ -150,26 +150,26 @@ class MetricsCoreTest(unittest.TestCase):
     def test_env_override_wins_and_skips_probe(self):
         os.environ["METRICS_DASH_URL"] = self.base_url + "/"
         metrics_core.LOOPBACK_BASE_URL = closed_port_url()
-        metrics_core.LAN_BASE_URL = closed_port_url()
+        metrics_core.REMOTE_BASE_URLS = [closed_port_url()]
         self.assertEqual(metrics_core.resolve_base_url(), self.base_url)
         self.assertEqual(self.server.health_hits, 0)
 
     def test_loopback_preferred_when_it_answers(self):
         os.environ.pop("METRICS_DASH_URL", None)
         metrics_core.LOOPBACK_BASE_URL = self.base_url
-        metrics_core.LAN_BASE_URL = closed_port_url()
+        metrics_core.REMOTE_BASE_URLS = [closed_port_url()]
         self.assertEqual(metrics_core.resolve_base_url(), self.base_url)
 
     def test_lan_fallback_when_loopback_dead(self):
         os.environ.pop("METRICS_DASH_URL", None)
         metrics_core.LOOPBACK_BASE_URL = closed_port_url()
-        metrics_core.LAN_BASE_URL = self.base_url
+        metrics_core.REMOTE_BASE_URLS = [self.base_url]
         self.assertEqual(metrics_core.resolve_base_url(), self.base_url)
 
     def test_loopback_probe_result_is_cached(self):
         os.environ.pop("METRICS_DASH_URL", None)
         metrics_core.LOOPBACK_BASE_URL = self.base_url
-        metrics_core.LAN_BASE_URL = closed_port_url()
+        metrics_core.REMOTE_BASE_URLS = [closed_port_url()]
         metrics_core.resolve_base_url()
         metrics_core.resolve_base_url()
         self.assertEqual(self.server.health_hits, 1)
@@ -192,7 +192,7 @@ class MetricsCoreTest(unittest.TestCase):
     def _pin_dead_http(self, tmpdir):
         """No metrics server anywhere; HERMES_HOME pointed at tmpdir."""
         metrics_core.LOOPBACK_BASE_URL = closed_port_url()
-        metrics_core.LAN_BASE_URL = closed_port_url()
+        metrics_core.REMOTE_BASE_URLS = [closed_port_url()]
         os.environ.pop("METRICS_DASH_URL", None)
         os.environ["HERMES_HOME"] = tmpdir
         metrics_core._reset_base_url_cache()
@@ -248,7 +248,7 @@ class MetricsCoreTest(unittest.TestCase):
     def test_selection_lan_when_loopback_dead(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             self._pin_dead_http(tmpdir)
-            metrics_core.LAN_BASE_URL = self.base_url
+            metrics_core.REMOTE_BASE_URLS = [self.base_url]
             backend = metrics_core.get_backend()
         self.assertIsInstance(backend, metrics_core.HttpBackend)
         self.assertEqual(backend.base_url(), self.base_url)

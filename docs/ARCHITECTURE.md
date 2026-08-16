@@ -113,7 +113,7 @@ Plugin route inventory (`plugin/dashboard/plugin_api.py`):
 METRICS_BACKEND env (http | sqlite-stub)
   → METRICS_DASH_URL env            (pinned HTTP, never falls back)
   → probe http://127.0.0.1:8899     (we are on the mini)
-  → probe http://10.88.1.208:8899   (the mini over LAN)
+  → probe REMOTE_BASE_URLS in order   (Tailscale → legacy LAN; override via METRICS_DASH_REMOTES)
   → LocalFileBackend                (only if requests.jsonl exists)
   → failing HTTP backend            (nothing reachable, no file → useful error)
 ```
@@ -178,7 +178,7 @@ METRICS_BACKEND env (http | sqlite-stub)
   'test_*.py'` — run with system python3 *and* the hermes venv python, which
   has fastapi); stub HTTP servers (`tests/test_metrics_core.py`,
   `tests/test_plugin_api.py`) with env/monkeypatch pinning of
-  `LOOPBACK_BASE_URL` / `LAN_BASE_URL` / `HERMES_HOME` and
+  `LOOPBACK_BASE_URL` / `REMOTE_BASE_URLS` / `HERMES_HOME` and
   `_reset_base_url_cache()`; `node --test` for JS helpers
   (`tests/page-helpers.test.js`); `node --check` for bundle syntax; py3.9
   grammar gate via `ast.parse(feature_version=(3, 9))`.

@@ -20,19 +20,26 @@ sharing one id (`metrics-dashboard`):
   - **Statusbar chip** (bottom-right): rolling tokens/sec. Click to open the
     full dashboard. Shows `metrics down` when unreachable.
   - **`metrics` pane** (right sidebar): the merged "G1" single-column
-    layout. Collapsible sections, top to bottom: **Metrics · last hour**
-    (KPI strip — requests / output tokens / best t/s — plus per-model rows
-    with token-share bars and the `gateway · model` line), **Roles** (the
-    sibling model-router's role table: status dot, live-model resolution,
-    strict badge, 24h usage stats), and **Notes (N)** (parsed router
-    analysis notes, collapsed by default). The Roles/Notes sections hide
-    themselves when the model-router plugin is unavailable; the header reads
-    `metrics · model router` when the interop payload is up. When both
-    plugins are enabled this pane is the shared column — the model-router
-    desktop half suppresses its own pane. The footer has **reload config**
+    layout. Collapsible sections, top to bottom: **Metrics** (status dot in
+    the header — pulsing green while the hour is busy; idle is a compact
+    last-seen line; a busy hour fades in the KPI tiles, 1h request
+    sparkline, and per-model token-share rows, then collapses them when the
+    hour goes quiet), **Roles** (fleet KPI tiles; active roles sort first
+    by 24h traffic and stack role name / scrollable model id / stats / a
+    token-share bar vs the fleet total; idle roles compress to one line),
+    **MoA**, and **Notes (N)** (border-bottom list rows — kind + date +
+    a 2-line-clamped title/summary, day separators, collapsed by default).
+    Motion: 220ms ease-out enter / 160ms ease-in exit on all Reveals,
+    rotating section chevrons, staggered row enters, and eased share-bar
+    widths — all skipped under `prefers-reduced-motion`. The Roles/Notes
+    sections hide themselves when the model-router plugin is unavailable;
+    the header reads `metrics · model router` when the interop payload is
+    up. When both plugins are enabled this pane is the shared column — the
+    model-router desktop half suppresses its own pane. The footer carries
+    the `gateway · model · live/polling` status line plus **reload config**
     (visible when router interop is up; disabled with the
     `MODEL_ROUTER_ALLOW_WRITE=1` hint while the backend gate is off) and
-    **open full dashboard**.
+    **dashboard ↗**.
 
 The desktop half talks only to the backend namespace via `ctx.rest` — the
 CORS-open LAN endpoint is no longer needed by the plugin. Live updates ride
@@ -48,7 +55,7 @@ The backend half picks its data source per call, in this order:
 1. `METRICS_BACKEND` env (`http` default; `sqlite` is a documented stub).
 2. `METRICS_DASH_URL` env — pinned HTTP, never falls back.
 3. Loopback `:8899` when it answers (the plugin runs on the mini itself).
-4. `http://10.88.1.208:8899` (the mini over the LAN) when it answers.
+4. `http://100.73.11.35:8899` (the mini over the LAN) when it answers.
 5. **Local-file mode**: read `~/.hermes/metrics/requests.jsonl` (the file the
    `metrics-emit.py` hook writes) directly — the single-instance mode, no
    server needed. Only used when the file exists; otherwise the backend stays
@@ -111,7 +118,7 @@ Walk this checklist top to bottom; each step is the most common miss:
    `lsof -iTCP -sTCP:LISTEN -P | grep hermes`). 404 = step 1/2 missed;
    503 or `"available": false` = the plugin is fine but the dashboard
    **server** is unreachable — check the mini (`app.py` on
-   `10.88.1.208:8899`) and LAN/VPN.
+   `100.73.11.35:8899`) and LAN/VPN.
 4. **Desktop half loaded?** ⌘K → **Reload desktop plugins**, then
    **Settings → Plugins** — `Metrics` must be toggled on. The folder name
    `~/.hermes/desktop-plugins/metrics-dashboard/` must match the plugin id
@@ -133,13 +140,44 @@ Walk this checklist top to bottom; each step is the most common miss:
 - Backend selection seam: `METRICS_BACKEND=http` (default); `sqlite` is a
   documented stub for the later "fold app.py into the gateway" phase.
 - "Open full dashboard" link target: `ctx.storage` key `dashboardUrl`
-  (default `http://10.88.1.208:8899`), e.g. in the app's devtools console:
+  (default `http://100.73.11.35:8899`), e.g. in the app's devtools console:
   `hermes.plugin.metrics-dashboard.dashboardUrl` — set via the plugin
   storage API or by editing localStorage directly.
 - Pane section collapse states persist in `ctx.storage` keys
-  `g1MetricsCollapsed`, `g1RolesCollapsed`, and `g1NotesCollapsed` (Notes
-  defaults to collapsed). The retired `routingCollapsed` key is read once
-  to seed `g1RolesCollapsed`.
+  `g1MetricsCollapsed`, `g1RolesCollapsed`, `g1NotesCollapsed` (Notes
+  defaults to collapsed), and `g1MoaCollapsed`. `g1LastSeenTs` stores the
+  newest api-record timestamp so idle copy can still say “last request 3h
+  ago” (`parseLastSeenTs` rejects non-finite / out-of-range values). The
+  retired `routingCollapsed` key is read once to seed
+  `g1RolesCollapsed`.
+
+## Motion in the desktop pane
+
+Disk plugins **can** animate. There is no motion library on the import map
+(`framer-motion` / `gsap` will not resolve). The supported paths:
+
+1. **CSS transitions on the plugin DOM** — Tailwind utilities
+   (`transition-colors`, `duration-200`) or inline `style` (`opacity`,
+   `transform`, `grid-template-rows`). This pane’s `Reveal` uses **inline
+   styles only**: stay mounted at `0fr` while closed, animate to `1fr` on
+   open, skip the first paint so a reload of a busy pane does not replay.
+   Unmounting on hide makes the next show a first paint and kills the enter.
+   Disk plugins are blob-loaded (no sidecar CSS). We do **not** inject
+   `<style>` into `document.head` — that leaks across unload/reload.
+2. **Bundled in-tree plugins** may add a `.css` import; disk plugins cannot.
+   `@keyframes` would require an inline `<style>` in the pane tree, which
+   this pane does not need.
+3. **SDK primitives that already move** — `Skeleton` (`animate-pulse`),
+   `GlyphSpinner` / `Loader`, `DecodeText` (scramble). Import from
+   `@hermes/plugin-sdk`.
+4. **`haptic(intent)`** — tactile, not visual. Intents include `open`,
+   `close`, `tap`, `success`. This pane fires `open`/`close` on quiet↔busy
+   (wrapped so a missing `web-haptics` bridge cannot crash the pane).
+
+Hermes sets `transition-duration: 0.01ms !important` under
+`prefers-reduced-motion: reduce` (macOS Reduce motion). Honor that; do not
+fight it. Do not depend on undocumented app keyframe classes
+(`thread-jump-in`, etc.) — they are not part of the plugin SDK.
 
 ## Uninstall
 

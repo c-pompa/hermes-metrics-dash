@@ -76,7 +76,9 @@ USAGE_MAP_FILE = HERMES_HOME / "metrics" / "usage-map.json"
 EXPERIMENT_FILE = HERMES_HOME / "metrics" / "active-experiment"
 CONFIG_FILE = HERMES_HOME / "config.yaml"
 
-DASH_URL = os.environ.get("METRICS_DASH_URL", "http://10.88.1.208:8899").rstrip("/")
+# Dashboard URL — override via METRICS_DASH_URL env. Default is the Tailscale
+# address (the mini's dashboard is loopback-only now).
+DASH_URL = os.environ.get("METRICS_DASH_URL", "http://100.73.11.35:8899").rstrip("/")
 HOST_LABEL = os.environ.get("METRICS_HOST_LABEL", socket.gethostname().split(".")[0])
 POLL_SECONDS = float(os.environ.get("METRICS_POLL_SECONDS", "2"))
 BATCH_MAX = 500

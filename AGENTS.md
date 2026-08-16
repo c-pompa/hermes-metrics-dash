@@ -1,7 +1,8 @@
 # Agent notes — hermes-metrics-dash
 
-Live per-request LLM metrics dashboard, served on the **mini at :8899**
-(http://10.88.1.208:8899). Stdlib-only Python (`app.py`) + vanilla JS in `static/`.
+Live per-request LLM metrics dashboard, served on the **mini at :8899** —
+loopback-only on the mini (security), reached over **Tailscale** at
+http://100.73.11.35:8899 (plain LAN is blocked). Stdlib-only Python (`app.py`) + vanilla JS in `static/`.
 
 ## Deploy
 
@@ -55,9 +56,11 @@ adapter over it.
   — it may run on the mini). Backend seam: `HttpBackend` → app.py HTTP;
   `LocalFileBackend` → `$HERMES_HOME/metrics/requests.jsonl` direct (the
   single-instance mode); `SqliteBackend` is a documented stub for the future
-  fold-in. Selection: `METRICS_BACKEND` env → `METRICS_DASH_URL` env →
-  loopback :8899 probe → LAN `http://10.88.1.208:8899` probe → local file
-  (when it exists) → failing HTTP (useful error). Probes are cached ~60s, so
+  fold-in. Selection: `METRICS_BACKEND` env → `METRICS_DASH_URL` env (the
+  pin for Tailscale/custom topologies) → loopback :8899 probe →
+  `REMOTE_BASE_URLS` probed in order (Tailscale then legacy LAN; override the
+  list via `METRICS_DASH_REMOTES`, comma-separated) → local file (when it
+  exists) → failing HTTP (useful error). Probes are cached ~60s, so
   topology changes (mini appears/disappears) flip sources within a minute.
   `findings()`/`usage_map()` are server-only — they raise in local-file mode.
 - `plugin/dashboard/plugin_api.py` mounts at `/api/plugins/metrics-dashboard/`
@@ -80,6 +83,15 @@ adapter over it.
   config anymore. Socket frames and poll responses share ONE merge/dedupe
   path (`mergePayload`); the 10s poll stays as fallback (OAuth remotes where
   `ctx.socket` is a no-op) and backs off to 60s once the socket is live.
+  Pulse helpers (`sparkBuckets`, `relAge`, `newestApiTs`, `hourBusy`,
+  `freshWithin`, `parseLastSeenTs`) live in a marked block in that file and are tested by
+  `tests/pulse-helpers.test.js` (extract + eval; Hermes blob-loads plugin.js
+  so a sibling module cannot be imported). Fleet helpers (`fleetKpis`,
+  `fleetTokenTotal`, `roleSharePct`, `fleetActiveRoles`, `fleetGroupByModel`)
+  use the same extract+eval pattern in `tests/fleet-helpers.test.js`. Validate plugin.js as ESM
+  (`node --input-type=module -e "import('file:///abs/plugin.js')"`) — not
+  `node --check` — then re-run `./install-plugin.sh` so the desktop app
+  loads the installed copy.
 - The Python half only loads when `metrics-dashboard` is in `plugins.enabled`
   in `config.yaml`; restart the desktop backend after changing that.
 

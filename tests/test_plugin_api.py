@@ -272,11 +272,11 @@ class PluginApiTest(unittest.TestCase):
         # to LocalFileBackend and says so in /health and /summary.
         import metrics_core
 
-        saved = (metrics_core.LOOPBACK_BASE_URL, metrics_core.LAN_BASE_URL)
+        saved = (metrics_core.LOOPBACK_BASE_URL, metrics_core.REMOTE_BASE_URLS)
         try:
             with tempfile.TemporaryDirectory() as tmpdir:
                 metrics_core.LOOPBACK_BASE_URL = closed_port_url()
-                metrics_core.LAN_BASE_URL = closed_port_url()
+                metrics_core.REMOTE_BASE_URLS = [closed_port_url()]
                 metrics_core._reset_base_url_cache()
                 os.environ.pop("METRICS_DASH_URL", None)
                 os.environ["HERMES_HOME"] = tmpdir
@@ -317,7 +317,7 @@ class PluginApiTest(unittest.TestCase):
                 self.assertFalse(resp.json()["available"])
                 self.assertIn("local-file", resp.json()["error"])
         finally:
-            metrics_core.LOOPBACK_BASE_URL, metrics_core.LAN_BASE_URL = saved
+            metrics_core.LOOPBACK_BASE_URL, metrics_core.REMOTE_BASE_URLS = saved
             metrics_core._reset_base_url_cache()
 
     # -- /router-view interop ---------------------------------------------------

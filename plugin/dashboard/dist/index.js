@@ -17,7 +17,7 @@
 
   const API = "/api/plugins/metrics-dashboard";
   const POLL_MS = 10000;
-  const FULL_DASHBOARD_URL = "http://10.88.1.208:8899";
+  const FULL_DASHBOARD_URL = "http://100.73.11.35:8899";
 
   // -------------------------------------------------------------------------
   // Pure helpers (no SDK/window dependencies — unit-tested under node).

@@ -4,7 +4,7 @@
 # Target machine: pomps-pc @ 10.88.1.235 (RTX 5080, LM Studio).
 # Do NOT install on homelab-pc @ 10.88.1.168 (different GPU box; no LMS).
 # SSH to .235 is not configured yet — run this on the Pomps desktop, or
-# download http://10.88.1.208:8899/static/pomps-metrics-forwarder.zip
+# download http://100.73.11.35:8899/static/pomps-metrics-forwarder.zip
 #
 # Usage (PowerShell as the LM Studio user on .235):
 #   cd C:\Users\<you>\hermes-metrics-dash
@@ -15,7 +15,7 @@ param(
   [switch]$Install,
   [switch]$Start,
   [switch]$Stop,
-  [string]$DashUrl = "http://10.88.1.208:8899",
+  [string]$DashUrl = "http://100.73.11.35:8899",
   [string]$HostLabel = "Pomps",
   # Flat zip layout puts this script next to forwarder.py; repo layout uses scripts/.
   [string]$RepoRoot = ""

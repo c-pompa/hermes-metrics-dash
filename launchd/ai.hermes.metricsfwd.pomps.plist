@@ -14,7 +14,7 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>METRICS_DASH_URL</key><string>http://10.88.1.208:8899</string>
+    <key>METRICS_DASH_URL</key><string>http://100.73.11.35:8899</string>
     <key>METRICS_HOST_LABEL</key><string>Pomps</string>
   </dict>
   <key>RunAtLoad</key><true/>

@@ -4,7 +4,7 @@ Live per-request LLM metrics for the Hermes homelab: tokens, duration, and
 tokens/sec for every request, grouped per conversation per agent/model —
 including subagents (delegate_task) and MoA proposer/aggregator calls.
 
-**Dashboard:** http://10.88.1.208:8899 (mini, LAN)
+**Dashboard:** http://100.73.11.35:8899 (mini, over Tailscale)
 
 Design specs and plans live in `docs/superpowers/`; the 2026-07-18 full-repo
 review (findings + prioritized fixes) is in `2026-07-18-dashboard-review.md`.
@@ -54,7 +54,7 @@ proven.
 
 ## Infra Benchmark
 
-Hash route: `http://10.88.1.208:8899/#/benchmark`
+Hash route: `http://100.73.11.35:8899/#/benchmark`
 
 Lean forever-retained LMS/Hermes/host samples (`benchmark_samples`) for comparing
 setups by **resource yield** (`t/s ÷ (resource_GB × parallel)`), grouped by usage

@@ -1,5 +1,68 @@
 # Changelog
 
+## 2026-08-16 — Roles view selector (orthogonal) + live pulse
+
+The Roles KPI strip is now a **group-by selector + independent active
+toggle** — two orthogonal dimensions instead of three mutually-exclusive
+modes. `N roles` / `N models` pick the roster lens (stacked role rows vs.
+grouped by resolved model id, busiest model first, with an active/total count
+per model); `N active` filters **either** lens down to roles with 24h
+traffic. Choice persists under `g1FleetGroup` / `g1FleetActive` (the retired
+single-mode `g1FleetView` key is cleared on load). `fleetActiveRoles` /
+`fleetGroupByModel` helpers are marked in `plugin.js` and covered by
+`tests/fleet-helpers.test.js`.
+
+Live pulse: status dots only **pulse** while a request landed within the last
+10s (`freshWithin`, decoupled from the hour-window `busy` that keeps the dot
+green). A 1s ticker re-renders the pane so the "last request …" age and the
+pulse keep advancing even when the socket is live and no new records push —
+an idle pane no longer freezes its age or pulses on stale data. `freshWithin`
+lives in the pulse-helpers block and is covered by `tests/pulse-helpers.test.js`.
+
+## 2026-08-13 — G1 pane organization + motion pass
+
+Organization: the Metrics section header carries the status dot (title is
+just "Metrics" — "last hour" now appears only in the sparkline caption);
+the `gateway · model · live/polling` line moved out of the section body to
+the footer, above shortened `reload config` / `dashboard ↗` actions that
+no longer wrap at 260px. Roles sort active-first by 24h requests; idle
+roles compress to one dot + name + model line. Notes dropped the boxed
+cards for the same border-bottom list idiom as model/role rows, with a
+2-line title clamp instead of one-line truncation.
+
+Motion: token-share bars ease width changes (400ms) instead of jumping on
+poll; status dots cross-fade color and pulse via the Web Animations API
+while live (no keyframes — inline-styles-only constraint holds); section
+chevrons rotate one ▸ glyph in sync with the Reveal instead of swapping
+glyphs; Reveal enter/exit is asymmetric (220ms ease-out in, 160ms ease-in
+out) so the MoA active↔idle swap no longer height-wobbles; role/note rows
+stagger in (25ms/row, capped) on section expand; KPI values use
+tabular-nums. All of it is skipped under `prefers-reduced-motion`.
+
+## 2026-08-13 — G1 Roles/Notes layout + fleet token-share bar
+
+Roles rows stack: role name on its own line, model id scrollable with a
+tooltip, 24h stats, then a token-share bar of `tokens_in` vs the fleet
+total (same 2–100% clamp as ModelRow). Notes cards are a kind/date meta
+row plus one content line. Fleet helpers (`fleetKpis`, `fleetTokenTotal`,
+`roleSharePct`) are marked in `plugin.js` and covered by
+`tests/fleet-helpers.test.js`.
+
+## 2026-08-12 — Pulse header on the desktop metrics pane
+
+The G1 pane’s “Metrics · last hour” block no longer shows three zero KPI
+tiles when the hour is quiet. Idle is a compact status line (dot + last-seen
+age). A busy hour fades in the three KPI tiles (requests / output tok /
+best t/s), a 1h request sparkline, and per-model share rows (~220ms), then
+fades them out when the hour is empty again. Reveal stays mounted while
+closed so idle→busy and section expand actually animate. `haptic('open'|
+'close')` fires on that edge. Section expand/collapse and the MoA
+active/idle swap use the same motion (`prefers-reduced-motion` skips it).
+Helpers: `tests/pulse-helpers.test.js` extracts the marked block from
+`plugin.js` (single source; no sibling copy, no `document.head` CSS inject).
+`g1LastSeenTs` is validated on read/write. Section toggles expose
+`aria-expanded`; closed Reveal is `aria-hidden`.
+
 ## 2026-08-02 — Push-based event delivery: plugin WS channel + Hermes outbound-webhook ingest
 
 Two halves of one theme — metrics reach the dashboard by push instead of

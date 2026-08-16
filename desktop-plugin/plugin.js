@@ -1,11 +1,13 @@
 /**
- * metrics-dashboard — Hermes desktop plugin (v0.3.0).
+ * metrics-dashboard — Hermes desktop plugin (v0.3.1).
  * Live LLM metrics: a statusbar chip with rolling tokens/sec + ONE merged
  * pane ("Option G1" single-column layout, see hermes-dashboard-mockups.html):
- * last-hour metrics, then the sibling model-router's Roles table and parsed
- * Notes as collapsible sections in the same column. When both plugins are
- * enabled the model-router desktop half suppresses its own pane (it probes
- * GET /api/plugins/model-router/interop/siblings), so this column is the
+ * Pulse header (Tiles+: idle compact; busy shows KPI tiles + sparkline +
+ * per-model rows, height animates on quiet↔busy), then the sibling
+ * model-router's Roles table and parsed Notes as collapsible sections in
+ * the same column. When both plugins are enabled the model-router desktop
+ * half suppresses its own pane (it probes GET
+ * /api/plugins/model-router/interop/siblings), so this column is the
  * shared one.
  *
  * Data now comes from this plugin's own backend namespace
@@ -22,9 +24,9 @@
  * restart the desktop app.
  *
  * ctx.storage keys this plugin reads:
- *   dashboardUrl       — where "open full dashboard" points
- *                        (default http://10.88.1.208:8899)
- *   g1MetricsCollapsed — '1' collapses the "Metrics · last hour" section
+ *   dashboardUrl       — where the footer's "dashboard ↗" action points
+ *                        (default http://100.73.11.35:8899)
+ *   g1MetricsCollapsed — '1' collapses the "Metrics" section
  *   g1RolesCollapsed   — '1' collapses the Roles section (migrates the old
  *                        routingCollapsed key: '1' there defaults Roles to
  *                        collapsed)
@@ -32,6 +34,14 @@
  *   g1MoaCollapsed     — tri-state: unset = auto (expanded while MoA is
  *                        active, collapsed when idle); once toggled, '1'/'0'
  *                        pin the MoA section collapsed/expanded
+ *   g1FleetGroup       — 'roles' | 'models': the Roles roster lens
+ *                        (default 'roles' = stacked role rows)
+ *   g1FleetActive      — '1' filters the Roles lens to 24h-active roles only
+ *   g1LastSeenTs       — unix seconds of the newest api record this pane has
+ *                        seen (survives idle hours so "last request" can
+ *                        still render). Untrusted plugin storage: validated
+ *                        on read and write by parseLastSeenTs (finite unix
+ *                        seconds, not in the far past/future).
  *
  * Live updates: a WebSocket to the backend's /events stream (ctx.socket)
  * pushes new records as they land; the 10s poll stays as the fallback for
@@ -41,18 +51,27 @@
  * Plain ESM, loaded uncompiled — jsx() calls only, no JSX syntax.
  */
 
-import { atom, cn, host, queryClient, Tip, useQuery, useValue } from '@hermes/plugin-sdk'
+import { atom, cn, haptic, host, queryClient, Tip, useQuery, useValue } from '@hermes/plugin-sdk'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'metrics-dashboard'
 const POLL_MS = 10_000 // poll cadence until a socket frame confirms live push
 const LIVE_POLL_MS = 60_000 // backed-off fallback cadence once the socket is live
 const WINDOW_S = 3600 // matches the /recent ?hours=1 window
+const SPARK_N = 12 // 5-minute buckets across WINDOW_S
+const REVEAL_MS = 220 // quiet↔busy + section expand/collapse (enter)
+const REVEAL_EXIT_MS = 160 // collapse/exit — faster than enter so swaps clear
+const BAR_MS = 400 // token-share bar width settle on poll refresh
+const FRESH_S = 10 // pulse window: a status dot pulses only while a request landed <= this many seconds ago
 const MAX_RECORDS = 500 // matches the /recent ?limit=500 cap
 const RECENT_KEY = [ID, 'recent']
 const ROUTER_VIEW_KEY = [ID, 'router-view']
 const MOA_KEY = [ID, 'moa-summary']
-const DEFAULT_DASHBOARD_URL = 'http://10.88.1.208:8899'
+// Last-resort fallback for the "dashboard ↗" link when neither the
+// storage['dashboardUrl'] override nor the backend-resolved /health base_url
+// is available. The real source is resolved by metrics_core (env → probe).
+const DEFAULT_DASHBOARD_URL = 'http://100.73.11.35:8899'
 
 // Semantic colors: the desktop theme is not guaranteed to define success/
 // error vars, so each var() carries a hex fallback (green/red/grey dots,
@@ -148,14 +167,239 @@ function summarize(data) {
     // KPI strip's "best t/s": the fastest per-model average in the window.
     bestTps: models.reduce(
       (best, m) => (m.tpsN ? Math.max(best, m.tpsSum / m.tpsN) : best), 0) || null,
+    newestTs: newestApiTs(records),
     models
   }
 }
 
 function fmt(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '0'
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
   return String(n)
+}
+
+// Pulse helpers live IN this file (not a sibling module). Hermes disk
+// plugins are blob-imported; relative `./pulse-helpers.js` does not resolve.
+// tests/pulse-helpers.test.js extracts this marked block and evals it so
+// there is one source of truth and no window.* export.
+/* pulse-helpers-start */
+function sparkBuckets(records, now, opts) {
+  const nRaw = opts && opts.n != null ? opts.n : SPARK_N
+  const n = Number.isFinite(nRaw) && nRaw >= 1 ? Math.floor(nRaw) : SPARK_N
+  const wRaw = opts && opts.windowS != null ? opts.windowS : WINDOW_S
+  if (!(wRaw > 0) || !Number.isFinite(wRaw) || !Number.isFinite(now)) {
+    return new Array(n).fill(0)
+  }
+  const windowS = wRaw
+  const buckets = new Array(n).fill(0)
+  const width = windowS / n
+  const start = now - windowS
+  for (const r of records || []) {
+    if (r.kind && r.kind !== 'api') continue
+    const ts = r.ts
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) continue
+    if (ts < start) continue
+    let i = Math.floor((ts - start) / width)
+    if (i < 0) i = 0
+    if (i >= n) i = n - 1
+    buckets[i] += 1
+  }
+  return buckets
+}
+
+function relAge(ts, now) {
+  if (ts == null || ts <= 0) return null
+  if (!Number.isFinite(ts) || !Number.isFinite(now)) return null
+  const s = Math.max(0, now - ts)
+  if (s < 45) return 'just now'
+  if (s < 90) return '1m ago'
+  if (s < 3600) return `${Math.round(s / 60)}m ago`
+  if (s < 5400) return '1h ago'
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`
+  const d = Math.round(s / 86400)
+  return d === 1 ? '1d ago' : `${d}d ago`
+}
+
+function newestApiTs(records) {
+  let newest = 0
+  for (const r of records || []) {
+    if (r.kind && r.kind !== 'api') continue
+    const ts = r.ts
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > newest) newest = ts
+  }
+  return newest || null
+}
+
+function hourBusy(summary) {
+  return !!(summary && summary.requests > 0)
+}
+
+// Recency gate for the pulse: true only while `ts` is within `windowS`
+// seconds of `now` (and not in the future). Decoupled from hourBusy — an
+// hour-window "busy" keeps the dot green, but it only PULSES while a request
+// is fresh. Future timestamps (clock skew) and non-finite inputs are not
+// fresh. windowS defaults to 10.
+function freshWithin(ts, now, windowS) {
+  if (ts == null || ts <= 0) return false
+  if (!Number.isFinite(ts) || !Number.isFinite(now)) return false
+  const win = Number.isFinite(windowS) && windowS > 0 ? windowS : 10
+  const age = now - ts
+  return age >= 0 && age <= win
+}
+
+// ctx.storage is renderer-local and attacker-writable via devtools. Accept
+// only finite integer unix seconds after ~2001-09-09 (1e9) and not more
+// than one hour ahead of `now` (clock skew). Anything else → 0 (idle copy
+// falls back to "no requests this hour").
+function parseLastSeenTs(raw, now) {
+  const n = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(n) || n !== Math.trunc(n)) return 0
+  const clock = typeof now === 'number' && Number.isFinite(now) ? now : Date.now() / 1000
+  if (n <= 1e9 || n > clock + 3600) return 0
+  return n
+}
+/* pulse-helpers-end */
+
+function reduceMotion() {
+  return typeof matchMedia === 'function' &&
+    matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+// web-haptics is absent on some remotes / browser shells; never let a
+// missing bridge take down the pane.
+function safeHaptic(intent) {
+  try {
+    haptic(intent)
+  } catch {
+    /* ignore */
+  }
+}
+
+// Height + fade for quiet↔busy and section expand/collapse.
+//
+// Stay mounted while closed: unmounting on hide made the next show a first
+// paint, which skipped the enter (idle→busy and section expand never moved).
+// First paint still matches `show` so a reload of a busy pane does not replay.
+//
+// Motion is inline styles only. Disk plugins are blob-loaded (no sidecar CSS).
+// Injecting <style> into document.head would leak across plugin unload/reload
+// and is the wrong layer when the same values already live on the node.
+// Honor prefers-reduced-motion here: Hermes also zeros transition-duration
+// globally, but we must not depend on that remaining true.
+function Reveal({ show, children }) {
+  const skip = useRef(true)
+  const [open, setOpen] = useState(!!show)
+  const reduce = reduceMotion()
+  // Asymmetric timing: enter eases out over REVEAL_MS, exit is shorter with
+  // ease-in. Where two Reveals swap (MoA active↔idle), the outgoing block is
+  // mostly gone before the incoming one grows, instead of both fighting for
+  // height at the same rate.
+  const dur = reduce ? '0ms' : `${open ? REVEAL_MS : REVEAL_EXIT_MS}ms`
+  const ease = open ? 'ease-out' : 'ease-in'
+
+  useLayoutEffect(() => {
+    if (skip.current) {
+      skip.current = false
+      setOpen(!!show)
+      return
+    }
+    if (!show) {
+      setOpen(false)
+      return
+    }
+    let cancelled = false
+    const id = requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (!cancelled) setOpen(true)
+      })
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(id)
+    }
+  }, [show])
+
+  return jsx('div', {
+    'data-open': open ? '1' : '0',
+    'aria-hidden': open ? undefined : true,
+    style: {
+      display: 'grid',
+      gridTemplateRows: open ? '1fr' : '0fr',
+      transition: `grid-template-rows ${dur} ${ease}`
+    },
+    children: jsx('div', {
+      style: { overflow: 'hidden', minHeight: 0 },
+      children: jsx('div', {
+        style: {
+          opacity: open ? 1 : 0,
+          transform: open ? 'translateY(0)' : 'translateY(8px)',
+          transition: `opacity ${reduce ? '0ms' : open ? '180ms' : '120ms'} ${ease}, transform ${dur} ${ease}`
+        },
+        children
+      })
+    })
+  })
+}
+
+// Colored status dot. Background cross-fades instead of snapping when the
+// state flips; `pulse` runs a slow opacity loop while live. @keyframes are
+// off-limits here (inline styles only — see Reveal), so the pulse rides the
+// Web Animations API, guarded: a shell without el.animate or a
+// prefers-reduced-motion user just gets a steady dot.
+function StatusDot({ color, pulse, className }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!pulse || !el || typeof el.animate !== 'function' || reduceMotion()) return
+    const anim = el.animate(
+      [{ opacity: 1 }, { opacity: 0.35 }, { opacity: 1 }],
+      { duration: 2000, iterations: Infinity, easing: 'ease-in-out' }
+    )
+    return () => anim.cancel()
+  }, [pulse])
+  return jsx('span', {
+    ref,
+    className,
+    style: { background: color, transition: 'background 300ms ease-out' }
+  })
+}
+
+// Per-row stagger for lists inside a Section's Reveal. Rows stay mounted, so
+// on expand each fades/slides in with a small per-index delay (capped so a
+// long list does not feel slow). Collapse zeroes the delay — the parent
+// Reveal is already clipping; rows just reset for the next enter. First
+// paint renders the final styles, so a reload never replays the enter.
+function staggerStyle(show, index) {
+  if (reduceMotion()) return null
+  const delay = show ? Math.min(index, 5) * 25 : 0
+  return {
+    opacity: show ? 1 : 0,
+    transform: show ? 'translateY(0)' : 'translateY(4px)',
+    transition: `opacity 180ms ease-out ${delay}ms, transform 180ms ease-out ${delay}ms`
+  }
+}
+
+function Sparkline({ values }) {
+  const w = 228
+  const h = 28
+  const max = Math.max(1, ...values)
+  const step = values.length > 1 ? w / (values.length - 1) : w
+  const pts = values
+    .map((v, i) => `${i * step},${(h - 3 - (v / max) * (h - 8)).toFixed(1)}`)
+    .join(' ')
+  return jsx('svg', {
+    className: 'h-7 w-full',
+    viewBox: `0 0 ${w} ${h}`,
+    preserveAspectRatio: 'none',
+    'aria-hidden': true,
+    children: jsx('polyline', {
+      points: pts,
+      fill: 'none',
+      stroke: 'var(--ui-accent, currentColor)',
+      strokeWidth: '1.5'
+    })
+  })
 }
 
 // A /recent response can be a 200 with available:false (mini unreachable) —
@@ -195,6 +439,72 @@ function notesOf(data) {
 function shortRole(name) {
   return String(name).replace(/^hermes\//, '')
 }
+
+// Fleet-level helpers for the Roles section (Variant C).
+// These compute aggregate stats from the router status + usage data.
+/* fleet-helpers-start */
+function fleetKpis(roles, usageRoles) {
+  const entries = roles || {}
+  const total = Object.keys(entries).length
+  let active = 0
+  let models = new Set()
+  for (const [name, spec] of Object.entries(entries)) {
+    const stats = usageRoles?.[name] ?? null
+    if (!stats) continue
+    const resolved = spec?.resolved ?? null
+    if (!resolved) continue
+    // A role is "active" when it has requests in the 24h window.
+    if (stats.requests > 0) active++
+    if (spec.resolved) models.add(spec.resolved.split('/').pop())
+  }
+  return { total, active, modelCount: models.size }
+}
+
+// Sum of tokens_in across every role in the 24h usage map. RoleRow share
+// bars are this role's tokens_in / fleet total (same idea as ModelRow).
+function fleetTokenTotal(usageRoles) {
+  let n = 0
+  for (const stats of Object.values(usageRoles || {})) {
+    const t = Number(stats && stats.tokens_in)
+    if (Number.isFinite(t) && t > 0) n += t
+  }
+  return n
+}
+
+function roleSharePct(tokensIn, totalTokens) {
+  const t = Number(tokensIn) || 0
+  const tot = Number(totalTokens) || 0
+  if (tot <= 0 || t <= 0) return 0
+  return Math.min(100, Math.max(2, Math.round((100 * t) / tot)))
+}
+
+// Active (busy) role names — those with requests in the 24h usage window.
+// The active-only toggle filters the roster to exactly these n roles.
+function fleetActiveRoles(roles, usageRoles) {
+  if (!roles) return []
+  return Object.keys(roles).filter(name => {
+    const stats = usageRoles?.[name] ?? null
+    return !!(stats && stats.requests > 0)
+  })
+}
+
+// Group the role roster by distinct resolved model id, for the "models"
+// group lens. Each bucket: { model, roles: [{ name, spec, stats }] }. Roles
+// without a resolved model land in the catch-all slice keyed by null. Buckets
+// are ordered by total 24h requests (busiest model first).
+function fleetGroupByModel(roles, usageRoles) {
+  const buckets = new Map()
+  for (const [name, spec] of Object.entries(roles || {})) {
+    const model = spec?.resolved ?? null
+    if (!buckets.has(model)) buckets.set(model, [])
+    buckets.get(model).push({ name, spec, stats: usageRoles?.[name] ?? null })
+  }
+  const reqs = (arr) => arr.reduce((n, r) => n + (r.stats?.requests ?? 0), 0)
+  return Array.from(buckets.entries())
+    .map(([model, roles]) => ({ model, roles }))
+    .sort((a, b) => reqs(b.roles) - reqs(a.roles))
+}
+/* fleet-helpers-end */
 
 // Normalize one note entry to { kind, date, title, summary, details }.
 // details is a string or an array of strings (or null). Raw JSON strings
@@ -247,10 +557,40 @@ export default {
     // idle). Once the user toggles, '1'/'0' persist and pin the state.
     const storedMoaCollapsed = storage.get('g1MoaCollapsed', '')
     const g1MoaCollapsed = atom(storedMoaCollapsed === '' ? null : storedMoaCollapsed === '1')
+    const g1LastSeenTs = atom(parseLastSeenTs(storage.get('g1LastSeenTs', '0')))
+    // Roles view state — two orthogonal dimensions. Group-by picks the
+    // roster lens ('roles' = stacked RoleRow roster, 'models' = grouped by
+    // resolved model); the active toggle filters EITHER lens down to roles
+    // with 24h traffic. Persisted so a reload keeps the user's choice. The
+    // retired single-mode g1FleetView key (FleetView v1) is cleared on load.
+    const g1FleetGroup = atom(storage.get('g1FleetGroup', 'roles') === 'models' ? 'models' : 'roles')
+    const g1FleetActive = atom(storage.get('g1FleetActive', '0') === '1')
+    storage.remove('g1FleetView')
+
+    // Resolved metrics-source base URL from the backend's /health, so the
+    // footer "dashboard ↗" link follows whatever source the backend resolved
+    // (env → probe → …) instead of a hardcoded default. An explicit
+    // storage['dashboardUrl'] still wins. Refreshed lazily + on a slow timer
+    // so a topology change (mini appears/disappears) is reflected within a
+    // few minutes.
+    const dashboardBaseUrl = atom('')
+
+    function refreshDashboardUrl() {
+      ctx.rest('/health')
+        .then(h => {
+          if (h && h.available && h.base_url) dashboardBaseUrl.set(h.base_url)
+        })
+        .catch(() => { /* keep the last known value / fall back */ })
+    }
 
     function dashboardUrl() {
-      return storage.get('dashboardUrl', DEFAULT_DASHBOARD_URL)
+      return storage.get('dashboardUrl', '') || dashboardBaseUrl.get() || DEFAULT_DASHBOARD_URL
     }
+
+    refreshDashboardUrl()
+    // SDK has no top-level teardown hook (ctx exposes register/socket disposers
+    // only), so the periodic URL refresh simply idles for the plugin's lifetime.
+    setInterval(refreshDashboardUrl, 5 * 60 * 1000)
 
     function fetchRecent() {
       // Full-window replace — the poll is authoritative for what aged out.
@@ -310,11 +650,9 @@ export default {
       queryClient.setQueryData(RECENT_KEY, prev => mergePayload(prev, data))
     }
 
-    const closeSocket = ctx.socket('/events', onEventsFrame)
-    ctx.onDispose(() => {
-      closeSocket()
-      socketLive.set(false)
-    })
+    // ctx.socket returns a disposer; the SDK has no top-level teardown hook, so
+    // the socket lives for the plugin's lifetime (the backend reclaims it).
+    ctx.socket('/events', onEventsFrame)
 
     function MetricsChip() {
       const live = useValue(socketLive)
@@ -364,16 +702,29 @@ export default {
           jsxs('button', {
             className: 'flex w-full items-center gap-1 text-left font-medium hover:text-foreground',
             type: 'button',
+            'aria-expanded': !collapsed,
             onClick: onToggle,
             children: [
+              // One glyph rotating in sync with the Reveal below it, instead
+              // of a ▸/▾ character swap — header and body move as one gesture.
               jsx('span', {
                 className: 'text-(--ui-text-quaternary)',
-                children: collapsed ? '▸' : '▾'
+                style: {
+                  display: 'inline-block',
+                  transform: collapsed ? 'rotate(0deg)' : 'rotate(90deg)',
+                  transition: reduceMotion()
+                    ? undefined
+                    : `transform ${collapsed ? REVEAL_EXIT_MS : REVEAL_MS}ms ${collapsed ? 'ease-in' : 'ease-out'}`
+                },
+                children: '▸'
               }),
               jsx('span', { children: title })
             ]
           }),
-          !collapsed && jsx('div', { className: 'mt-1 flex flex-col gap-1', children })
+          jsx(Reveal, {
+            show: !collapsed,
+            children: jsx('div', { className: 'mt-1 flex flex-col gap-1', children })
+          })
         ]
       })
     }
@@ -382,7 +733,8 @@ export default {
       return jsxs('div', {
         className: 'flex-1 rounded border border-(--ui-stroke-secondary) px-2 py-1',
         children: [
-          jsx('div', { className: 'text-sm font-medium', children: value }),
+          // tabular-nums so a 9→10 tick on poll does not shimmer the layout.
+          jsx('div', { className: 'text-sm font-medium tabular-nums', children: value }),
           jsx('div', {
             className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
             children: label
@@ -411,102 +763,205 @@ export default {
               })
             ]
           }),
-          // Token-share bar under the model name (G1 mockup).
+          // Token-share bar under the model name (G1 mockup). Width settles
+          // instead of teleporting when a poll shifts the shares.
           jsx('div', {
             className: 'mt-0.5 h-1 overflow-hidden rounded bg-(--ui-stroke-secondary)',
             children: jsx('div', {
               className: 'h-full rounded bg-(--ui-accent)',
-              style: { width: `${share}%` }
+              style: {
+                width: `${share}%`,
+                transition: reduceMotion() ? undefined : `width ${BAR_MS}ms ease-out`
+              }
             })
           })
         ]
       })
     }
 
-    // One role row: status dot + short name (+ strict badge) on the left,
-    // resolved model (truncated, full id in the Tip) or a red "no live
-    // model" on the right, 24h usage stats on a second line.
-    function RoleRow({ name, spec, stats }) {
+    // One role row. Active roles (24h requests > 0) get the stacked layout:
+    // dot + short name (+ strict badge), scrollable model id, stats line,
+    // fleet token-share bar. Idle roles compress to a single dot + name +
+    // model line — there is nothing to report, so three quiet roles should
+    // not weigh what `main` at 174 req does. `show`/`index` drive the
+    // staggered enter when the Roles section expands.
+    function RoleRow({ name, spec, stats, totalTokens, show, index, pulse }) {
       const resolved = spec?.resolved ?? null
       const busy = !!(stats && stats.requests > 0)
       const dotColor = !resolved ? DOT_DOWN : busy ? DOT_LIVE : 'var(--ui-text-quaternary)'
-      return jsxs('div', {
-        className: 'border-b border-(--ui-stroke-secondary) py-1 last:border-0',
-        children: [
-          jsxs('div', {
-            className: 'flex items-baseline justify-between gap-2',
-            children: [
-              jsxs('span', {
-                className: 'flex min-w-0 items-center gap-1.5',
-                children: [
-                  jsx('span', {
-                    className: 'h-1.5 w-1.5 shrink-0 rounded-full',
-                    style: { background: dotColor }
-                  }),
-                  jsx('span', { className: 'truncate text-xs', children: shortRole(name) }),
-                  spec?.strict
-                    ? jsx('span', {
-                        className: 'shrink-0 rounded border border-(--ui-stroke-secondary) px-0.5 text-[0.625rem] text-(--ui-text-quaternary)',
-                        children: 'strict'
-                      })
-                    : null
-                ]
-              }),
-              resolved
-                ? jsx(Tip, {
+      const share = roleSharePct(stats?.tokens_in, totalTokens)
+      const strictBadge = spec?.strict
+        ? jsx('span', {
+            className: 'shrink-0 rounded border border-(--ui-stroke-secondary) px-0.5 text-[0.625rem] text-(--ui-text-quaternary)',
+            children: 'strict'
+          })
+        : null
+
+      if (!busy) {
+        return jsxs('div', {
+          className: 'flex items-center gap-1.5 border-b border-(--ui-stroke-secondary) py-1 last:border-0',
+          style: staggerStyle(show, index),
+          children: [
+            jsx(StatusDot, { color: dotColor, className: 'h-1.5 w-1.5 shrink-0 rounded-full' }),
+            jsx('span', { className: 'shrink-0 text-xs font-medium', children: shortRole(name) }),
+            strictBadge,
+            resolved
+              ? jsx('span', {
+                  className: 'min-w-0 flex-1 overflow-hidden',
+                  children: jsx(Tip, {
                     label: resolved,
                     children: jsx('span', {
-                      className: 'max-w-[55%] shrink-0 truncate font-mono text-xs text-(--ui-text-secondary)',
+                      className: 'block truncate font-mono text-[0.6875rem] text-(--ui-text-quaternary)',
                       children: resolved
                     })
                   })
-                : jsx('span', {
-                    className: 'shrink-0 text-xs',
-                    style: { color: TEXT_ERROR },
-                    children: 'no live model'
-                  })
+                })
+              : jsx('span', {
+                  className: 'shrink-0 text-xs',
+                  style: { color: TEXT_ERROR },
+                  children: 'no live model'
+                })
+          ]
+        })
+      }
+
+      return jsxs('div', {
+        className: 'border-b border-(--ui-stroke-secondary) py-1 last:border-0',
+        style: staggerStyle(show, index),
+        children: [
+          jsxs('div', {
+            className: 'flex items-center gap-1.5',
+            children: [
+              jsx(StatusDot, {
+                color: dotColor,
+                pulse: pulse,
+                className: 'h-1.5 w-1.5 shrink-0 rounded-full'
+              }),
+              // Role name gets the full line — never fights a model id beside it.
+              jsx('span', { className: 'truncate text-xs font-medium', children: shortRole(name) }),
+              strictBadge
             ]
           }),
+          // Model id on its own scrollable line below the role name: on a 260px
+          // pane a long id truncates uselessly inline, so let it scroll to view
+          // the full name (hover also shows it in a Tip).
+          resolved
+            ? jsx(Tip, {
+                label: resolved,
+                children: jsx('div', {
+                  className: 'mt-0.5 overflow-x-auto whitespace-nowrap font-mono text-[0.6875rem] text-(--ui-text-secondary)',
+                  style: { scrollbarWidth: 'none' },
+                  children: resolved
+                })
+              })
+            : jsx('div', {
+                className: 'mt-0.5 text-xs',
+                style: { color: TEXT_ERROR },
+                children: 'no live model'
+              }),
           stats
+            ? jsxs('div', {
+                className: 'mt-0.5 flex items-center gap-2 text-[0.6875rem] text-(--ui-text-tertiary)',
+                children: [
+                  `${stats.requests ?? 0} req · ${stats.errors ?? 0} err`,
+                  jsx('span', {
+                    className: 'shrink-0 font-mono',
+                    children: `p95 ${stats.p95_s != null ? `${stats.p95_s.toFixed(1)}s` : '—'}`
+                  })
+                ]
+              })
+            : null,
+          // Token-share bar: this role's tokens_in vs the fleet total.
+          stats && resolved && share > 0
             ? jsx('div', {
-                className: 'text-[0.6875rem] text-(--ui-text-tertiary)',
-                children: `${fmt(stats.requests ?? 0)} req · ${stats.errors ?? 0} err · ` +
-                  `${fmt((stats.tokens_in ?? 0) + (stats.tokens_out ?? 0))} tok · ` +
-                  `p95 ${stats.p95_s != null ? `${stats.p95_s.toFixed(1)}s` : '—'}`
+                className: 'mt-0.5 h-1 overflow-hidden rounded bg-(--ui-stroke-secondary)',
+                children: jsx('div', {
+                  className: 'h-full rounded bg-(--ui-accent)',
+                  style: {
+                    width: `${share}%`,
+                    transition: reduceMotion() ? undefined : `width ${BAR_MS}ms ease-out`
+                  }
+                })
               })
             : null
         ]
       })
     }
 
-    function NoteCard({ note }) {
+    // Reduce a note's ts/date to a YYYY-MM-DD day key so a day separator
+    // fires on a real calendar boundary, not on each per-run timestamp.
+    // Handles unix seconds (number or string), ISO strings, and date-only.
+    function noteDayKey(d) {
+      if (d == null || d === '') return null
+      const s = String(d).trim()
+      if (!s) return null
+      // YYYY-MM-DD already localized to the day.
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s
+      const t = Number(s)
+      // Unix seconds (number form) — UTC day is fine for coarse grouping.
+      if (Number.isFinite(t) && t > 1e9 && t < 1e13) {
+        return new Date(t * 1000).toISOString().slice(0, 10)
+      }
+      // Bare numerics / anything JS would misread as a year (e.g. "0" -> 2000)
+      // must NOT hit new Date. Require an explicit date-ish structure.
+      if (!/[-/:.T ]/.test(s) && !/[a-z]/i.test(s)) return null
+      const dt = new Date(s)
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString().slice(0, 10)
+      return s // fall back to the raw string; mismatch just trips a separator
+    }
+
+    // 2-line clamp for note titles: a bordered pane at 260px truncating to
+    // one line ("hauhaucs-aggressive retired from t…") says nothing; two
+    // lines usually carry the whole point. Inline style because clamp needs
+    // the -webkit-box trio together.
+    const NOTE_CLAMP = {
+      display: '-webkit-box',
+      WebkitLineClamp: 2,
+      WebkitBoxOrient: 'vertical',
+      overflow: 'hidden'
+    }
+
+    function NoteCard({ note, prevDate, show, index }) {
       const n = parseNote(note)
+      // Date group header: show a day separator only when this note's day
+      // differs from the note above it. Both sides are day-normalized so
+      // back-to-back runs on the same day stay in one visual group.
+      const day = noteDayKey(n.date)
+      const isNewGroup = day && prevDate != null && day !== noteDayKey(prevDate)
+      // List row, not a boxed card — same border-bottom idiom as the model
+      // and role rows, so the pane keeps one container language for lists
+      // and borders stay reserved for KPI tiles.
       return jsxs('div', {
-        className: 'rounded border border-(--ui-stroke-secondary) p-2',
+        className: cn(
+          'border-b border-(--ui-stroke-secondary) py-1 last:border-0',
+          isNewGroup && 'mt-2 first:mt-0'
+        ),
+        style: staggerStyle(show, index),
         children: [
-          jsx('div', {
-            className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
-            children: [n.kind, n.date].filter(Boolean).join(' · ')
+          jsxs('div', {
+            className: 'flex items-baseline gap-1.5',
+            children: [
+              n.kind
+                ? jsx('span', {
+                    className: 'shrink-0 rounded bg-(--ui-stroke-secondary/60) px-1 text-[0.625rem] text-(--ui-text-quaternary)',
+                    children: n.kind
+                  })
+                : null,
+              n.date
+                ? jsx('span', {
+                    className: 'shrink-0 text-[0.625rem] tabular-nums text-(--ui-text-quaternary)',
+                    children: n.date
+                  })
+                : null
+            ]
           }),
+          // The one content field: title when present, else the summary. A
+          // note rarely needs both in a 260px pane — one clamped field keeps
+          // a 7-note changelog glanceable instead of a wall.
           n.title
-            ? jsx('div', { className: 'mt-0.5 text-xs font-medium', children: n.title })
-            : null,
-          n.summary
-            ? jsx('div', {
-                className: 'mt-0.5 text-xs text-(--ui-text-secondary)',
-                children: n.summary
-              })
-            : null,
-          Array.isArray(n.details) && n.details.length > 0
-            ? jsx('ul', {
-                className: 'mt-0.5 list-disc pl-4 text-xs text-(--ui-text-tertiary)',
-                children: n.details.map((d, i) => jsx('li', { children: String(d) }, i))
-              })
-            : n.details
-              ? jsx('div', {
-                  className: 'mt-0.5 text-xs text-(--ui-text-tertiary)',
-                  children: n.details
-                })
+            ? jsx('div', { className: 'mt-0.5 text-xs font-medium', style: NOTE_CLAMP, children: n.title })
+            : n.summary
+              ? jsx('div', { className: 'mt-0.5 text-xs text-(--ui-text-secondary)', style: NOTE_CLAMP, children: n.summary })
               : null
         ]
       })
@@ -585,6 +1040,132 @@ export default {
       })
     }
 
+    // Fleet KPI strip = GROUP-BY selector (roles left / models right on one
+    // full-width row) + an independent ACTIVE filter toggle on its own line
+    // below. The toggle filters whichever lens is selected down to roles with
+    // 24h traffic. Chips still carry the KPI counts; the strip dims while
+    // idle with no lens/filter engaged.
+    function FleetView({ kpis, group, activeOnly, onGroup, onToggleActive, busy }) {
+      if (!kpis || kpis.total === 0) return null
+      const groups = [
+        { key: 'roles', label: `${kpis.total} roles` },
+        { key: 'models', label: `${kpis.modelCount} models` }
+      ]
+      const groupCls = (g) => cn(
+        'rounded border px-1.5 py-0.5 text-[0.6875rem] transition-colors',
+        group === g.key
+          ? 'border-(--ui-accent) bg-(--ui-accent/10) text-(--ui-accent)'
+          : 'border-(--ui-stroke-secondary) hover:text-foreground'
+      )
+      // The active toggle: engaged is a solid green pill (unmistakably on);
+      // off is a green-tinted outline when there is traffic to filter, dim
+      // grey when nothing is active. Colors are inline styles with hex
+      // fallbacks, NOT Tailwind --ui-success classes — the desktop theme does
+      // not guarantee a --ui-success var (same reason DOT_LIVE carries #30a46c).
+      const activeCls = 'rounded border px-1.5 py-0.5 text-[0.6875rem] font-medium transition-colors'
+      const activeStyle = activeOnly
+        ? { background: 'var(--ui-success, #30a46c)', color: '#ffffff', borderColor: 'var(--ui-success, #30a46c)' }
+        : kpis.active > 0
+          ? { color: 'var(--ui-success, #30a46c)', borderColor: 'rgba(48, 164, 108, 0.4)' }
+          : { color: 'var(--ui-text-quaternary, #8a8f98)' }
+      return jsxs('div', {
+        className: cn('mb-1 flex flex-col gap-1', !busy && group === 'roles' && !activeOnly && 'opacity-75'),
+        children: [
+          jsxs('div', {
+            className: 'flex items-center justify-between',
+            children: groups.map(g =>
+              jsx('button', {
+                type: 'button',
+                key: g.key,
+                'aria-pressed': group === g.key,
+                className: groupCls(g),
+                onClick: () => onGroup(g.key),
+                children: g.label
+              }))
+          }),
+          jsx('button', {
+            type: 'button',
+            'aria-pressed': activeOnly,
+            className: activeCls,
+            style: activeStyle,
+            onClick: onToggleActive,
+            children: `${kpis.active} active`
+          })
+        ]
+      })
+    }
+
+    // Role line nested under a model group (the "models" lens): a dimmer
+    // dot + name row, so the model header carries the weight and the roles
+    // read as leaves beneath it.
+    function ModelRoleRow({ name, spec, show, index }) {
+      const resolved = spec?.resolved ?? null
+      const busy = !!(spec && spec.requests > 0)
+      const dotColor = !resolved ? DOT_DOWN : busy ? DOT_LIVE : 'var(--ui-text-quaternary)'
+      return jsxs('div', {
+        className: 'flex items-center gap-1.5 border-b border-(--ui-stroke-secondary) py-0.5 last:border-0',
+        style: staggerStyle(show, index),
+        children: [
+          jsx(StatusDot, { color: dotColor, className: 'h-1 w-1 shrink-0 rounded-full' }),
+          jsx('span', { className: 'truncate text-xs text-(--ui-text-tertiary)', children: shortRole(name) }),
+          spec?.strict
+            ? jsx('span', {
+                className: 'shrink-0 rounded border border-(--ui-stroke-secondary) px-0.5 text-[0.625rem] text-(--ui-text-quaternary)',
+                children: 'strict'
+              })
+            : null
+        ]
+      })
+    }
+
+    // One model group in the "models" lens: header (full scrollable
+    // model id + role count + active count) with the resolved roles nested,
+    // or a "no live model" header for unresolved roles. Buckets come from
+    // fleetGroupByModel, busiest first.
+    function ModelGroupRow({ group, show, index }) {
+      const { model } = group
+      const roles = group.roles
+      const activeCount = roles.filter(r => (r.stats?.requests ?? 0) > 0).length
+      return jsx('div', {
+        className: 'border-b border-(--ui-stroke-secondary) py-1 last:border-0',
+        children: [
+          jsxs('div', {
+            className: 'flex items-center gap-1',
+            children: [
+              model
+                ? jsx(Tip, {
+                    label: model,
+                    children: jsx('div', {
+                      className: 'min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[0.6875rem] text-(--ui-text-secondary)',
+                      style: { scrollbarWidth: 'none' },
+                      children: model
+                    })
+                  })
+                : jsx('span', {
+                    className: 'text-xs text-(--ui-text-quaternary)',
+                    children: 'no live model'
+                  }),
+              jsx('span', {
+                className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)',
+                children: `${activeCount}/${roles.length}`
+              })
+            ]
+          }),
+          jsx('div', {
+            className: 'mt-0.5',
+            children: roles.map((r, i) =>
+              jsx(ModelRoleRow, {
+                name: r.name,
+                spec: r.spec,
+                show,
+                index: index * 10 + i,
+                key: r.name
+              }))
+          })
+        ]
+      })
+    }
+
     function MetricsPane() {
       const gateway = useValue(host.state.gateway)
       const model = useValue(host.state.model)
@@ -593,6 +1174,9 @@ export default {
       const rolesCollapsed = useValue(g1RolesCollapsed)
       const notesCollapsed = useValue(g1NotesCollapsed)
       const moaStoredCollapsed = useValue(g1MoaCollapsed)
+      const lastSeen = useValue(g1LastSeenTs)
+      const fleetGroup = useValue(g1FleetGroup)
+      const fleetActive = useValue(g1FleetActive)
       const { data, isError, error } = useQuery({
         queryKey: RECENT_KEY,
         queryFn: fetchRecent,
@@ -612,11 +1196,35 @@ export default {
         retry: false
       })
 
+      // 1s ticker: forces a re-render so `nowSec` (and the age label + pulse
+      // derived from it) keep advancing even when no poll frame or socket
+      // push arrives. Without it an idle pane freezes its "last request Xm
+      // ago" and its dot keeps pulsing on stale data.
+      const [, setTick] = useState(0)
+      useEffect(() => {
+        const id = setInterval(() => setTick(t => t + 1), 1000)
+        return () => clearInterval(id)
+      }, [])
+
       const down = isDown(data, isError)
       const s = !down && data ? summarize(data) : null
+      const busy = hourBusy(s)
+      const nowSec = Date.now() / 1000
+      const lastLabel = relAge(s?.newestTs || lastSeen, nowSec)
+      // Pulse only while a request is fresh (<= FRESH_S ago), decoupled from
+      // the hour-window `busy`: the dot stays green for the whole hour but
+      // stops pulsing ~10s after the newest request.
+      const activeNow = !down && freshWithin(s?.newestTs, nowSec, FRESH_S)
       const rv = routerSections(routerView.data)
       const usageRoles = rv.usage?.roles ?? {}
+      const fleetTokens = fleetTokenTotal(usageRoles)
       const noteList = notesOf(rv.notes)
+      const roster = rv.status?.roles ?? {}
+      // Active-only filter: reuse fleetActiveRoles, then rebuild the roster
+      // object so BOTH the stacked and the grouped lens see the same slice.
+      const visibleRoles = fleetActive
+        ? Object.fromEntries(fleetActiveRoles(roster, usageRoles).map(n => [n, roster[n]]))
+        : roster
 
       const moa = moaQuery.data ?? null
       const moaDown = moaQuery.isError || (moa != null && moa.error != null)
@@ -624,10 +1232,41 @@ export default {
       // Auto default: expanded while MoA is active, collapsed when idle.
       const moaCollapsed = moaStoredCollapsed == null ? !moaActive : moaStoredCollapsed
 
+      useEffect(() => {
+        const ts = parseLastSeenTs(s?.newestTs)
+        if (ts && ts > g1LastSeenTs.get()) {
+          g1LastSeenTs.set(ts)
+          storage.set('g1LastSeenTs', String(ts))
+        }
+      }, [s?.newestTs])
+
+      const busyHaptic = useRef(null)
+      useEffect(() => {
+        if (busyHaptic.current == null) {
+          busyHaptic.current = busy
+          return
+        }
+        if (busyHaptic.current === busy) return
+        busyHaptic.current = busy
+        safeHaptic(busy ? 'open' : 'close')
+      }, [busy])
+
       const toggle = (a, key, current) => () => {
         const next = !current
         a.set(next)
         storage.set(key, next ? '1' : '0')
+      }
+
+      // FleetView controls: group-by is exclusive (roles|models); the active
+      // filter is an independent toggle. Both persist under their own key.
+      const selectFleetGroup = (g) => {
+        g1FleetGroup.set(g)
+        storage.set('g1FleetGroup', g)
+      }
+      const toggleFleetActive = () => {
+        const next = !g1FleetActive.get()
+        g1FleetActive.set(next)
+        storage.set('g1FleetActive', next ? '1' : '0')
       }
 
       return jsxs('div', {
@@ -641,7 +1280,21 @@ export default {
             className: 'min-h-0 flex-1 overflow-y-auto',
             children: [
               jsx(Section, {
-                title: 'Metrics · last hour',
+                // Status dot lives in the header itself — "last hour" was
+                // repeated three times (title, status line, sparkline
+                // caption); the caption keeps the window, the dot carries
+                // busy/idle/down, and the old status row's line is freed.
+                title: jsxs('span', {
+                  className: 'flex items-center gap-1.5',
+                  children: [
+                    jsx(StatusDot, {
+                      color: down ? DOT_DOWN : busy ? DOT_LIVE : 'var(--ui-text-quaternary)',
+                      pulse: activeNow,
+                      className: 'h-1.5 w-1.5 shrink-0 rounded-full'
+                    }),
+                    jsx('span', { children: 'Metrics' })
+                  ]
+                }),
                 collapsed: metricsCollapsed,
                 onToggle: toggle(g1MetricsCollapsed, 'g1MetricsCollapsed', metricsCollapsed),
                 first: true,
@@ -652,42 +1305,115 @@ export default {
                         children: `dashboard unreachable: ${error?.message ?? data?.error ?? 'unknown error'}`
                       })
                     : jsxs('div', {
-                        className: 'flex gap-1.5',
+                        className: 'flex flex-col gap-1',
                         children: [
-                          jsx(Kpi, { value: s ? String(s.requests) : '…', label: 'requests' }),
-                          jsx(Kpi, { value: s ? fmt(s.tokens) : '…', label: 'output tok' }),
-                          jsx(Kpi, {
-                            value: s?.bestTps ? s.bestTps.toFixed(1) : '—',
-                            label: 'best t/s'
+                          jsx(Reveal, {
+                            show: !busy,
+                            children: jsxs('span', {
+                              className: 'flex min-w-0 flex-wrap items-baseline gap-x-1.5',
+                              children: [
+                                jsx('span', {
+                                  className: 'font-medium text-(--ui-text-secondary)',
+                                  children: 'idle'
+                                }),
+                                jsx('span', {
+                                  className: 'text-xs text-(--ui-text-tertiary)',
+                                  children: lastLabel
+                                    ? `last request ${lastLabel}`
+                                    : 'no requests this hour'
+                                })
+                              ]
+                            })
+                          }),
+                          jsx(Reveal, {
+                            show: busy && !!s,
+                            children: s
+                              ? jsxs('div', {
+                                  className: 'flex flex-col gap-1',
+                                  children: [
+                                    jsxs('div', {
+                                      className: 'flex gap-1.5',
+                                      children: [
+                                        jsx(Kpi, { value: String(s.requests), label: 'requests' }),
+                                        jsx(Kpi, { value: fmt(s.tokens), label: 'output tok' }),
+                                        jsx(Kpi, {
+                                          value: s.bestTps ? s.bestTps.toFixed(1) : '—',
+                                          label: 'best t/s'
+                                        })
+                                      ]
+                                    }),
+                                    jsx(Sparkline, {
+                                      values: sparkBuckets(recordsOf(data), nowSec)
+                                    }),
+                                    jsx('div', {
+                                      className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
+                                      children: 'requests / 5 min · last hour'
+                                    }),
+                                    s.models.length > 0
+                                      ? jsx('div', {
+                                          children: s.models.map(m =>
+                                            jsx(ModelRow, { m, totalTokens: s.tokens, key: m.model }))
+                                        })
+                                      : null
+                                  ]
+                                })
+                              : null
                           })
                         ]
-                      }),
-                  !down && (s && s.models.length > 0
-                    ? jsx('div', {
-                        children: s.models.map(m =>
-                          jsx(ModelRow, { m, totalTokens: s.tokens, key: m.model }))
                       })
-                    : jsx('div', {
-                        className: 'text-xs text-(--ui-text-quaternary)',
-                        children: 'no api records in the last hour'
-                      })),
-                  jsx('div', {
-                    className: 'text-xs text-(--ui-text-quaternary)',
-                    children: `gateway: ${gateway} · model: ${model || '—'}`
-                  })
                 ]
               }),
-              rv.up
+              rv.up && (busy || Object.keys(rv.usage?.roles ?? {}).length > 0)
                 ? jsx(Section, {
                     title: 'Roles',
                     collapsed: rolesCollapsed,
                     onToggle: toggle(g1RolesCollapsed, 'g1RolesCollapsed', rolesCollapsed),
                     children: [
+                      // Fleet KPI strip = group-by selector + active toggle.
+                      jsx(FleetView, {
+                        kpis: fleetKpis(rv.status?.roles, rv.usage?.roles),
+                        group: fleetGroup,
+                        activeOnly: fleetActive,
+                        onGroup: selectFleetGroup,
+                        onToggleActive: toggleFleetActive,
+                        busy
+                      }),
                       rv.status && Object.keys(rv.status.roles ?? {}).length > 0
-                        ? jsx('div', {
-                            children: Object.entries(rv.status.roles).map(([name, spec]) =>
-                              jsx(RoleRow, { name, spec, stats: usageRoles[name], key: name }))
-                          })
+                        ? (fleetGroup === 'models'
+                            // Grouped by resolved model (busiest first). The
+                            // active-only filter is already applied to the
+                            // roster, so each bucket holds only matching roles.
+                            ? jsx('div', {
+                                className: 'flex flex-col',
+                                children: fleetGroupByModel(visibleRoles, usageRoles)
+                                  .map((g, i) =>
+                                    jsx(ModelGroupRow, {
+                                      group: g,
+                                      show: !rolesCollapsed,
+                                      index: i,
+                                      key: g.model ?? '__none__'
+                                    }))
+                              })
+                            : jsx('div', {
+                                className: 'flex flex-col',
+                                // Stacked roster: active roles first (by 24h
+                                // traffic), idle ones alphabetical after.
+                                children: Object.entries(visibleRoles)
+                                  .sort((a, b) =>
+                                    ((usageRoles[b[0]]?.requests ?? 0) - (usageRoles[a[0]]?.requests ?? 0)) ||
+                                    a[0].localeCompare(b[0]))
+                                  .map(([name, spec], i) =>
+                                    jsx(RoleRow, {
+                                      name,
+                                      spec,
+                                      stats: usageRoles[name],
+                                      totalTokens: fleetTokens,
+                                      show: !rolesCollapsed,
+                                      index: i,
+                                      key: name,
+                                      pulse: activeNow
+                                    }))
+                              }))
                         : jsx('div', {
                             className: 'text-xs text-(--ui-text-quaternary)',
                             children: rv.status
@@ -723,70 +1449,99 @@ export default {
                         className: 'text-xs text-(--ui-text-tertiary)',
                         children: `MoA summary unavailable: ${moaQuery.error?.message ?? moa?.error ?? 'unknown error'}`
                       })
-                    : moaActive
-                      ? jsxs('div', {
-                          className: 'flex flex-col gap-1.5',
-                          children: [
-                            jsxs('div', {
-                              className: 'flex gap-1.5',
+                    : jsxs('div', {
+                        children: [
+                          jsx(Reveal, {
+                            show: moaActive,
+                            children: jsxs('div', {
+                              className: 'flex flex-col gap-1.5',
                               children: [
-                                jsx(Kpi, { value: String(moa.runs ?? 0), label: 'MoA runs' }),
-                                jsx(Kpi, {
-                                  value: `${moa.voices_live ?? 0}/${moa.voices_total ?? (moa.voices ?? []).length}`,
-                                  label: 'voices live'
+                                jsxs('div', {
+                                  className: 'flex gap-1.5',
+                                  children: [
+                                    jsx(Kpi, { value: String(moa?.runs ?? 0), label: 'MoA runs' }),
+                                    jsx(Kpi, {
+                                      value: `${moa?.voices_live ?? 0}/${moa?.voices_total ?? (moa?.voices ?? []).length}`,
+                                      label: 'voices live'
+                                    }),
+                                    jsx(Kpi, {
+                                      value: moa?.p95_fanout_s != null ? `${moa.p95_fanout_s.toFixed(0)}s` : '—',
+                                      label: 'p95 fan-out'
+                                    })
+                                  ]
                                 }),
-                                jsx(Kpi, {
-                                  value: moa.p95_fanout_s != null ? `${moa.p95_fanout_s.toFixed(0)}s` : '—',
-                                  label: 'p95 fan-out'
-                                })
-                              ]
-                            }),
-                            jsx(MoaFanIn, {
-                              voices: moa.voices ?? [],
-                              aggregator: moa.aggregator ?? null
-                            }),
-                            jsx('div', {
-                              className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
-                              children: 'Voices fan out in parallel; a failed voice degrades the run to fewer voices instead of failing it.'
-                            })
-                          ]
-                        })
-                      : jsxs('div', {
-                          className: 'flex flex-col gap-1.5',
-                          children: [
-                            jsxs('div', {
-                              className: 'rounded border border-dashed border-(--ui-stroke-secondary) px-3 py-2.5 text-center text-xs text-(--ui-text-quaternary)',
-                              children: [
-                                jsx('div', { children: 'No MoA runs in the last hour.' }),
+                                jsx(MoaFanIn, {
+                                  voices: moa?.voices ?? [],
+                                  aggregator: moa?.aggregator ?? null
+                                }),
                                 jsx('div', {
-                                  className: 'mt-0.5 text-[0.6875rem]',
-                                  children: `Opt in per request with /moa — ${(moa?.voices ?? []).length || '…'} voices + aggregator.`
+                                  className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
+                                  children: 'Voices fan out in parallel; a failed voice degrades the run to fewer voices instead of failing it.'
                                 })
                               ]
-                            }),
-                            moa && ((moa.voices ?? []).length > 0 || moa.aggregator)
-                              ? jsx(MoaFanIn, {
-                                  voices: moa.voices ?? [],
-                                  aggregator: moa.aggregator ?? null,
-                                  dimmed: true
-                                })
-                              : null
-                          ]
-                        })
+                            })
+                          }),
+                          jsx(Reveal, {
+                            show: !moaActive,
+                            children: jsxs('div', {
+                              className: 'flex flex-col gap-1.5',
+                              children: [
+                                jsxs('div', {
+                                  className: 'rounded border border-dashed border-(--ui-stroke-secondary) px-3 py-2.5 text-center text-xs text-(--ui-text-quaternary)',
+                                  children: [
+                                    jsx('div', { children: 'No MoA runs in the last hour.' }),
+                                    jsx('div', {
+                                      className: 'mt-0.5 text-[0.6875rem]',
+                                      children: `Opt in per request with /moa — ${(moa?.voices ?? []).length || '…'} voices + aggregator.`
+                                    })
+                                  ]
+                                }),
+                                moa && ((moa.voices ?? []).length > 0 || moa.aggregator)
+                                  ? jsx(MoaFanIn, {
+                                      voices: moa.voices ?? [],
+                                      aggregator: moa.aggregator ?? null,
+                                      dimmed: true
+                                    })
+                                  : null
+                              ]
+                            })
+                          })
+                        ]
+                      })
                 ]
               }),
               rv.up
                 ? jsx(Section, {
-                    title: `Notes (${noteList.length})`,
+                    title: jsxs('span', {
+                      className: 'flex items-center gap-1',
+                      children: [
+                        jsx('span', { children: 'Notes' }),
+                        noteList.length > 0
+                          ? jsx('span', {
+                              className: 'rounded border border-(--ui-stroke-secondary) px-1 text-[0.6875rem] text-(--ui-text-quaternary)',
+                              children: String(noteList.length)
+                            })
+                          : null
+                      ]
+                    }),
                     collapsed: notesCollapsed,
                     onToggle: toggle(g1NotesCollapsed, 'g1NotesCollapsed', notesCollapsed),
                     children: [
                       noteList.length > 0
                         ? jsx('div', {
-                            className: 'flex flex-col gap-1.5',
+                            className: 'flex flex-col',
                             // notes.json is newest-first; show the newest few.
+                            // Track prevDate so NoteCard can float a day-separator
+                            // when the run started on a different day than the one
+                            // above it (Variant C date grouping).
                             children: noteList.slice(0, 5).map((n, i) =>
-                              jsx(NoteCard, { note: n, key: i }))
+                              jsx(NoteCard, {
+                                note: n,
+                                prevDate: i > 0 ? parseNote(noteList[i - 1]).date : undefined,
+                                show: !notesCollapsed,
+                                index: i,
+                                key: i
+                              }))
                           })
                         : jsx('div', {
                             className: 'text-xs text-(--ui-text-quaternary)',
@@ -797,34 +1552,48 @@ export default {
                 : null
             ]
           }),
+          // Footer: connection meta + actions. The gateway line lived
+          // mid-scroll inside the Metrics section, where it read as data —
+          // it's status, so it sits with the buttons. Labels are short
+          // enough that nothing wraps at 260px (the gateway name here also
+          // replaces the old "open full dashboard (name)" parenthetical).
           jsxs('div', {
-            className: 'mt-auto flex items-center gap-3',
+            className: 'mt-auto flex flex-col gap-1',
             children: [
-              // "reload config" only when router interop is up; disabled with
-              // the gate hint when the backend reports writes gated off.
-              rv.up
-                ? routerView.data?.write_enabled === true
-                  ? jsx('button', {
-                      className: 'text-xs text-(--ui-accent) hover:underline',
-                      type: 'button',
-                      onClick: () => void reloadRouterConfig(),
-                      children: 'reload config'
-                    })
-                  : jsx(Tip, {
-                      label: 'set MODEL_ROUTER_ALLOW_WRITE=1 on the backend to enable',
-                      children: jsx('button', {
-                        className: 'cursor-default text-xs text-(--ui-text-quaternary)',
-                        type: 'button',
-                        disabled: true,
-                        children: 'reload config'
-                      })
-                    })
-                : null,
-              jsx('button', {
-                className: 'text-xs text-(--ui-accent) hover:underline',
-                type: 'button',
-                onClick: () => window.open(dashboardUrl(), '_blank'),
-                children: `open full dashboard (${gateway})`
+              jsx('div', {
+                className: 'truncate text-[0.6875rem] text-(--ui-text-quaternary)',
+                children: `gateway: ${gateway} · model: ${model || '—'} · ${live ? 'live' : 'polling'}`
+              }),
+              jsxs('div', {
+                className: 'flex items-center gap-3',
+                children: [
+                  // "reload" only when router interop is up; disabled with
+                  // the gate hint when the backend reports writes gated off.
+                  rv.up
+                    ? routerView.data?.write_enabled === true
+                      ? jsx('button', {
+                          className: 'shrink-0 whitespace-nowrap text-xs text-(--ui-accent) hover:underline',
+                          type: 'button',
+                          onClick: () => void reloadRouterConfig(),
+                          children: 'reload config'
+                        })
+                      : jsx(Tip, {
+                          label: 'set MODEL_ROUTER_ALLOW_WRITE=1 on the backend to enable',
+                          children: jsx('button', {
+                            className: 'cursor-default whitespace-nowrap text-xs text-(--ui-text-quaternary)',
+                            type: 'button',
+                            disabled: true,
+                            children: 'reload config'
+                          })
+                        })
+                    : null,
+                  jsx('button', {
+                    className: 'shrink-0 whitespace-nowrap text-xs text-(--ui-accent) hover:underline',
+                    type: 'button',
+                    onClick: () => window.open(dashboardUrl(), '_blank'),
+                    children: 'dashboard ↗'
+                  })
+                ]
               })
             ]
           })

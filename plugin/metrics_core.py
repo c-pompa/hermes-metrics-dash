@@ -28,12 +28,15 @@ directly; callers select it via ``METRICS_BACKEND=sqlite`` and never change
 Backend selection (per call, env first) — see ``get_backend()``:
 
 1. ``METRICS_BACKEND`` env (``http`` default / ``sqlite`` stub).
-2. ``METRICS_DASH_URL`` env override — pinned HTTP, no fallback.
+2. ``METRICS_DASH_URL`` env override — pinned HTTP, no fallback (THE way to
+   configure a custom/Tailscale topology).
 3. ``http://127.0.0.1:8899`` if something answers ``/health`` on the loopback
    port (i.e. we are on the mini, where app.py runs under launchd).
-4. ``http://10.88.1.208:8899`` (the mini, over the LAN) if it answers.
+4. Each URL in ``REMOTE_BASE_URLS`` (overridable via ``METRICS_DASH_REMOTES``,
+   a comma-separated list) is probed in order — Tailscale first, then legacy
+   LAN — and the first that answers wins.
 5. ``LocalFileBackend`` if the local pipeline file exists.
-6. Otherwise the (failing) HTTP LAN backend, so the error message is useful.
+6. Otherwise the (failing) HTTP backend, so the error message is useful.
 
 Steps 3–5 are probe-cached for 60s, so topology changes (the mini appears
 or disappears, the local file appears) are picked up within ~60s and the
@@ -53,7 +56,16 @@ import urllib.parse
 import urllib.request
 
 LOOPBACK_BASE_URL = "http://127.0.0.1:8899"
-LAN_BASE_URL = "http://10.88.1.208:8899"
+
+# Remote candidate URLs, probed in order after loopback. These are the fleet's
+# known topologies — Tailscale mesh first (encrypted), then the legacy plain
+# LAN. This is a convenience fallback for auto-discovery only; to PIN an
+# explicit source set METRICS_DASH_URL (skips all probing), and to override
+# the probe list set METRICS_DASH_REMOTES to a comma-separated list of URLs.
+REMOTE_BASE_URLS = [
+    "http://100.73.11.35:8899",  # Tailscale (the mini; loopback-only server)
+    "http://10.88.1.208:8899",   # legacy plain LAN
+]
 
 REQUEST_TIMEOUT_S = 3.0
 LOOPBACK_PROBE_TIMEOUT_S = 0.5
@@ -99,8 +111,31 @@ def _probe_loopback():
     return _probe_url(LOOPBACK_BASE_URL)
 
 
+def _remote_base_urls():
+    """Remote candidates to probe, in order. METRICS_DASH_REMOTES env
+    (comma-separated) overrides the built-in list."""
+    env = os.environ.get("METRICS_DASH_REMOTES", "").strip()
+    if env:
+        return [u.strip().rstrip("/") for u in env.split(",") if u.strip()]
+    return REMOTE_BASE_URLS
+
+
+def _probe_base_url():
+    """Loopback first, then each remote candidate (first answer wins). Last
+    resort is the first remote (unprobed) so a configured-but-down source
+    still yields a useful URL for the error message."""
+    if _probe_loopback():
+        return LOOPBACK_BASE_URL
+    remotes = _remote_base_urls()
+    for url in remotes:
+        if _probe_url(url):
+            return url
+    return remotes[0] if remotes else LOOPBACK_BASE_URL
+
+
 def resolve_base_url():
-    """Resolve the dashboard base URL: env override, else per-host default."""
+    """Resolve the dashboard base URL: env override, else probe loopback then
+    the configured remote candidates (first answer wins)."""
     env_url = os.environ.get("METRICS_DASH_URL", "").strip()
     if env_url:
         return env_url.rstrip("/")
@@ -109,7 +144,7 @@ def resolve_base_url():
     now = time.monotonic()
     if _base_url_cache is not None and now - _base_url_cache_at < BASE_URL_CACHE_TTL_S:
         return _base_url_cache
-    _base_url_cache = LOOPBACK_BASE_URL if _probe_loopback() else LAN_BASE_URL
+    _base_url_cache = _probe_base_url()
     _base_url_cache_at = now
     return _base_url_cache
 
@@ -429,9 +464,10 @@ def get_backend():
 
     1. ``METRICS_BACKEND``: ``http`` (default) or ``sqlite`` (stub, later phase).
     2. ``METRICS_DASH_URL`` env override — pinned HTTP, never falls back.
-    3. Probe loopback, then the LAN default — first answer wins (HTTP).
+    3. Probe loopback, then each ``REMOTE_BASE_URLS`` candidate — first answer
+       wins (HTTP).
     4. ``LocalFileBackend`` when the local pipeline file exists.
-    5. Otherwise the (failing) HTTP LAN backend, so the error message is useful.
+    5. Otherwise the (failing) HTTP backend, so the error message is useful.
 
     Steps 3–5 are cached for ``BASE_URL_CACHE_TTL_S`` and re-evaluated on
     expiry, so topology changes are picked up within ~60s.
@@ -455,11 +491,15 @@ def _resolve_auto_backend():
         return _auto_backend_cache
     if _probe_url(LOOPBACK_BASE_URL):
         backend = HttpBackend(LOOPBACK_BASE_URL)
-    elif _probe_url(LAN_BASE_URL):
-        backend = HttpBackend(LAN_BASE_URL)
     else:
-        path = default_requests_path()
-        backend = LocalFileBackend(path) if os.path.exists(path) else HttpBackend()
+        backend = None
+        for url in _remote_base_urls():
+            if _probe_url(url):
+                backend = HttpBackend(url)
+                break
+        if backend is None:
+            path = default_requests_path()
+            backend = LocalFileBackend(path) if os.path.exists(path) else HttpBackend()
     _auto_backend_cache = backend
     _auto_backend_cache_at = now
     return backend
