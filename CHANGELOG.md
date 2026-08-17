@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-08-16 — Roles "active" signal now tracks a fresh 1h window
+
+The Roles "active" count, the active-only filter, and the per-role busy dot
+previously keyed off the **24h** usage map, so the number effectively froze
+(only changing when a role first touched traffic or aged out a full day
+later). They now derive from a new `usage_1h` section on `/router-view`
+(`router_core.usage(since="1h")`), matching the Metrics section's hour
+window and making the pane respond to live usage. The 24h map is retained
+for per-role `req`/`err`/`p95` and the token-share bars, which read better
+over a longer horizon. `RoleRow` / `ModelRoleRow` take an explicit `active`
+prop (fixes `ModelRoleRow`'s dead `spec.requests` busy check); the stacked
+roster still sorts busiest-first by 24h traffic. Covered by
+`tests/fleet-helpers.test.js` (stats1h) and `tests/test_plugin_api.py`
+(`usage_1h` present on router-core, degraded on HTTP fallback).
+
 ## 2026-08-16 — Roles view selector (orthogonal) + live pulse
 
 The Roles KPI strip is now a **group-by selector + independent active

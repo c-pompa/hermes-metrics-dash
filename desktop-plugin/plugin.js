@@ -36,7 +36,7 @@
  *                        pin the MoA section collapsed/expanded
  *   g1FleetGroup       — 'roles' | 'models': the Roles roster lens
  *                        (default 'roles' = stacked role rows)
- *   g1FleetActive      — '1' filters the Roles lens to 24h-active roles only
+ *   g1FleetActive      — '1' filters the Roles lens to 1h-active roles only
  *   g1LastSeenTs       — unix seconds of the newest api record this pane has
  *                        seen (survives idle hours so "last request" can
  *                        still render). Untrusted plugin storage: validated
@@ -52,7 +52,7 @@
  */
 
 import { atom, cn, haptic, host, queryClient, Tip, useQuery, useValue } from '@hermes/plugin-sdk'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'metrics-dashboard'
@@ -179,22 +179,34 @@ function fmt(n) {
   return String(n)
 }
 
+// The three selectable metrics for the busy-state bar chart. The KPI tiles
+// double as the selector; `kpi` is the tile's headline value and `label` is
+// both the tile caption and the bar-chart axis label.
+const METRICS = {
+  requests: { label: 'requests', kpi: (s) => String(s.requests) },
+  tokens: { label: 'output tok', kpi: (s) => fmt(s.tokens) },
+  tps: { label: 'best t/s', kpi: (s) => (s.bestTps ? s.bestTps.toFixed(1) : '—') }
+}
+const validMetric = (m) => (m === 'tokens' || m === 'tps' ? m : 'requests')
+
 // Pulse helpers live IN this file (not a sibling module). Hermes disk
 // plugins are blob-imported; relative `./pulse-helpers.js` does not resolve.
 // tests/pulse-helpers.test.js extracts this marked block and evals it so
 // there is one source of truth and no window.* export.
 /* pulse-helpers-start */
-function sparkBuckets(records, now, opts) {
+// metricBuckets buckets api records over the window and aggregates a chosen
+// metric per slot: 'requests' counts, 'tokens' sums output tokens, 'tps'
+// keeps the best (max) t/s. sparkBuckets is the 'requests' specialization.
+function metricBuckets(records, now, metric, opts) {
   const nRaw = opts && opts.n != null ? opts.n : SPARK_N
   const n = Number.isFinite(nRaw) && nRaw >= 1 ? Math.floor(nRaw) : SPARK_N
   const wRaw = opts && opts.windowS != null ? opts.windowS : WINDOW_S
   if (!(wRaw > 0) || !Number.isFinite(wRaw) || !Number.isFinite(now)) {
     return new Array(n).fill(0)
   }
-  const windowS = wRaw
-  const buckets = new Array(n).fill(0)
-  const width = windowS / n
-  const start = now - windowS
+  const width = wRaw / n
+  const start = now - wRaw
+  const out = new Array(n).fill(0)
   for (const r of records || []) {
     if (r.kind && r.kind !== 'api') continue
     const ts = r.ts
@@ -203,9 +215,25 @@ function sparkBuckets(records, now, opts) {
     let i = Math.floor((ts - start) / width)
     if (i < 0) i = 0
     if (i >= n) i = n - 1
-    buckets[i] += 1
+    if (metric === 'tokens') {
+      out[i] += r.output_tokens ?? r.completion_tokens ?? r.tokens_out ?? 0
+    } else if (metric === 'tps') {
+      const tok = r.output_tokens ?? r.completion_tokens ?? r.tokens_out ?? 0
+      const tps = (typeof r.tps === 'number' && r.tps > 0)
+        ? r.tps
+        : (typeof r.tokens_per_sec === 'number' && r.tokens_per_sec > 0)
+          ? r.tokens_per_sec
+          : (r.duration_s > 0 && tok > 0 ? tok / r.duration_s : null)
+      if (tps) out[i] = Math.max(out[i], tps)
+    } else {
+      out[i] += 1
+    }
   }
-  return buckets
+  return out
+}
+
+function sparkBuckets(records, now, opts) {
+  return metricBuckets(records, now, 'requests', opts)
 }
 
 function relAge(ts, now) {
@@ -380,24 +408,44 @@ function staggerStyle(show, index) {
   }
 }
 
-function Sparkline({ values }) {
+function BarChart({ values, now, metric }) {
+  const [hover, setHover] = useState(null)
   const w = 228
   const h = 28
   const max = Math.max(1, ...values)
-  const step = values.length > 1 ? w / (values.length - 1) : w
-  const pts = values
-    .map((v, i) => `${i * step},${(h - 3 - (v / max) * (h - 8)).toFixed(1)}`)
-    .join(' ')
-  return jsx('svg', {
-    className: 'h-7 w-full',
-    viewBox: `0 0 ${w} ${h}`,
-    preserveAspectRatio: 'none',
-    'aria-hidden': true,
-    children: jsx('polyline', {
-      points: pts,
-      fill: 'none',
-      stroke: 'var(--ui-accent, currentColor)',
-      strokeWidth: '1.5'
+  const n = values.length
+  const bw = w / n
+  const width = WINDOW_S / n
+  const start = now - WINDOW_S
+  const clock = (t) =>
+    new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const val = (v) =>
+    metric === 'tokens' ? fmt(v) : metric === 'tps' ? v.toFixed(1) : String(v)
+  const label =
+    hover == null
+      ? `${METRICS[metric].label} / 5 min · last hour`
+      : `${clock(start + hover * width)}–${clock(start + (hover + 1) * width)} · ${val(values[hover])} ${METRICS[metric].label}`
+  return jsx(Tip, {
+    label,
+    children: jsx('svg', {
+      className: 'h-7 w-full',
+      viewBox: `0 0 ${w} ${h}`,
+      preserveAspectRatio: 'none',
+      'aria-hidden': true,
+      onMouseLeave: () => setHover(null),
+      children: values.map((v, i) => {
+        const hgt = (v / max) * (h - 6)
+        return jsx('rect', {
+          key: i,
+          x: i * bw + 1,
+          y: h - 3 - hgt,
+          width: Math.max(1, bw - 2),
+          height: hgt,
+          rx: 1,
+          fill: 'var(--ui-accent, currentColor)',
+          onMouseEnter: () => setHover(i)
+        })
+      })
     })
   })
 }
@@ -417,6 +465,9 @@ function isDown(data, isError) {
 // usage.data   = router_core.usage(): { since: "24h", roles: { "<role>":
 //   { requests, errors, fallthroughs, retries, tokens_in, tokens_out,
 //     p50_s, p95_s, models } }, source }
+// usage_1h.data = same shape over a 1h window — the pane's "active"/busy
+//   signal derives from this fresh map (requests > 0 in the last hour);
+//   the 24h `usage` map stays for per-role req/error/p95 + token share.
 // notes.data   = { notes: [...] } — entries are usually objects
 //   { id, ts, kind, title, summary, details: [..], tags } but may be plain
 //   or JSON-encoded strings; parseNote normalizes and NEVER emits raw JSON.
@@ -427,6 +478,7 @@ function routerSections(rv) {
     up,
     status: up && rv.status?.available ? rv.status.data : null,
     usage: up && rv.usage?.available ? rv.usage.data : null,
+    usage1h: up && rv.usage_1h?.available ? rv.usage_1h.data : null,
     notes: up && rv.notes?.available ? rv.notes.data : null
   }
 }
@@ -453,7 +505,9 @@ function fleetKpis(roles, usageRoles) {
     if (!stats) continue
     const resolved = spec?.resolved ?? null
     if (!resolved) continue
-    // A role is "active" when it has requests in the 24h window.
+    // A role is "active" when it has requests in the passed usage window.
+    // Callers pass the fresh 1h map here so the count tracks live usage
+    // (the 24h map is what feeds per-role req/token stats instead).
     if (stats.requests > 0) active++
     if (spec.resolved) models.add(spec.resolved.split('/').pop())
   }
@@ -478,8 +532,9 @@ function roleSharePct(tokensIn, totalTokens) {
   return Math.min(100, Math.max(2, Math.round((100 * t) / tot)))
 }
 
-// Active (busy) role names — those with requests in the 24h usage window.
-// The active-only toggle filters the roster to exactly these n roles.
+// Active (busy) role names — those with requests in the passed usage window.
+// The active-only toggle filters the roster to exactly these n roles. Callers
+// pass the fresh 1h map so the filter tracks live usage.
 function fleetActiveRoles(roles, usageRoles) {
   if (!roles) return []
   return Object.keys(roles).filter(name => {
@@ -492,12 +547,17 @@ function fleetActiveRoles(roles, usageRoles) {
 // group lens. Each bucket: { model, roles: [{ name, spec, stats }] }. Roles
 // without a resolved model land in the catch-all slice keyed by null. Buckets
 // are ordered by total 24h requests (busiest model first).
-function fleetGroupByModel(roles, usageRoles) {
+function fleetGroupByModel(roles, usageRoles, usageRoles1h) {
   const buckets = new Map()
   for (const [name, spec] of Object.entries(roles || {})) {
     const model = spec?.resolved ?? null
     if (!buckets.has(model)) buckets.set(model, [])
-    buckets.get(model).push({ name, spec, stats: usageRoles?.[name] ?? null })
+    buckets.get(model).push({
+      name,
+      spec,
+      stats: usageRoles?.[name] ?? null,
+      stats1h: usageRoles1h?.[name] ?? null
+    })
   }
   const reqs = (arr) => arr.reduce((n, r) => n + (r.stats?.requests ?? 0), 0)
   return Array.from(buckets.entries())
@@ -561,10 +621,11 @@ export default {
     // Roles view state — two orthogonal dimensions. Group-by picks the
     // roster lens ('roles' = stacked RoleRow roster, 'models' = grouped by
     // resolved model); the active toggle filters EITHER lens down to roles
-    // with 24h traffic. Persisted so a reload keeps the user's choice. The
+    // with 1h traffic. Persisted so a reload keeps the user's choice. The
     // retired single-mode g1FleetView key (FleetView v1) is cleared on load.
     const g1FleetGroup = atom(storage.get('g1FleetGroup', 'roles') === 'models' ? 'models' : 'roles')
     const g1FleetActive = atom(storage.get('g1FleetActive', '0') === '1')
+    const g1Metric = atom(validMetric(storage.get('g1Metric', 'requests')))
     storage.remove('g1FleetView')
 
     // Resolved metrics-source base URL from the backend's /health, so the
@@ -729,12 +790,24 @@ export default {
       })
     }
 
-    function Kpi({ value, label }) {
-      return jsxs('div', {
-        className: 'flex-1 rounded border border-(--ui-stroke-secondary) px-2 py-1',
+    function Kpi({ value, label, active, onSelect }) {
+      return jsxs('button', {
+        type: 'button',
+        onClick: onSelect,
+        'aria-pressed': active,
+        className: 'flex-1 rounded border px-2 py-1 text-left',
+        style: {
+          cursor: 'pointer',
+          borderColor: active ? 'var(--ui-success, #30a46c)' : 'var(--ui-stroke-secondary)',
+          opacity: active ? 1 : 0.55
+        },
         children: [
           // tabular-nums so a 9→10 tick on poll does not shimmer the layout.
-          jsx('div', { className: 'text-sm font-medium tabular-nums', children: value }),
+          jsx('div', {
+            className: 'text-sm font-medium tabular-nums',
+            style: active ? { color: 'var(--ui-success, #30a46c)' } : undefined,
+            children: value
+          }),
           jsx('div', {
             className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
             children: label
@@ -779,15 +852,15 @@ export default {
       })
     }
 
-    // One role row. Active roles (24h requests > 0) get the stacked layout:
+    // One role row. Active roles (1h `active` prop) get the stacked layout:
     // dot + short name (+ strict badge), scrollable model id, stats line,
     // fleet token-share bar. Idle roles compress to a single dot + name +
     // model line — there is nothing to report, so three quiet roles should
     // not weigh what `main` at 174 req does. `show`/`index` drive the
     // staggered enter when the Roles section expands.
-    function RoleRow({ name, spec, stats, totalTokens, show, index, pulse }) {
+    function RoleRow({ name, spec, stats, active, totalTokens, show, index, pulse }) {
       const resolved = spec?.resolved ?? null
-      const busy = !!(stats && stats.requests > 0)
+      const busy = !!active
       const dotColor = !resolved ? DOT_DOWN : busy ? DOT_LIVE : 'var(--ui-text-quaternary)'
       const share = roleSharePct(stats?.tokens_in, totalTokens)
       const strictBadge = spec?.strict
@@ -799,7 +872,7 @@ export default {
 
       if (!busy) {
         return jsxs('div', {
-          className: 'flex items-center gap-1.5 border-b border-(--ui-stroke-secondary) py-1 last:border-0',
+          className: 'flex items-center gap-2 border-b border-(--ui-stroke-secondary) py-1 last:border-0',
           style: staggerStyle(show, index),
           children: [
             jsx(StatusDot, { color: dotColor, className: 'h-1.5 w-1.5 shrink-0 rounded-full' }),
@@ -849,7 +922,7 @@ export default {
             ? jsx(Tip, {
                 label: resolved,
                 children: jsx('div', {
-                  className: 'mt-0.5 overflow-x-auto whitespace-nowrap font-mono text-[0.6875rem] text-(--ui-text-secondary)',
+                  className: 'mt-1 overflow-x-auto whitespace-nowrap font-mono text-[0.6875rem] text-(--ui-text-secondary)',
                   style: { scrollbarWidth: 'none' },
                   children: resolved
                 })
@@ -1043,7 +1116,7 @@ export default {
     // Fleet KPI strip = GROUP-BY selector (roles left / models right on one
     // full-width row) + an independent ACTIVE filter toggle on its own line
     // below. The toggle filters whichever lens is selected down to roles with
-    // 24h traffic. Chips still carry the KPI counts; the strip dims while
+    // 1h traffic. Chips still carry the KPI counts; the strip dims while
     // idle with no lens/filter engaged.
     function FleetView({ kpis, group, activeOnly, onGroup, onToggleActive, busy }) {
       if (!kpis || kpis.total === 0) return null
@@ -1057,14 +1130,15 @@ export default {
           ? 'border-(--ui-accent) bg-(--ui-accent/10) text-(--ui-accent)'
           : 'border-(--ui-stroke-secondary) hover:text-foreground'
       )
-      // The active toggle: engaged is a solid green pill (unmistakably on);
-      // off is a green-tinted outline when there is traffic to filter, dim
-      // grey when nothing is active. Colors are inline styles with hex
-      // fallbacks, NOT Tailwind --ui-success classes — the desktop theme does
-      // not guarantee a --ui-success var (same reason DOT_LIVE carries #30a46c).
+      // The active toggle: engaged is a green-border pill with a 10% tint
+      // (matching the roles/models chip, not a solid fill); off is a faint
+      // green outline when there is traffic to filter, dim grey when nothing
+      // is active. Colors are inline styles with hex fallbacks, NOT Tailwind
+      // --ui-success classes — the desktop theme does not guarantee a
+      // --ui-success var (same reason DOT_LIVE carries #30a46c).
       const activeCls = 'rounded border px-1.5 py-0.5 text-[0.6875rem] font-medium transition-colors'
       const activeStyle = activeOnly
-        ? { background: 'var(--ui-success, #30a46c)', color: '#ffffff', borderColor: 'var(--ui-success, #30a46c)' }
+        ? { color: 'var(--ui-success, #30a46c)', borderColor: 'var(--ui-success, #30a46c)', background: 'rgba(48, 164, 108, 0.1)' }
         : kpis.active > 0
           ? { color: 'var(--ui-success, #30a46c)', borderColor: 'rgba(48, 164, 108, 0.4)' }
           : { color: 'var(--ui-text-quaternary, #8a8f98)' }
@@ -1098,12 +1172,12 @@ export default {
     // Role line nested under a model group (the "models" lens): a dimmer
     // dot + name row, so the model header carries the weight and the roles
     // read as leaves beneath it.
-    function ModelRoleRow({ name, spec, show, index }) {
+    function ModelRoleRow({ name, spec, active, show, index }) {
       const resolved = spec?.resolved ?? null
-      const busy = !!(spec && spec.requests > 0)
+      const busy = !!active
       const dotColor = !resolved ? DOT_DOWN : busy ? DOT_LIVE : 'var(--ui-text-quaternary)'
       return jsxs('div', {
-        className: 'flex items-center gap-1.5 border-b border-(--ui-stroke-secondary) py-0.5 last:border-0',
+        className: 'flex items-center gap-2 border-b border-(--ui-stroke-secondary) py-1 last:border-0',
         style: staggerStyle(show, index),
         children: [
           jsx(StatusDot, { color: dotColor, className: 'h-1 w-1 shrink-0 rounded-full' }),
@@ -1125,7 +1199,7 @@ export default {
     function ModelGroupRow({ group, show, index }) {
       const { model } = group
       const roles = group.roles
-      const activeCount = roles.filter(r => (r.stats?.requests ?? 0) > 0).length
+      const activeCount = roles.filter(r => (r.stats1h?.requests ?? 0) > 0).length
       return jsx('div', {
         className: 'border-b border-(--ui-stroke-secondary) py-1 last:border-0',
         children: [
@@ -1152,11 +1226,12 @@ export default {
             ]
           }),
           jsx('div', {
-            className: 'mt-0.5',
+            className: 'mt-1',
             children: roles.map((r, i) =>
               jsx(ModelRoleRow, {
                 name: r.name,
                 spec: r.spec,
+                active: (r.stats1h?.requests ?? 0) > 0,
                 show,
                 index: index * 10 + i,
                 key: r.name
@@ -1177,6 +1252,7 @@ export default {
       const lastSeen = useValue(g1LastSeenTs)
       const fleetGroup = useValue(g1FleetGroup)
       const fleetActive = useValue(g1FleetActive)
+      const metricSel = useValue(g1Metric)
       const { data, isError, error } = useQuery({
         queryKey: RECENT_KEY,
         queryFn: fetchRecent,
@@ -1196,18 +1272,12 @@ export default {
         retry: false
       })
 
-      // 1s ticker: forces a re-render so `nowSec` (and the age label + pulse
-      // derived from it) keep advancing even when no poll frame or socket
-      // push arrives. Without it an idle pane freezes its "last request Xm
-      // ago" and its dot keeps pulsing on stale data.
-      const [, setTick] = useState(0)
-      useEffect(() => {
-        const id = setInterval(() => setTick(t => t + 1), 1000)
-        return () => clearInterval(id)
-      }, [])
-
       const down = isDown(data, isError)
-      const s = !down && data ? summarize(data) : null
+      // summarize() walks up to MAX_RECORDS records and sorts per model — the
+      // most expensive derivation in the pane. Memoize it so the ticker (and
+      // any unrelated re-render) doesn't re-run it; it only changes when the
+      // record set or the down/error state flips.
+      const s = useMemo(() => (!down && data ? summarize(data) : null), [down, data])
       const busy = hourBusy(s)
       const nowSec = Date.now() / 1000
       const lastLabel = relAge(s?.newestTs || lastSeen, nowSec)
@@ -1215,15 +1285,39 @@ export default {
       // the hour-window `busy`: the dot stays green for the whole hour but
       // stops pulsing ~10s after the newest request.
       const activeNow = !down && freshWithin(s?.newestTs, nowSec, FRESH_S)
+      // metricBuckets() is the second MAX_RECORDS walk in the render path.
+      // Buckets are 5-minute wide, so re-bucketing every 15s is visually
+      // identical to doing it every 1s — snap "now" to a 15s grid and memoize
+      // so the ticker doesn't recompute it each second.
+      const bucketNow = Math.floor(nowSec / 15) * 15
+      const barValues = useMemo(
+        () => metricBuckets(recordsOf(data), bucketNow, metricSel),
+        [data, bucketNow, metricSel]
+      )
+
+      // Adaptive ticker: 1s while a request is fresh (the pulse + "just now"
+      // label need sub-second freshness), else a lazy 30s — the "last request
+      // Xm ago" label only changes per minute, so re-rendering an idle pane
+      // 60x/min to advance it was pure waste. Re-keying on activeNow flips the
+      // cadence the moment a socket frame lands (activeNow goes true) or the
+      // request ages out of the pulse window.
+      const [, setTick] = useState(0)
+      useEffect(() => {
+        const id = setInterval(() => setTick(t => t + 1), activeNow ? 1000 : 30_000)
+        return () => clearInterval(id)
+      }, [activeNow])
       const rv = routerSections(routerView.data)
       const usageRoles = rv.usage?.roles ?? {}
+      // Fresh 1h map drives the "active"/busy signal (dot color, active count,
+      // active-only filter); the 24h map stays for req/error/p95 + token share.
+      const usageRoles1h = rv.usage1h?.roles ?? {}
       const fleetTokens = fleetTokenTotal(usageRoles)
       const noteList = notesOf(rv.notes)
       const roster = rv.status?.roles ?? {}
       // Active-only filter: reuse fleetActiveRoles, then rebuild the roster
       // object so BOTH the stacked and the grouped lens see the same slice.
       const visibleRoles = fleetActive
-        ? Object.fromEntries(fleetActiveRoles(roster, usageRoles).map(n => [n, roster[n]]))
+        ? Object.fromEntries(fleetActiveRoles(roster, usageRoles1h).map(n => [n, roster[n]]))
         : roster
 
       const moa = moaQuery.data ?? null
@@ -1333,21 +1427,26 @@ export default {
                                   children: [
                                     jsxs('div', {
                                       className: 'flex gap-1.5',
-                                      children: [
-                                        jsx(Kpi, { value: String(s.requests), label: 'requests' }),
-                                        jsx(Kpi, { value: fmt(s.tokens), label: 'output tok' }),
+                                      children: Object.keys(METRICS).map(key =>
                                         jsx(Kpi, {
-                                          value: s.bestTps ? s.bestTps.toFixed(1) : '—',
-                                          label: 'best t/s'
-                                        })
-                                      ]
+                                          key,
+                                          value: METRICS[key].kpi(s),
+                                          label: METRICS[key].label,
+                                          active: metricSel === key,
+                                          onSelect: () => {
+                                            g1Metric.set(key)
+                                            storage.set('g1Metric', key)
+                                          }
+                                        }))
                                     }),
-                                    jsx(Sparkline, {
-                                      values: sparkBuckets(recordsOf(data), nowSec)
+                                    jsx(BarChart, {
+                                      values: barValues,
+                                      now: bucketNow,
+                                      metric: metricSel
                                     }),
                                     jsx('div', {
                                       className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
-                                      children: 'requests / 5 min · last hour'
+                                      children: `${METRICS[metricSel].label} / 5 min · last hour`
                                     }),
                                     s.models.length > 0
                                       ? jsx('div', {
@@ -1371,7 +1470,7 @@ export default {
                     children: [
                       // Fleet KPI strip = group-by selector + active toggle.
                       jsx(FleetView, {
-                        kpis: fleetKpis(rv.status?.roles, rv.usage?.roles),
+                        kpis: fleetKpis(rv.status?.roles, usageRoles1h),
                         group: fleetGroup,
                         activeOnly: fleetActive,
                         onGroup: selectFleetGroup,
@@ -1385,7 +1484,7 @@ export default {
                             // roster, so each bucket holds only matching roles.
                             ? jsx('div', {
                                 className: 'flex flex-col',
-                                children: fleetGroupByModel(visibleRoles, usageRoles)
+                                children: fleetGroupByModel(visibleRoles, usageRoles, usageRoles1h)
                                   .map((g, i) =>
                                     jsx(ModelGroupRow, {
                                       group: g,
@@ -1396,7 +1495,7 @@ export default {
                               })
                             : jsx('div', {
                                 className: 'flex flex-col',
-                                // Stacked roster: active roles first (by 24h
+                                // Stacked roster: busiest-first (by 24h
                                 // traffic), idle ones alphabetical after.
                                 children: Object.entries(visibleRoles)
                                   .sort((a, b) =>
@@ -1407,6 +1506,7 @@ export default {
                                       name,
                                       spec,
                                       stats: usageRoles[name],
+                                      active: (usageRoles1h[name]?.requests ?? 0) > 0,
                                       totalTokens: fleetTokens,
                                       show: !rolesCollapsed,
                                       index: i,
