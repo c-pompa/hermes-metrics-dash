@@ -1,5 +1,5 @@
 /**
- * metrics-dashboard — Hermes desktop plugin (v0.4.0).
+ * metrics-dashboard — Hermes desktop plugin (v0.5.0).
  * Live LLM metrics: a statusbar chip with rolling tokens/sec + ONE merged
  * pane ("Option G1" single-column layout, see hermes-dashboard-mockups.html):
  * Pulse header (Tiles+: idle compact; busy shows KPI tiles + sparkline +
@@ -570,6 +570,50 @@ function fleetGroupByModel(roles, usageRoles, usageRoles1h) {
     .sort((a, b) => reqs(b.roles) - reqs(a.roles))
 }
 /* fleet-helpers-end */
+
+// Live/standby split + unassigned models for the cleaned-up Roles view.
+// The router's presence poll marks each candidate live:true/false; non-strict
+// roles RESOLVE to their last candidate even when nothing is live, so a
+// resolved role is not necessarily an available one — the pane splits on the
+// resolved candidate's live flag, not on resolution alone.
+/* fleet-live-helpers-start */
+// True when the role's resolved candidate is confirmed loaded by the
+// presence poll. Fallback-chain standbys (resolved via fallthrough, nothing
+// live) return false.
+function fleetRoleLive(spec) {
+  if (!spec || !spec.resolved) return false
+  const detail = spec.candidates_detail
+  if (!Array.isArray(detail)) return false
+  const hit = detail.find(c => c && c.id === spec.resolved)
+  return !!(hit && hit.live === true)
+}
+
+// Split a roster into [liveNames, standbyNames], preserving the input's
+// ordering within each half (callers pre-sort for busiest-first).
+function fleetSplitLive(roles) {
+  const live = []
+  const standby = []
+  for (const [name, spec] of Object.entries(roles || {})) {
+    (fleetRoleLive(spec) ? live : standby).push(name)
+  }
+  return [live, standby]
+}
+
+// Loaded fleet models claimed by no role's candidate list — the "not part of
+// a template" group. Only models loaded right now appear (the loaded map is
+// the router's live presence signal).
+function fleetUnassignedModels(statusData) {
+  const loaded = Object.keys(statusData?.loaded ?? {})
+  if (!loaded.length) return []
+  const claimed = new Set()
+  for (const spec of Object.values(statusData?.roles ?? {})) {
+    // Daemon status sends bare id strings; the config-file shape is
+    // {model, host, note} objects — accept both.
+    for (const c of spec?.candidates ?? []) claimed.add(typeof c === 'string' ? c : c?.model)
+  }
+  return loaded.filter(m => !claimed.has(m)).sort()
+}
+/* fleet-live-helpers-end */
 
 // DSv4 Flash/Pro routing helpers for the DSv4 Routing section: classify
 // /recent api records into the flash/pro lanes of the "flash-first,
@@ -1553,6 +1597,15 @@ export default {
       const visibleRoles = fleetActive
         ? Object.fromEntries(fleetActiveRoles(roster, usageRoles1h).map(n => [n, roster[n]]))
         : roster
+      // Live/standby split: the roster shows only roles whose resolved model
+      // is confirmed loaded by the presence poll ("what we currently have
+      // available"); standby roles (resolved via fallthrough, nothing live)
+      // and loaded models claimed by no role render in their own groups
+      // below the roster.
+      const [liveRoleNames, standbyRoleNames] = fleetSplitLive(visibleRoles)
+      const liveRoles = Object.fromEntries(liveRoleNames.map(n => [n, visibleRoles[n]]))
+      const standbyRoles = Object.fromEntries(standbyRoleNames.map(n => [n, visibleRoles[n]]))
+      const unassignedModels = fleetUnassignedModels(rv.status)
 
       const moa = moaQuery.data ?? null
       const moaDown = moaQuery.isError || (moa != null && moa.error != null)
@@ -1733,42 +1786,118 @@ export default {
                         busy
                       }),
                       rv.status && Object.keys(rv.status.roles ?? {}).length > 0
-                        ? (fleetGroup === 'models'
-                            // Grouped by resolved model (busiest first). The
-                            // active-only filter is already applied to the
-                            // roster, so each bucket holds only matching roles.
-                            ? jsx('div', {
-                                className: 'flex flex-col',
-                                children: fleetGroupByModel(visibleRoles, usageRoles, usageRoles1h)
-                                  .map((g, i) =>
-                                    jsx(ModelGroupRow, {
-                                      group: g,
-                                      show: !rolesCollapsed,
-                                      index: i,
-                                      key: g.model ?? '__none__'
-                                    }))
-                              })
-                            : jsx('div', {
-                                className: 'flex flex-col',
-                                // Stacked roster: busiest-first (by 24h
-                                // traffic), idle ones alphabetical after.
-                                children: Object.entries(visibleRoles)
-                                  .sort((a, b) =>
-                                    ((usageRoles[b[0]]?.requests ?? 0) - (usageRoles[a[0]]?.requests ?? 0)) ||
-                                    a[0].localeCompare(b[0]))
-                                  .map(([name, spec], i) =>
-                                    jsx(RoleRow, {
-                                      name,
-                                      spec,
-                                      stats: usageRoles[name],
-                                      active: (usageRoles1h[name]?.requests ?? 0) > 0,
-                                      totalTokens: fleetTokens,
-                                      show: !rolesCollapsed,
-                                      index: i,
-                                      key: name,
-                                      pulse: activeNow
-                                    }))
-                              }))
+                        ? jsxs('div', {
+                            className: 'flex flex-col',
+                            children: [
+                              // Live roster — only roles whose resolved model
+                              // is confirmed loaded right now.
+                              Object.keys(liveRoles).length > 0
+                                ? (fleetGroup === 'models'
+                                    // Grouped by resolved model (busiest
+                                    // first). The active-only and live
+                                    // filters are already applied to the
+                                    // roster, so each bucket holds only
+                                    // matching roles.
+                                    ? jsx('div', {
+                                        className: 'flex flex-col',
+                                        children: fleetGroupByModel(liveRoles, usageRoles, usageRoles1h)
+                                          .map((g, i) =>
+                                            jsx(ModelGroupRow, {
+                                              group: g,
+                                              show: !rolesCollapsed,
+                                              index: i,
+                                              key: g.model ?? '__none__'
+                                            }))
+                                      })
+                                    : jsx('div', {
+                                        className: 'flex flex-col',
+                                        // Stacked roster: busiest-first (by
+                                        // 24h traffic), idle ones
+                                        // alphabetical after.
+                                        children: Object.entries(liveRoles)
+                                          .sort((a, b) =>
+                                            ((usageRoles[b[0]]?.requests ?? 0) - (usageRoles[a[0]]?.requests ?? 0)) ||
+                                            a[0].localeCompare(b[0]))
+                                          .map(([name, spec], i) =>
+                                            jsx(RoleRow, {
+                                              name,
+                                              spec,
+                                              stats: usageRoles[name],
+                                              active: (usageRoles1h[name]?.requests ?? 0) > 0,
+                                              totalTokens: fleetTokens,
+                                              show: !rolesCollapsed,
+                                              index: i,
+                                              key: name,
+                                              pulse: activeNow
+                                            }))
+                                      }))
+                                : jsx('div', {
+                                    className: 'text-xs text-(--ui-text-quaternary)',
+                                    children: 'no roles live right now'
+                                  }),
+                              // Standby roles — resolved only by fallthrough;
+                              // nothing in their chain is loaded right now.
+                              standbyRoleNames.length > 0
+                                ? jsxs('div', {
+                                    className: 'mt-1 flex flex-col',
+                                    children: [
+                                      jsx('div', {
+                                        className: 'text-[0.6875rem] font-medium text-(--ui-text-quaternary)',
+                                        children: `standby · ${standbyRoleNames.length}`
+                                      }),
+                                      jsx('div', {
+                                        className: 'flex flex-col opacity-60',
+                                        children: standbyRoleNames.map((name, i) =>
+                                          jsx(RoleRow, {
+                                            name,
+                                            spec: standbyRoles[name],
+                                            stats: usageRoles[name],
+                                            active: false,
+                                            totalTokens: fleetTokens,
+                                            show: !rolesCollapsed,
+                                            index: i,
+                                            key: name,
+                                            pulse: false
+                                          }))
+                                      })
+                                    ]
+                                  })
+                                : null,
+                              // Loaded models no role claims — on the fleet
+                              // but not part of any template.
+                              unassignedModels.length > 0
+                                ? jsxs('div', {
+                                    className: 'mt-1 flex flex-col',
+                                    children: [
+                                      jsx('div', {
+                                        className: 'text-[0.6875rem] font-medium text-(--ui-text-quaternary)',
+                                        children: `loaded · no role · ${unassignedModels.length}`
+                                      }),
+                                      jsx('div', {
+                                        className: 'flex flex-col',
+                                        children: unassignedModels.map(m =>
+                                          jsxs('div', {
+                                            className: 'flex items-center gap-2 border-b border-(--ui-stroke-secondary) py-1 last:border-0',
+                                            children: [
+                                              jsx(StatusDot, {
+                                                color: DOT_LIVE,
+                                                className: 'h-1.5 w-1.5 shrink-0 rounded-full'
+                                              }),
+                                              jsx(Tip, {
+                                                label: m,
+                                                children: jsx('span', {
+                                                  className: 'block truncate font-mono text-[0.6875rem] text-(--ui-text-tertiary)',
+                                                  children: m
+                                                })
+                                              })
+                                            ]
+                                          }, m))
+                                      })
+                                    ]
+                                  })
+                                : null
+                            ]
+                          })
                         : jsx('div', {
                             className: 'text-xs text-(--ui-text-quaternary)',
                             children: rv.status

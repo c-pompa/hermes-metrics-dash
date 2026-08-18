@@ -1,5 +1,5 @@
 name: metrics-dashboard
-version: 0.4.0
+version: 0.5.0
 description: >-
   Live LLM metrics dashboard — recent requests, health findings, usage map,
   and a model-router interop view. Backend routes mount at

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-08-18 — Roles roster: live/standby split + unassigned-models group
+
+The Roles section now shows **only roles whose resolved model is confirmed
+loaded by the router's presence poll** — "what we currently have available".
+Two new groups sit below the roster:
+
+- **standby · N** — roles that resolve only by fallthrough (nothing in their
+  candidate chain is loaded right now), rendered dimmed with their idle
+  RoleRow. Previously these sat in the main roster looking indistinguishable
+  from live roles (e.g. `hermes/vision` resolving to the OCR fallthrough).
+- **loaded · no role · N** — models live on the fleet that no role claims,
+  so spare capacity is visible instead of hidden (e.g. a freshly loaded
+  model before it's added to a chain).
+
+Liveness keys off the resolved candidate's `live` flag in
+`candidates_detail`, not on `resolved` alone — non-strict roles resolve via
+fallthrough even when nothing is loaded. Helpers live in a marked
+`fleet-live-helpers` block (`fleetRoleLive` / `fleetSplitLive` /
+`fleetUnassignedModels`), covered by `tests/fleet-live-helpers.test.js`.
+The router config itself needed no prune — every candidate in
+`router-config.json` cross-checks as present on the fleet.
+
 ## 2026-08-18 — DSv4 Routing section (flash/pro split + smart-routing lens)
 
 New collapsible **DSv4 Routing** section in the G1 pane, tracking the
