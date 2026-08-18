@@ -1,5 +1,5 @@
 /**
- * metrics-dashboard — Hermes desktop plugin (v0.3.1).
+ * metrics-dashboard — Hermes desktop plugin (v0.4.0).
  * Live LLM metrics: a statusbar chip with rolling tokens/sec + ONE merged
  * pane ("Option G1" single-column layout, see hermes-dashboard-mockups.html):
  * Pulse header (Tiles+: idle compact; busy shows KPI tiles + sparkline +
@@ -36,6 +36,11 @@
  *                        pin the MoA section collapsed/expanded
  *   g1FleetGroup       — 'roles' | 'models': the Roles roster lens
  *                        (default 'roles' = stacked role rows)
+ *   g1Dsv4Collapsed    — '0' expands the DSv4 Routing section (default
+ *                        collapsed)
+ *   g1Dsv4Lens         — 'split' | 'routing': the DSv4 Routing lens
+ *                        (default 'split' = flash/pro KPIs; 'routing' = the
+ *                        smart-routing lane breakdown)
  *   g1FleetActive      — '1' filters the Roles lens to 1h-active roles only
  *   g1LastSeenTs       — unix seconds of the newest api record this pane has
  *                        seen (survives idle hours so "last request" can
@@ -566,6 +571,97 @@ function fleetGroupByModel(roles, usageRoles, usageRoles1h) {
 }
 /* fleet-helpers-end */
 
+// DSv4 Flash/Pro routing helpers for the DSv4 Routing section: classify
+// /recent api records into the flash/pro lanes of the "flash-first,
+// pro-by-exception" architecture (see hermes-dsv4-routing-strategy.md), and
+// into the coarser smart-routing lanes (local fleet vs NVIDIA free tier).
+/* dsv4-helpers-start */
+// Substring match: records carry the full id ('deepseek-ai/deepseek-v4-flash'
+// via the nvidia provider, 'deepseek-v4-pro' via the direct deepseek provider).
+function dsv4Class(model) {
+  const m = String(model ?? '').toLowerCase()
+  if (m.includes('deepseek-v4-flash')) return 'flash'
+  if (m.includes('deepseek-v4-pro')) return 'pro'
+  return null
+}
+
+// Same field fallbacks as summarize(): output_tokens, then the legacy names.
+function dsv4Tokens(r) {
+  const t = Number(r?.output_tokens ?? r?.completion_tokens ?? r?.tokens_out ?? 0)
+  return Number.isFinite(t) && t > 0 ? t : 0
+}
+
+function dsv4Tps(r) {
+  return typeof r?.tps === 'number' && r.tps > 0 ? r.tps : null
+}
+
+// Flash/pro split over the window: { flash: {...}, pro: {...} } with
+// requests / output tokens / tps accumulators (avg = tpsSum / tpsN).
+function dsv4Summary(records) {
+  const out = {
+    flash: { requests: 0, tokens: 0, tpsSum: 0, tpsN: 0 },
+    pro: { requests: 0, tokens: 0, tpsSum: 0, tpsN: 0 }
+  }
+  for (const r of records || []) {
+    if (r?.kind !== 'api') continue
+    const cls = dsv4Class(r.model)
+    if (!cls) continue
+    const b = out[cls]
+    b.requests++
+    b.tokens += dsv4Tokens(r)
+    const tps = dsv4Tps(r)
+    if (tps != null) {
+      b.tpsSum += tps
+      b.tpsN++
+    }
+  }
+  return out
+}
+
+// Pro share of DSv4 requests (0-100) — the "escalation rate" KPI. The
+// architecture target is pro-by-exception, so a sustained high share means
+// the flash-first routing is not holding. 0 when there is no DSv4 traffic.
+function dsv4ProShare(sum) {
+  const total = (sum?.flash?.requests ?? 0) + (sum?.pro?.requests ?? 0)
+  if (total <= 0) return 0
+  return Math.round((100 * (sum?.pro?.requests ?? 0)) / total)
+}
+
+// Smart-routing lane for one record: the DSv4 classes win first, then the
+// local fleet providers, then other NVIDIA free-tier models, then anything
+// else. kind must be 'api' for the record to count at all (caller filters).
+const ROUTING_LOCAL_PROVIDERS = ['lmstudio', 'model-router', 'ollama']
+
+function routingLane(r) {
+  const cls = dsv4Class(r?.model)
+  if (cls) return cls
+  const p = String(r?.provider ?? '').toLowerCase()
+  if (ROUTING_LOCAL_PROVIDERS.includes(p)) return 'local'
+  if (p === 'nvidia') return 'nvidia'
+  if (!p) return 'other'
+  return 'cloud'
+}
+
+// Per-lane request/token totals, ordered for display: the routing path
+// (local -> flash -> nvidia -> pro) first, then the rest. Only lanes with
+// traffic are included.
+function routingSummary(records) {
+  const lanes = new Map()
+  for (const r of records || []) {
+    if (r?.kind !== 'api') continue
+    const lane = routingLane(r)
+    const b = lanes.get(lane) ?? { lane, requests: 0, tokens: 0 }
+    b.requests++
+    b.tokens += dsv4Tokens(r)
+    lanes.set(lane, b)
+  }
+  const order = ['local', 'flash', 'nvidia', 'pro', 'cloud', 'other']
+  return [...lanes.values()].sort(
+    (a, b) => order.indexOf(a.lane) - order.indexOf(b.lane)
+  )
+}
+/* dsv4-helpers-end */
+
 // Normalize one note entry to { kind, date, title, summary, details }.
 // details is a string or an array of strings (or null). Raw JSON strings
 // that fail to parse degrade to a placeholder instead of rendering the blob.
@@ -626,6 +722,11 @@ export default {
     const g1FleetGroup = atom(storage.get('g1FleetGroup', 'roles') === 'models' ? 'models' : 'roles')
     const g1FleetActive = atom(storage.get('g1FleetActive', '0') === '1')
     const g1Metric = atom(validMetric(storage.get('g1Metric', 'requests')))
+    // DSv4 Routing section: collapse state + lens. Lens is 'split' (flash vs
+    // pro KPIs) or 'routing' (smart-routing lane breakdown — local fleet vs
+    // NVIDIA free tier). Both persist like the other G1 view state.
+    const g1Dsv4Collapsed = atom(storage.get('g1Dsv4Collapsed', '1') === '1')
+    const g1Dsv4Lens = atom(storage.get('g1Dsv4Lens', 'split') === 'routing' ? 'routing' : 'split')
     storage.remove('g1FleetView')
 
     // Resolved metrics-source base URL from the backend's /health, so the
@@ -1241,6 +1342,137 @@ export default {
       })
     }
 
+    // DSv4 Routing section body. Two lenses: 'split' shows flash vs pro KPIs
+    // (request split, pro share = escalation rate, avg tps per lane); 'routing'
+    // shows the smart-routing lane breakdown (local fleet / flash / other
+    // NVIDIA / pro / other cloud) as share-bar rows. Empty DSv4 traffic renders
+    // a quiet idle note, matching the MoA idle state.
+    const DSV4_LANE_LABELS = {
+      local: 'local fleet',
+      flash: 'v4-flash',
+      nvidia: 'nvidia (other)',
+      pro: 'v4-pro',
+      cloud: 'other cloud',
+      other: 'unknown'
+    }
+
+    function Dsv4View({ records, lens, onLens }) {
+      const sum = dsv4Summary(records)
+      const hasDsv4 = sum.flash.requests + sum.pro.requests > 0
+      const proShare = dsv4ProShare(sum)
+      const lensCls = (key) => cn(
+        'rounded border px-1.5 py-0.5 text-[0.6875rem] transition-colors',
+        lens === key
+          ? 'border-(--ui-accent) bg-(--ui-accent/10) text-(--ui-accent)'
+          : 'border-(--ui-stroke-secondary) hover:text-foreground'
+      )
+      const laneRow = (label, b, total) => {
+        const share = total > 0
+          ? Math.min(100, Math.max(2, Math.round((100 * b.tokens) / total)))
+          : 0
+        return jsxs('div', {
+          className: 'border-b border-(--ui-stroke-secondary) py-1 last:border-0',
+          children: [
+            jsxs('div', {
+              className: 'flex items-baseline justify-between gap-2',
+              children: [
+                jsx('span', { className: 'truncate text-xs', children: label }),
+                jsx('span', {
+                  className: 'shrink-0 text-xs text-(--ui-text-tertiary)',
+                  children: [
+                    `${b.requests} req · ${fmt(b.tokens)} tok`,
+                    b.tpsN ? ` · ${(b.tpsSum / b.tpsN).toFixed(1)} t/s` : ''
+                  ].join('')
+                })
+              ]
+            }),
+            jsx('div', {
+              className: 'mt-0.5 h-1 overflow-hidden rounded bg-(--ui-stroke-secondary)',
+              children: jsx('div', {
+                className: 'h-full rounded bg-(--ui-accent)',
+                style: {
+                  width: `${share}%`,
+                  transition: reduceMotion() ? undefined : `width ${BAR_MS}ms ease-out`
+                }
+              })
+            })
+          ]
+        }, label)
+      }
+
+      return jsxs('div', {
+        className: 'flex flex-col gap-1.5',
+        children: [
+          jsxs('div', {
+            className: 'flex items-center gap-1.5',
+            children: [
+              jsx('button', {
+                type: 'button',
+                'aria-pressed': lens === 'split',
+                className: lensCls('split'),
+                onClick: () => onLens('split'),
+                children: 'flash/pro'
+              }),
+              jsx('button', {
+                type: 'button',
+                'aria-pressed': lens === 'routing',
+                className: lensCls('routing'),
+                onClick: () => onLens('routing'),
+                children: 'smart routing'
+              })
+            ]
+          }),
+          lens === 'split'
+            ? !hasDsv4
+              ? jsx('div', {
+                  className: 'rounded border border-dashed border-(--ui-stroke-secondary) px-3 py-2.5 text-center text-xs text-(--ui-text-quaternary)',
+                  children: 'No DeepSeek V4 traffic in the last hour.'
+                })
+              : jsxs('div', {
+                  className: 'flex flex-col gap-1',
+                  children: [
+                    jsxs('div', {
+                      className: 'flex gap-1.5',
+                      children: [
+                        jsx(Kpi, { value: String(sum.flash.requests), label: 'flash req' }),
+                        jsx(Kpi, { value: String(sum.pro.requests), label: 'pro req' }),
+                        jsx(Kpi, { value: `${proShare}%`, label: 'pro share' })
+                      ]
+                    }),
+                    laneRow('deepseek-v4-flash', sum.flash, sum.flash.tokens + sum.pro.tokens),
+                    laneRow('deepseek-v4-pro', sum.pro, sum.flash.tokens + sum.pro.tokens),
+                    jsx('div', {
+                      className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
+                      children: 'flash-first, pro-by-exception — pro share should stay low'
+                    })
+                  ]
+                })
+            : (() => {
+                const lanes = routingSummary(records)
+                const total = lanes.reduce((n, l) => n + l.tokens, 0)
+                return lanes.length === 0
+                  ? jsx('div', {
+                      className: 'rounded border border-dashed border-(--ui-stroke-secondary) px-3 py-2.5 text-center text-xs text-(--ui-text-quaternary)',
+                      children: 'No routed traffic in the last hour.'
+                    })
+                  : jsxs('div', {
+                      className: 'flex flex-col gap-1',
+                      children: [
+                        jsx('div', {
+                          children: lanes.map(l =>
+                            laneRow(DSV4_LANE_LABELS[l.lane] ?? l.lane, l, total))
+                        }),
+                        jsx('div', {
+                          className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
+                          children: 'token share by routing lane · last hour'
+                        })
+                      ]
+                    })
+              })()
+        ]
+      })
+    }
+
     function MetricsPane() {
       const gateway = useValue(host.state.gateway)
       const model = useValue(host.state.model)
@@ -1253,6 +1485,8 @@ export default {
       const fleetGroup = useValue(g1FleetGroup)
       const fleetActive = useValue(g1FleetActive)
       const metricSel = useValue(g1Metric)
+      const dsv4Collapsed = useValue(g1Dsv4Collapsed)
+      const dsv4Lens = useValue(g1Dsv4Lens)
       const { data, isError, error } = useQuery({
         queryKey: RECENT_KEY,
         queryFn: fetchRecent,
@@ -1462,6 +1696,27 @@ export default {
                       })
                 ]
               }),
+              // DSv4 Routing: flash/pro split + smart-routing lane breakdown,
+              // computed from the same /recent records as the Metrics section
+              // (no extra query). Hidden only when the source is down — the
+              // section carries its own idle states.
+              !down
+                ? jsx(Section, {
+                    title: 'DSv4 Routing',
+                    collapsed: dsv4Collapsed,
+                    onToggle: toggle(g1Dsv4Collapsed, 'g1Dsv4Collapsed', dsv4Collapsed),
+                    children: [
+                      jsx(Dsv4View, {
+                        records: recordsOf(data),
+                        lens: dsv4Lens,
+                        onLens: (l) => {
+                          g1Dsv4Lens.set(l)
+                          storage.set('g1Dsv4Lens', l)
+                        }
+                      })
+                    ]
+                  })
+                : null,
               rv.up && (busy || Object.keys(rv.usage?.roles ?? {}).length > 0)
                 ? jsx(Section, {
                     title: 'Roles',

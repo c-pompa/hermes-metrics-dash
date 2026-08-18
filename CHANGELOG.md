@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-08-18 — DSv4 Routing section (flash/pro split + smart-routing lens)
+
+New collapsible **DSv4 Routing** section in the G1 pane, tracking the
+"flash-first, pro-by-exception" DeepSeek V4 architecture
+(`hermes-dsv4-routing-strategy.md`). Computed client-side from the same
+`/recent` records the Metrics section already polls — no new backend route.
+Two lenses, selected by a chip pair matching the FleetView idiom:
+
+- **flash/pro** (default): `flash req` / `pro req` / `pro share` KPIs plus
+  per-model token-share rows. Pro share is the escalation rate; the caption
+  notes it should stay low. Idle DSv4 traffic renders a dashed empty state
+  (same treatment as the MoA idle box).
+- **routing**: the smart-model-routing lane breakdown — `local` (lmstudio /
+  model-router / ollama providers), `flash`, `nvidia` (other free-tier
+  models), `pro`, `cloud`, `other` — as token-share rows ordered along the
+  routing path.
+
+Classification is by substring on the record's model id
+(`deepseek-v4-flash` / `deepseek-v4-pro`), so both the NVIDIA-hosted and
+direct-deepseek provider ids land in the right lane. Helpers live in a
+marked `dsv4-helpers` block in `desktop-plugin/plugin.js` and are covered
+by `tests/dsv4-helpers.test.js` (extract+eval, same pattern as the fleet
+helpers). View state persists under `g1Dsv4Collapsed` (default collapsed)
+and `g1Dsv4Lens`.
+
 ## 2026-08-16 — Roles "active" signal now tracks a fresh 1h window
 
 The Roles "active" count, the active-only filter, and the per-role busy dot
