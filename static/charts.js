@@ -282,7 +282,8 @@ function svgCrosshairFrame(view, sx) {
     const name = s.model.length > 24 ? s.model.slice(0, 23) + "…" : s.model;
     rows.push({ color: s.color, y: y(best.v), label: `${name} · ${view.fmt(best.v)}` });
   }
-  if (!rows.length) return null;
+  // No nearby points still shows the bare line: the crosshair is synced
+  // across charts, so a gap in one chart must not blank the shared marker.
   return { ts, rows, H, padT, padB, W, sx };
 }
 function svgCrosshairRender(g, frame) {
@@ -299,28 +300,49 @@ function svgCrosshairRender(g, frame) {
   g.innerHTML = html;
   g.style.display = "block";
 }
-function updateSvgCrosshair(svgId, view, clientX) {
-  if (!view || !view.scale) return;
-  const svg = $(svgId);
-  const g = svg && svg.querySelector ? svg.querySelector(".crosshair") : null;
-  if (!g) return;
-  svgCrosshairRender(g, svgCrosshairFrame(view, svgXFor(svgId, clientX)));
+/* Synced crosshair registry: pointer hover on any attached time-domain
+   chart computes a timestamp, and every registered chart draws its
+   crosshair at that same ts. Tooltips stay per-chart (only the hovered
+   chart shows one); only the vertical line syncs. */
+const crosshairCharts = new Map();   // svgId -> getView
+function svgXToTs(scale, sx) {
+  return scale.t0 + (sx - scale.padL) / (scale.W - scale.padL - scale.padR) * (scale.t1 - scale.t0);
+}
+function svgTsToX(scale, ts) {
+  return scale.padL + (ts - scale.t0) / (scale.t1 - scale.t0) * (scale.W - scale.padL - scale.padR);
+}
+function syncSvgCrosshairs(ts) {
+  for (const [svgId, getView] of crosshairCharts) {
+    const view = getView();
+    if (!view || !view.scale) continue;
+    const svg = $(svgId);
+    const g = svg && svg.querySelector ? svg.querySelector(".crosshair") : null;
+    if (!g) continue;
+    svgCrosshairRender(g, svgCrosshairFrame(view, svgTsToX(view.scale, ts)));
+  }
+}
+function hideAllSvgCrosshairs() {
+  for (const svgId of crosshairCharts.keys()) hideSvgCrosshair(svgId);
 }
 function attachSvgCrosshair(wrapId, svgId, getView) {
   const wrap = $(wrapId);
   if (!wrap || wrap.dataset.crosshairBound) return;
   wrap.dataset.crosshairBound = "1";
+  crosshairCharts.set(svgId, getView);
   wrap.addEventListener("pointermove", ev => {
     if (ev.pointerType === "touch") return;
-    updateSvgCrosshair(svgId, getView(), ev.clientX);
+    const view = getView();
+    if (!view || !view.scale) return;
+    syncSvgCrosshairs(svgXToTs(view.scale, svgXFor(svgId, ev.clientX)));
   });
   wrap.addEventListener("pointerleave", ev => {
-    if (ev.pointerType !== "touch") hideSvgCrosshair(svgId);
+    if (ev.pointerType !== "touch") hideAllSvgCrosshairs();
   });
 }
-function hideMainCrosshair() { hideSvgCrosshair("chart"); }
+function hideMainCrosshair() { hideAllSvgCrosshairs(); }
 function updateMainCrosshair(clientX) {
-  updateSvgCrosshair("chart", { scale: chartScale, series: chartSeries, fmt: v => `${fmt1(v)} ${metricLabel[metric]}` }, clientX);
+  if (!chartScale) return;
+  syncSvgCrosshairs(svgXToTs(chartScale, chartSvgX(clientX)));
 }
 let chartBrush = null;   // { x0, x1 } in viewBox units while dragging
 function updateBrushRect() {
@@ -339,6 +361,7 @@ function attachMainChartInteractions() {
   const wrap = $("chartwrap");
   if (!wrap || wrap.dataset.mainBound) return;
   wrap.dataset.mainBound = "1";
+  crosshairCharts.set("chart", () => ({ scale: chartScale, series: chartSeries, fmt: v => `${fmt1(v)} ${metricLabel[metric]}` }));
   wrap.addEventListener("pointermove", ev => {
     if (ev.pointerType === "touch") return;
     if (chartBrush) {
