@@ -128,8 +128,8 @@ test("noteText / notesOf normalize string and object notes", () => {
 });
 
 test("sourceLabel labels http URLs and local-file mode", () => {
-  assert.equal(sourceLabel({ source: "http", base_url: "http://10.88.1.208:8899" }),
-    "http://10.88.1.208:8899");
+  assert.equal(sourceLabel({ source: "http", base_url: "http://100.73.11.35:8899" }),
+    "http://100.73.11.35:8899");
   assert.equal(sourceLabel({ source: "local-file", path: "/home/u/.hermes/metrics/requests.jsonl" }),
     "local file /home/u/.hermes/metrics/requests.jsonl");
   // The local-file health() payload carries mode instead of source.

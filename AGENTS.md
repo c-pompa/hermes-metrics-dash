@@ -6,8 +6,8 @@ http://100.73.11.35:8899 (plain LAN is blocked). Stdlib-only Python (`app.py`) +
 
 ## Deploy
 
-- Remote `mini` = `ssh://christianpompa@10.88.1.208/Users/christianpompa/hermes-metrics-dash`
-  (SSH works BatchMode as `christianpompa@10.88.1.208`).
+- Remote `mini` = `ssh://christianpompa@100.73.11.35/Users/christianpompa/hermes-metrics-dash`
+  (SSH works BatchMode as `christianpompa@100.73.11.35`).
 - The mini checks out `main` and usually has **uncommitted WIP** — always
   `git stash push` before merge/pull and `git stash pop` after; never force-reset there.
 - `origin/main` moves without this local clone — fetch first; don't assume local `main` is current.

@@ -39,9 +39,14 @@ MODES = (
 MODE_IDS = {m["id"] for m in MODES}
 
 MIN_CONTEXT_LENGTH = 64000
-# Single-model is for long tool-heavy runs; MoA modes keep the tighter loop guard.
-SINGLE_MAX_TURNS = 90
-MOA_MAX_TURNS = 30
+# MoA compression floor: how many trailing messages stay uncompressed.
+PROTECT_LAST_N = 6
+# Router-era MoA token budget for the MoA panel (refs + aggregator).
+MOA_MAX_TOKENS = 4096
+# Single-model and MoA modes run the same loop guard (unified 2026-08:
+# long tool-heavy chains need the headroom in both modes).
+SINGLE_MAX_TURNS = 150
+MOA_MAX_TURNS = SINGLE_MAX_TURNS
 
 DEFAULT_MBP_SSH = os.environ.get("ENV_MODE_MBP_SSH", "cpompa-mac@10.88.5.87")
 DEFAULT_MBP_CONFIG = os.environ.get("ENV_MODE_MBP_CONFIG", "~/.hermes/config.yaml")
@@ -59,7 +64,7 @@ DEFAULT_BACKUP_ROOT = os.environ.get(
     "ENV_MODE_BACKUP_ROOT", os.path.expanduser("~/.hermes/backups")
 )
 
-SINGLE_MODEL_ID = "qwen3.6-35b-a3b-claude-4.6-opus-reasoning-distilled"
+SINGLE_MODEL_ID = "qwen3.6-35b-a3b-uncensored-genesis-hermes-v5"
 # Host-local LM Studio. Mini (primary agent) and MBP (fallback-only) both use
 # loopback so each machine talks to its own LMS; do not hardcode the peer LAN IP.
 SINGLE_BASE_URL = "http://127.0.0.1:1234/v1"
@@ -117,22 +122,22 @@ def baseline_snippet_from_config(cfg: dict) -> dict:
     _ensure_context_length(model)
     return {
         "model": {
-            "provider": model.get("provider", "moa"),
-            "default": model.get("default", "test"),
-            "base_url": model.get("base_url", "moa://local"),
+            "provider": model.get("provider", "lmstudio"),
+            "default": model.get("default", "qwen3.6-35b-a3b-uncensored-genesis-hermes-v5"),
+            "base_url": model.get("base_url", "http://127.0.0.1:1234/v1"),
             "max_tokens": model.get("max_tokens", 8192),
             "context_length": model.get("context_length", MIN_CONTEXT_LENGTH),
         },
         "compression": {
             "threshold": compression.get("threshold", 0.5),
-            "protect_last_n": compression.get("protect_last_n", 20),
+            "protect_last_n": compression.get("protect_last_n", PROTECT_LAST_N),
         },
         "moa": {
-            "default_preset": moa.get("default_preset", "test"),
+            "default_preset": moa.get("default_preset", "lan"),
             "max_tokens": moa.get("max_tokens", 2048),
         },
         "agent": {
-            "max_turns": agent.get("max_turns", 30),
+            "max_turns": agent.get("max_turns", 150),
         },
         "moa_preset_test_max_tokens": (
             ((moa.get("presets") or {}).get("test") or {}).get("max_tokens")
@@ -183,8 +188,9 @@ def write_active_mode(mode: str, state_dir: str | Path = None) -> None:
 def apply_mode_to_config(cfg: dict, mode: str, baseline: dict = None) -> dict:
     """Return a deep-copied config with the named mode applied.
 
-    NOTE: this patch logic is mirrored in scripts/env_mode_remote_apply.py
-    (runs on MBP over SSH). Keep the two in sync or Mini and MBP diverge.
+    NOTE: scripts/env_mode_remote_apply.py delegates to this function (it is
+    scp'd to the remote host alongside env_mode.py), so Mini and MBP cannot
+    diverge.
     """
     if mode not in MODE_IDS:
         raise ValueError(f"unknown mode: {mode}")
@@ -197,14 +203,14 @@ def apply_mode_to_config(cfg: dict, mode: str, baseline: dict = None) -> dict:
     test_preset = presets.setdefault("test", {})
 
     if mode == MODE_OPTIMIZED:
-        model["provider"] = "moa"
-        model["default"] = model.get("default") or "test"
-        if not model.get("base_url"):
-            model["base_url"] = "moa://local"
+        # Router-era MoA (2026-07-27): provider/model routing stays as
+        # configured; the mode only enables the MoA panel with the router-role
+        # `lan` preset (moa-ref-a/b/c + moa-agg via the model-router).
         compression["threshold"] = 0.4
-        compression["protect_last_n"] = 10
-        moa["max_tokens"] = 1024
-        test_preset["max_tokens"] = 1024
+        compression["protect_last_n"] = PROTECT_LAST_N
+        moa["enabled"] = True
+        moa["default_preset"] = "lan"
+        moa["max_tokens"] = MOA_MAX_TOKENS
         agent["max_turns"] = MOA_MAX_TURNS
         _ensure_context_length(model)
         return out
@@ -222,9 +228,9 @@ def apply_mode_to_config(cfg: dict, mode: str, baseline: dict = None) -> dict:
     b_comp = base.get("compression") or {}
     b_moa = base.get("moa") or {}
     b_agent = base.get("agent") or {}
-    model["provider"] = b_model.get("provider", "moa")
-    model["default"] = b_model.get("default", "test")
-    model["base_url"] = b_model.get("base_url", "moa://local")
+    model["provider"] = b_model.get("provider", "lmstudio")
+    model["default"] = b_model.get("default", "qwen3.6-35b-a3b-uncensored-genesis-hermes-v5")
+    model["base_url"] = b_model.get("base_url", "http://127.0.0.1:1234/v1")
     if "max_tokens" in b_model:
         model["max_tokens"] = b_model["max_tokens"]
     model["context_length"] = max(
@@ -232,14 +238,14 @@ def apply_mode_to_config(cfg: dict, mode: str, baseline: dict = None) -> dict:
         MIN_CONTEXT_LENGTH,
     )
     compression["threshold"] = b_comp.get("threshold", 0.5)
-    compression["protect_last_n"] = b_comp.get("protect_last_n", 20)
-    moa["default_preset"] = b_moa.get("default_preset", "test")
+    compression["protect_last_n"] = b_comp.get("protect_last_n", PROTECT_LAST_N)
+    moa["default_preset"] = b_moa.get("default_preset", "lan")
     moa["max_tokens"] = b_moa.get("max_tokens", 2048)
     if base.get("moa_preset_test_max_tokens") is not None:
         test_preset["max_tokens"] = base["moa_preset_test_max_tokens"]
     elif "max_tokens" not in test_preset:
         test_preset["max_tokens"] = moa["max_tokens"]
-    agent["max_turns"] = b_agent.get("max_turns", 30)
+    agent["max_turns"] = b_agent.get("max_turns", 150)
     return out
 
 
@@ -433,6 +439,8 @@ def sync_mode_to_mbp(
         raise FileNotFoundError(f"missing remote apply script: {REMOTE_APPLY_SCRIPT}")
 
     remote_path = "/tmp/hermes-env-mode-remote-apply.py"
+    remote_dir = "/tmp"
+    ENV_MODE_FILE = Path(__file__).resolve()
     payload = json.dumps({"mode": mode, "baseline": baseline, "config": mbp_config})
     identity = mbp_identity or DEFAULT_MBP_IDENTITY
     ssh_base = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
@@ -440,7 +448,8 @@ def sync_mode_to_mbp(
         ssh_base = ["-i", identity, "-o", "IdentitiesOnly=yes", *ssh_base]
 
     scp = run(
-        ["scp", *ssh_base, str(REMOTE_APPLY_SCRIPT), f"{mbp_ssh}:{remote_path}"],
+        ["scp", *ssh_base, str(REMOTE_APPLY_SCRIPT), str(ENV_MODE_FILE),
+         f"{mbp_ssh}:{remote_dir}"],
         capture_output=True,
         text=True,
         timeout=30,

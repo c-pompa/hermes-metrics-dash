@@ -3,3 +3,8 @@ __pycache__/
 .DS_Store
 .superpowers/
 tmp/
+*.bak*
+metrics.db
+metrics.db-*
+analyze_*.py
+demo-*.html

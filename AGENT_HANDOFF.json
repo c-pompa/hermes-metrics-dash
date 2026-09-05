@@ -12,7 +12,7 @@
     "name": "hermes-metrics-dash",
     "purpose": "LAN observability for the Hermes agent + LM Studio LM Link pool: per-request metrics, host stats, KV pool pressure, compression health.",
     "repo": "gitlab.local:cpompa/hermes-metrics-dash.git (gitlab.cpompa.com, project cpompa/hermes-metrics-dash)",
-    "checkout": "christianpompa@10.88.1.208:~/hermes-metrics-dash",
+    "checkout": "christianpompa@100.73.11.35:~/hermes-metrics-dash",
     "server": {
       "url": "http://100.73.11.35:8899",
       "process": "launchd ai.hermes.metricsdash -> /usr/bin/python3 ~/hermes-metrics-dash/app.py",
@@ -84,7 +84,7 @@
   },
   "topology": {
     "mini": {
-      "host": "christians-mini / 10.88.1.208",
+      "host": "christians-mini / 100.73.11.35",
       "ram_gb": 32,
       "roles": [
         "hermes gateway :8642",

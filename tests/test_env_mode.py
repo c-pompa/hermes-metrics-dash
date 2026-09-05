@@ -46,9 +46,10 @@ class EnvModeUnitTests(unittest.TestCase):
     def test_optimized_moa_changes_managed_knobs_only(self):
         after = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_OPTIMIZED)
         self.assertEqual(after["compression"]["threshold"], 0.4)
-        self.assertEqual(after["compression"]["protect_last_n"], 10)
-        self.assertEqual(after["moa"]["max_tokens"], 1024)
-        self.assertEqual(after["moa"]["presets"]["test"]["max_tokens"], 1024)
+        self.assertEqual(after["compression"]["protect_last_n"], env_mode.PROTECT_LAST_N)
+        self.assertEqual(after["moa"]["max_tokens"], env_mode.MOA_MAX_TOKENS)
+        self.assertEqual(after["moa"]["presets"]["test"]["max_tokens"],
+                         SAMPLE["moa"]["presets"]["test"]["max_tokens"])
         self.assertEqual(after["model"]["provider"], "moa")
         self.assertEqual(after["moa"]["presets"]["test"]["aggregator"]["model"], "keep-me")
         self.assertGreaterEqual(after["model"]["context_length"], 64000)
@@ -66,14 +67,12 @@ class EnvModeUnitTests(unittest.TestCase):
     def test_single_model_raises_max_turns(self):
         after = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_SINGLE)
         self.assertEqual(after["agent"]["max_turns"], env_mode.SINGLE_MAX_TURNS)
-        self.assertEqual(after["agent"]["max_turns"], 90)
 
     def test_optimized_moa_resets_max_turns_after_single(self):
         single = env_mode.apply_mode_to_config(SAMPLE, env_mode.MODE_SINGLE)
-        self.assertEqual(single["agent"]["max_turns"], 90)
+        self.assertEqual(single["agent"]["max_turns"], env_mode.SINGLE_MAX_TURNS)
         after = env_mode.apply_mode_to_config(single, env_mode.MODE_OPTIMIZED)
         self.assertEqual(after["agent"]["max_turns"], env_mode.MOA_MAX_TURNS)
-        self.assertEqual(after["agent"]["max_turns"], 30)
 
     def test_restore_uses_baseline(self):
         baseline = env_mode.baseline_snippet_from_config(SAMPLE)
