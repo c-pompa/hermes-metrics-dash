@@ -1,5 +1,67 @@
 # Changelog
 
+## 2026-08-18 — Roles roster: live/standby split + unassigned-models group
+
+The Roles section now shows **only roles whose resolved model is confirmed
+loaded by the router's presence poll** — "what we currently have available".
+Two new groups sit below the roster:
+
+- **standby · N** — roles that resolve only by fallthrough (nothing in their
+  candidate chain is loaded right now), rendered dimmed with their idle
+  RoleRow. Previously these sat in the main roster looking indistinguishable
+  from live roles (e.g. `hermes/vision` resolving to the OCR fallthrough).
+- **loaded · no role · N** — models live on the fleet that no role claims,
+  so spare capacity is visible instead of hidden (e.g. a freshly loaded
+  model before it's added to a chain).
+
+Liveness keys off the resolved candidate's `live` flag in
+`candidates_detail`, not on `resolved` alone — non-strict roles resolve via
+fallthrough even when nothing is loaded. Helpers live in a marked
+`fleet-live-helpers` block (`fleetRoleLive` / `fleetSplitLive` /
+`fleetUnassignedModels`), covered by `tests/fleet-live-helpers.test.js`.
+The router config itself needed no prune — every candidate in
+`router-config.json` cross-checks as present on the fleet.
+
+## 2026-08-18 — DSv4 Routing section (flash/pro split + smart-routing lens)
+
+New collapsible **DSv4 Routing** section in the G1 pane, tracking the
+"flash-first, pro-by-exception" DeepSeek V4 architecture
+(`hermes-dsv4-routing-strategy.md`). Computed client-side from the same
+`/recent` records the Metrics section already polls — no new backend route.
+Two lenses, selected by a chip pair matching the FleetView idiom:
+
+- **flash/pro** (default): `flash req` / `pro req` / `pro share` KPIs plus
+  per-model token-share rows. Pro share is the escalation rate; the caption
+  notes it should stay low. Idle DSv4 traffic renders a dashed empty state
+  (same treatment as the MoA idle box).
+- **routing**: the smart-model-routing lane breakdown — `local` (lmstudio /
+  model-router / ollama providers), `flash`, `nvidia` (other free-tier
+  models), `pro`, `cloud`, `other` — as token-share rows ordered along the
+  routing path.
+
+Classification is by substring on the record's model id
+(`deepseek-v4-flash` / `deepseek-v4-pro`), so both the NVIDIA-hosted and
+direct-deepseek provider ids land in the right lane. Helpers live in a
+marked `dsv4-helpers` block in `desktop-plugin/plugin.js` and are covered
+by `tests/dsv4-helpers.test.js` (extract+eval, same pattern as the fleet
+helpers). View state persists under `g1Dsv4Collapsed` (default collapsed)
+and `g1Dsv4Lens`.
+
+## 2026-08-16 — Roles "active" signal now tracks a fresh 1h window
+
+The Roles "active" count, the active-only filter, and the per-role busy dot
+previously keyed off the **24h** usage map, so the number effectively froze
+(only changing when a role first touched traffic or aged out a full day
+later). They now derive from a new `usage_1h` section on `/router-view`
+(`router_core.usage(since="1h")`), matching the Metrics section's hour
+window and making the pane respond to live usage. The 24h map is retained
+for per-role `req`/`err`/`p95` and the token-share bars, which read better
+over a longer horizon. `RoleRow` / `ModelRoleRow` take an explicit `active`
+prop (fixes `ModelRoleRow`'s dead `spec.requests` busy check); the stacked
+roster still sorts busiest-first by 24h traffic. Covered by
+`tests/fleet-helpers.test.js` (stats1h) and `tests/test_plugin_api.py`
+(`usage_1h` present on router-core, degraded on HTTP fallback).
+
 ## 2026-08-16 — Roles view selector (orthogonal) + live pulse
 
 The Roles KPI strip is now a **group-by selector + independent active

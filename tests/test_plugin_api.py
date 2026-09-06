@@ -340,6 +340,8 @@ class PluginApiTest(unittest.TestCase):
         self.assertEqual(body["status"]["data"]["roles"]["main"], "m-a")
         self.assertEqual(body["notes"]["data"]["notes"], ["stub note"])
         self.assertTrue(body["usage"]["available"])
+        # 1h map is the pane's "active" signal — same import, fresh window.
+        self.assertTrue(body["usage_1h"]["available"])
 
     def test_router_view_http_fallback_when_router_core_missing(self):
         router_server, router_url = start_stub(StubRouterHandler)
@@ -359,6 +361,7 @@ class PluginApiTest(unittest.TestCase):
         self.assertEqual(body["notes"]["data"]["notes"], ["rolled main to m-a"])
         # The daemon has no usage endpoint — that section degrades alone.
         self.assertFalse(body["usage"]["available"])
+        self.assertFalse(body["usage_1h"]["available"])
 
     def test_router_view_total_unavailable(self):
         with tempfile.TemporaryDirectory() as tmpdir:

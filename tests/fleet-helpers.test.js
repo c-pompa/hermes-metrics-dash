@@ -69,7 +69,7 @@ test("fleetKpis counts resolved roles with requests as active", () => {
   assert.equal(k.modelCount, 1);
 });
 
-test("fleetActiveRoles returns only roles with 24h requests", () => {
+test("fleetActiveRoles returns only roles with requests in the passed window", () => {
   const roles = {
     a: { resolved: "m/x" },
     b: { resolved: "m/y" },
@@ -109,4 +109,18 @@ test("fleetGroupByModel groups roles per distinct resolved model", () => {
   assert.equal(groups[2].model, null);
   assert.equal(groups[2].roles.length, 1);
   assert.equal(groups[2].roles[0].name, "broken");
+});
+
+test("fleetGroupByModel carries the 1h stats alongside 24h stats", () => {
+  const roles = {
+    main: { resolved: "qwen/foo" },
+    subagent: { resolved: "qwen/foo" }
+  };
+  const usage24h = { main: { requests: 10 }, subagent: { requests: 0 } };
+  const usage1h = { main: { requests: 2 } }; // subagent idle this hour
+  const groups = fleetGroupByModel(roles, usage24h, usage1h);
+  assert.equal(groups[0].roles[0].stats.requests, 10);
+  assert.equal(groups[0].roles[0].stats1h.requests, 2);
+  // subagent is in the 24h map but has no 1h entry → stats1h null.
+  assert.equal(groups[0].roles[1].stats1h, null);
 });

@@ -24,12 +24,12 @@ function loadHelpers() {
     "SPARK_N",
     "WINDOW_S",
     `"use strict";\n${block}\n` +
-      "return { sparkBuckets, relAge, newestApiTs, hourBusy, parseLastSeenTs, freshWithin };"
+      "return { sparkBuckets, metricBuckets, relAge, newestApiTs, hourBusy, parseLastSeenTs, freshWithin };"
   );
   return factory(12, 3600);
 }
 
-const { sparkBuckets, relAge, newestApiTs, hourBusy, parseLastSeenTs, freshWithin } = loadHelpers();
+const { sparkBuckets, metricBuckets, relAge, newestApiTs, hourBusy, parseLastSeenTs, freshWithin } = loadHelpers();
 
 const NOW = 1_000_000;
 
@@ -64,6 +64,40 @@ test("sparkBuckets rejects non-finite now, n, windowS, and ts", () => {
   assert.equal(sparkBuckets([{ kind: "api", ts: NOW }], NOW, { n: 0 }).length, 12);
   assert.deepEqual(sparkBuckets([{ kind: "api", ts: NOW }], NOW, { windowS: 0 }), new Array(12).fill(0));
   assert.deepEqual(sparkBuckets([{ kind: "api", ts: Infinity }], NOW), new Array(12).fill(0));
+});
+
+test("metricBuckets sums output tokens per slot", () => {
+  const records = [
+    { kind: "api", ts: NOW - 100, output_tokens: 30 },
+    { kind: "api", ts: NOW - 100, output_tokens: 40 },
+    { kind: "api", ts: NOW - 600, completion_tokens: 15 },
+    { kind: "heartbeat", ts: NOW - 10, output_tokens: 999 },
+  ];
+  const buckets = metricBuckets(records, NOW, "tokens");
+  assert.equal(buckets.reduce((a, b) => a + b, 0), 85);
+  assert.equal(buckets[11], 70);
+  assert.equal(buckets[10], 15);
+});
+
+test("metricBuckets keeps the best t/s per slot", () => {
+  const records = [
+    { kind: "api", ts: NOW - 100, tps: 12 },
+    { kind: "api", ts: NOW - 100, tps: 40 },
+    { kind: "api", ts: NOW - 100, tokens_per_sec: 25 },
+    // 100 tokens / 10s duration falls back to 10 t/s.
+    { kind: "api", ts: NOW - 600, output_tokens: 100, duration_s: 10 },
+  ];
+  const buckets = metricBuckets(records, NOW, "tps");
+  assert.equal(buckets[11], 40);
+  assert.equal(buckets[10], 10);
+});
+
+test("metricBuckets 'requests' specialization matches sparkBuckets", () => {
+  const records = [
+    { kind: "api", ts: NOW - 100 },
+    { kind: "api", ts: NOW - 600 },
+  ];
+  assert.deepEqual(metricBuckets(records, NOW, "requests"), sparkBuckets(records, NOW));
 });
 
 test("relAge formats seconds through days", () => {
