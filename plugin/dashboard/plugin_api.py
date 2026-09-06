@@ -204,6 +204,9 @@ def _router_core_getters():
         "status": router_core.status,
         "notes": router_core.notes,
         "usage": router_core.usage,
+        # Fresh 1h window drives the pane's "active" signal so it tracks
+        # usage; the 24h map stays for per-role req/token stats.
+        "usage_1h": lambda: router_core.usage(since="1h"),
     }
 
 
@@ -228,6 +231,7 @@ def _router_http_getters():
         "status": lambda: _get("/router/status"),
         "notes": lambda: _get("/router/notes"),
         "usage": _usage_unavailable,
+        "usage_1h": _usage_unavailable,
     }
 
 
@@ -342,7 +346,15 @@ def _ws_upgrade_authorized(ws):
     """
     try:
         from hermes_cli import web_server as _web_server
-    except Exception:
+    except ImportError:
+        # hermes_cli is absent only in the bare-FastAPI test harness. Fail-open
+        # is scoped to this metrics stream (it mirrors session-authed REST
+        # data, never anything more sensitive) and is logged so a production
+        # miss is not silent. Any OTHER import-time error in web_server now
+        # propagates (fail-closed) instead of silently opening the upgrade.
+        log.warning(
+            "metrics WS auth: hermes_cli not importable — accepting upgrade "
+            "(test harness?)")
         return True
     return bool(_web_server._ws_auth_ok(ws))
 
