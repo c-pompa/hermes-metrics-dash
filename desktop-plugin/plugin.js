@@ -886,7 +886,7 @@ export default {
               : 'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
           ),
           type: 'button',
-          onClick: () => window.open(dashboardUrl(), '_blank'),
+          onClick: () => { void ctx.os.openExternal(dashboardUrl()) },
           children: [
             jsx('span', { children: '⚡' }),
             jsx('span', {
@@ -2074,7 +2074,7 @@ export default {
                   jsx('button', {
                     className: 'shrink-0 whitespace-nowrap text-xs text-(--ui-accent) hover:underline',
                     type: 'button',
-                    onClick: () => window.open(dashboardUrl(), '_blank'),
+                    onClick: () => { void ctx.os.openExternal(dashboardUrl()) },
                     children: 'dashboard ↗'
                   })
                 ]
