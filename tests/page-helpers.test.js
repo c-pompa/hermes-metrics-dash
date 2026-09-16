@@ -17,6 +17,9 @@ const {
   recordsOf, outputTokensOf, tpsOf, summarize, modelAvgTps,
   fmt, fmtTps, findingsRules, usageMapEntries,
   roleEntries, describeResolution, noteText, notesOf, sourceLabel,
+  findingsCleanShare, findingsRuleRows, findingsFiring,
+  findingsSparkTip, findingsRuleType, fmtDeltaPts,
+  modelMatches, modelOptions, comparePresets, comparePair, resolveComparePair,
 } = helpers;
 
 test("recordsOf tolerates bare arrays and wrapped shapes", () => {
@@ -84,6 +87,156 @@ test("findingsRules pulls the rules array defensively", () => {
   assert.deepEqual(findingsRules({ days: 7, rules: [{ rule: "R12" }] }), [{ rule: "R12" }]);
   assert.deepEqual(findingsRules({ available: false }), []);
   assert.deepEqual(findingsRules(null), []);
+});
+
+const FINDINGS_SAMPLE = {
+  days: 7,
+  total: 11,
+  rules: [
+    {
+      rule: "R12",
+      label: "guardrail-halt detector (beta)",
+      count: 4,
+      worst_sev: "warn",
+      days_fired: 2,
+      last_ts: 1700000000,
+      example_text: "execute_code blocked · 3× this hour",
+      example_action: "check path",
+      daily: [0, 0, 0, 0, 0, 1, 3],
+    },
+    {
+      rule: "R8",
+      label: "error burst",
+      count: 1,
+      worst_sev: "info",
+      days_fired: 1,
+      daily: [0, 0, 0, 0, 0, 0, 1],
+    },
+    {
+      rule: "R5",
+      label: "pool pressure peak",
+      count: 6,
+      worst_sev: "crit",
+      days_fired: 3,
+      daily: [0, 0, 0, 1, 2, 2, 1],
+    },
+  ],
+};
+
+test("findingsCleanShare averages rule pass and builds a daily spark", () => {
+  const empty = findingsCleanShare(null);
+  assert.equal(empty.pct, null);
+  assert.deepEqual(empty.spark, []);
+  assert.equal(empty.deltaPts, null);
+
+  const v = findingsCleanShare(FINDINGS_SAMPLE);
+  // (5/7 + 6/7 + 4/7) / 3 = 15/21
+  assert.ok(Math.abs(v.pct - 15 / 21) < 1e-9);
+  assert.equal(v.spark.length, 7);
+  assert.equal(v.spark[0], 1);
+  assert.ok(Math.abs(v.spark[3] - 2 / 3) < 1e-9);
+  assert.equal(v.spark[6], 0);
+  assert.ok(Math.abs(v.deltaPts - (0 - 1 / 3)) < 1e-9);
+});
+
+test("findingsRuleRows map pass bars, type, and day-over-day fire delta", () => {
+  const rows = findingsRuleRows(FINDINGS_SAMPLE);
+  assert.equal(rows.length, 3);
+  const r12 = rows.find((r) => r.rule === "R12");
+  assert.equal(r12.type, "log");
+  assert.ok(Math.abs(r12.pass - 5 / 7) < 1e-9);
+  assert.equal(r12.deltaFires, 2);
+  assert.equal(findingsRuleType("R5"), "metric");
+  assert.equal(findingsRuleType("R13"), "log");
+  assert.equal(fmtDeltaPts(1.24), "+1.2");
+  assert.equal(fmtDeltaPts(-1.6), "−1.6");
+  assert.equal(fmtDeltaPts(0), "—");
+});
+
+test("findingsFiring keeps crit/warn and drops ok/info", () => {
+  const firing = findingsFiring(FINDINGS_SAMPLE);
+  assert.deepEqual(firing.map((r) => r.rule), ["R12", "R5"]);
+  assert.equal(findingsFiring({ rules: [] }).length, 0);
+  const tip = findingsSparkTip(0, [0.923, 0.91]);
+  assert.match(tip.title, /1 \/ 2/);
+  assert.match(tip.meta, /92.3%/);
+});
+
+test("modelMatches is exact on the trailing id so glm-5.3 ≠ glm-5.3-flash", () => {
+  assert.equal(modelMatches("z-ai/glm-5.3", "z-ai/glm-5.3"), true);
+  assert.equal(modelMatches("z-ai/glm-5.3", "glm-5.3"), true);
+  assert.equal(modelMatches("z-ai/glm-5.3-flash", "z-ai/glm-5.3"), false);
+  assert.equal(modelMatches("qwen/qwen3.8-27b", "qwen3.8-27b"), true);
+  assert.equal(modelMatches("qwen3.8-27b-hermes", "qwen/qwen3.8-27b"), false);
+  assert.equal(modelMatches("qwen3.8-27b-hermes", "qwen3.8-27b-hermes"), true);
+});
+
+test("comparePresets exposes qwen3.8 router/main and glm 5.3/lite", () => {
+  const presets = comparePresets();
+  assert.deepEqual(presets.map(function (p) { return p.id; }), ["qwen38", "glm53"]);
+  assert.equal(presets[0].left.spec, "qwen/qwen3.8-27b");
+  assert.equal(presets[0].right.spec, "qwen3.8-27b-hermes");
+  assert.equal(presets[1].left.spec, "z-ai/glm-5.3");
+  assert.equal(presets[1].right.spec, "z-ai/glm-5.3-flash");
+  assert.match(presets[1].right.label, /lite/i);
+});
+
+test("resolveComparePair returns a preset or a custom pair", () => {
+  const presets = comparePresets();
+  const qwen = resolveComparePair(presets, "qwen38");
+  assert.equal(qwen.left.spec, "qwen/qwen3.8-27b");
+  const custom = resolveComparePair(presets, "custom", "moonshotai/kimi-k3", "hermes/triage");
+  assert.equal(custom.id, "custom");
+  assert.equal(custom.left.spec, "moonshotai/kimi-k3");
+  assert.equal(custom.right.spec, "hermes/triage");
+  const fallback = resolveComparePair(presets, "nope");
+  assert.equal(fallback.id, "qwen38");
+});
+
+test("comparePair splits selected models from recent records", () => {
+  const empty = comparePair(null, "qwen/qwen3.8-27b", "qwen3.8-27b-hermes");
+  assert.equal(empty.available, false);
+  const diff = comparePair({
+    records: [
+      { kind: "api", model: "qwen/qwen3.8-27b", output_tokens: 100, tps: 40, duration_s: 2 },
+      { kind: "api", model: "qwen3.8-27b-hermes", output_tokens: 80, tps: 20, duration_s: 4 },
+      { kind: "error", model: "qwen3.8-27b-hermes", output_tokens: 0, error: "timeout" },
+      { kind: "api", model: "z-ai/glm-5.3", output_tokens: 50, tps: 22 },
+    ],
+  }, "qwen/qwen3.8-27b", "qwen3.8-27b-hermes");
+  assert.equal(diff.available, true);
+  assert.equal(diff.left.requests, 1);
+  assert.equal(diff.right.requests, 2);
+  assert.equal(diff.left.avgTps, 40);
+  assert.equal(diff.right.errorRate, 0.5);
+  assert.ok(Math.abs(diff.leftShare - 1 / 4) < 1e-9);
+  assert.ok(Math.abs(diff.rightShare - 2 / 4) < 1e-9);
+});
+
+test("comparePair treats glm-5.3-flash as the lite lane, not the full 5.3", () => {
+  const diff = comparePair({
+    records: [
+      { kind: "api", model: "z-ai/glm-5.3", output_tokens: 10, tps: 10, cost_usd: 0.002 },
+      { kind: "api", model: "z-ai/glm-5.3-flash", output_tokens: 20, tps: 40 },
+      { kind: "api", model: "z-ai/glm-5.3-flash", output_tokens: 20, tps: 36 },
+    ],
+  }, "z-ai/glm-5.3", "z-ai/glm-5.3-flash");
+  assert.equal(diff.left.requests, 1);
+  assert.equal(diff.right.requests, 2);
+  assert.equal(diff.right.avgTps, 38);
+  assert.ok(Math.abs(diff.left.costPer1k - 0.2) < 1e-9);
+});
+
+test("modelOptions lists unique api/error models sorted", () => {
+  assert.deepEqual(modelOptions(null), []);
+  assert.deepEqual(modelOptions({
+    records: [
+      { kind: "api", model: "z-ai/glm-5.3-flash" },
+      { kind: "pool_status", model: "qwen3.8-27b-hermes" },
+      { kind: "error", model: "z-ai/glm-5.3" },
+      { kind: "api", model: "z-ai/glm-5.3" },
+    ],
+  }), ["z-ai/glm-5.3", "z-ai/glm-5.3-flash"]);
 });
 
 test("usageMapEntries normalizes the flat dict and drops envelope keys", () => {

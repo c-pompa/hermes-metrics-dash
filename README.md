@@ -216,6 +216,14 @@ if missing (no gateway restart).
   paths for the current hosts. Review and edit those paths before deployment
   under another account or checkout location.
 
+## Widget Lab carry-over demos
+
+`static/demo-widget-lab.html` (linked from the overview rail) is a mock-data
+gallery of the Widget Lab frames that fit this plugin: findings, empty ingest,
+MoA fan-out and the other carry-over charts (hover points/lines for values), DSv4 role router, request volume, health-rule heatmap, duration
+ceiling, context + flash/pro, tool graph, cost + errors. Mapping and skip list:
+`docs/WIDGET-LAB-CARRY.md`. Not wired to live `/api` yet.
+
 ## Compression & Memory page
 
 `static/compression.html` (linked from the top nav) is a self-contained page over

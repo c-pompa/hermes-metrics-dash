@@ -8,3 +8,5 @@ metrics.db
 metrics.db-*
 analyze_*.py
 demo-*.html
+.test-deps/
+.tmp-x-post-tests/

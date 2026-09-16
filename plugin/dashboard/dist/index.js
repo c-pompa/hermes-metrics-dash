@@ -1,5 +1,5 @@
 /**
- * metrics-dashboard — Hermes web dashboard tab bundle (v0.3.0).
+ * metrics-dashboard — Hermes web dashboard tab bundle (v0.5.1).
  *
  * Live LLM metrics in the official Hermes dashboard: a stat header (server
  * reachability, rolling avg output tok/s, requests + output tokens in the
@@ -111,6 +111,207 @@
     return data && Array.isArray(data.rules) ? data.rules : [];
   }
 
+  function findingsRuleType(id) {
+    if (id === "R12" || id === "R13") return "log";
+    if (id === "R11") return "beta";
+    return "metric";
+  }
+
+  function fmtDeltaPts(d) {
+    if (d == null || !isFinite(d) || Math.abs(d) < 0.05) return "—";
+    return (d > 0 ? "+" : "\u2212") + Math.abs(d).toFixed(1);
+  }
+
+  function findingsCleanShare(data) {
+    const rules = findingsRules(data);
+    const days = Number(data && data.days) || 0;
+    if (!rules.length || !days) return { pct: null, spark: [], deltaPts: null };
+    let passSum = 0;
+    for (let i = 0; i < rules.length; i++) {
+      passSum += 1 - Math.min(1, (Number(rules[i].days_fired) || 0) / days);
+    }
+    const spark = [];
+    for (let d = 0; d < days; d++) {
+      let fired = 0;
+      for (let i = 0; i < rules.length; i++) {
+        if (((rules[i].daily || [])[d] || 0) > 0) fired += 1;
+      }
+      spark.push(1 - fired / rules.length);
+    }
+    const last = spark[spark.length - 1];
+    const prev = spark.length > 1 ? spark[spark.length - 2] : last;
+    return { pct: passSum / rules.length, spark: spark, deltaPts: last - prev };
+  }
+
+  function findingsRuleRows(data) {
+    const rules = findingsRules(data);
+    const days = Number(data && data.days) || 0;
+    return rules.map(function (rule) {
+      const daily = Array.isArray(rule.daily) ? rule.daily : [];
+      const last = daily.length ? (daily[daily.length - 1] || 0) : 0;
+      const prev = daily.length > 1 ? (daily[daily.length - 2] || 0) : last;
+      const pass = days ? 1 - Math.min(1, (Number(rule.days_fired) || 0) / days) : 1;
+      return {
+        rule: rule.rule,
+        name: rule.label || rule.rule,
+        type: findingsRuleType(rule.rule),
+        pass: pass,
+        worst_sev: rule.worst_sev || "ok",
+        count: rule.count || 0,
+        days_fired: rule.days_fired || 0,
+        deltaFires: last - prev,
+        example_text: rule.example_text || "",
+        example_action: rule.example_action || "",
+        last_ts: rule.last_ts || null,
+        daily: daily,
+      };
+    });
+  }
+
+  function findingsFiring(data) {
+    return findingsRuleRows(data).filter(function (r) {
+      return r.worst_sev === "crit" || r.worst_sev === "warn";
+    });
+  }
+
+  function findingsSparkTip(i, spark) {
+    const series = spark || [];
+    const v = Number(series[i] || 0);
+    return {
+      title: (i + 1) + " / " + series.length,
+      meta: (v * 100).toFixed(1) + "% clean",
+    };
+  }
+
+  function modelKey(model) {
+    const s = String(model || "").toLowerCase();
+    const parts = s.split("/");
+    return parts[parts.length - 1] || s;
+  }
+
+  // Exact trailing-id match: glm-5.3 must not swallow glm-5.3-flash.
+  function modelMatches(model, spec) {
+    if (model == null || spec == null || spec === "") return false;
+    const m = String(model).toLowerCase();
+    const s = String(spec).toLowerCase();
+    if (m === s) return true;
+    return modelKey(m) === modelKey(s);
+  }
+
+  function comparePresets() {
+    return [
+      {
+        id: "qwen38",
+        label: "Qwen3.8 · router vs main",
+        left: { spec: "qwen/qwen3.8-27b", label: "router" },
+        right: { spec: "qwen3.8-27b-hermes", label: "main" },
+      },
+      {
+        id: "glm53",
+        label: "GLM 5.3 · full vs lite",
+        left: { spec: "z-ai/glm-5.3", label: "5.3" },
+        right: { spec: "z-ai/glm-5.3-flash", label: "lite" },
+      },
+    ];
+  }
+
+  function shortModelLabel(spec) {
+    if (!spec) return "—";
+    return String(spec).split("/").pop();
+  }
+
+  function resolveComparePair(presets, pairId, customLeft, customRight) {
+    const list = Array.isArray(presets) ? presets : [];
+    if (pairId === "custom") {
+      return {
+        id: "custom",
+        label: "Custom",
+        left: { spec: customLeft || "", label: shortModelLabel(customLeft) },
+        right: { spec: customRight || "", label: shortModelLabel(customRight) },
+      };
+    }
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === pairId) return list[i];
+    }
+    return list[0] || {
+      id: "custom",
+      label: "Custom",
+      left: { spec: customLeft || "", label: shortModelLabel(customLeft) },
+      right: { spec: customRight || "", label: shortModelLabel(customRight) },
+    };
+  }
+
+  function laneStats(recs, spec) {
+    const xs = recs.filter(function (r) { return modelMatches(r.model, spec); });
+    let tpsSum = 0;
+    let tpsN = 0;
+    let err = 0;
+    let cost = 0;
+    let tok = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const r = xs[i];
+      if (r.kind === "error" || r.error) err += 1;
+      const out = outputTokensOf(r);
+      tok += out;
+      const tps = tpsOf(r, out);
+      if (tps) {
+        tpsSum += tps;
+        tpsN += 1;
+      }
+      if (typeof r.cost_usd === "number") cost += r.cost_usd;
+    }
+    return {
+      requests: xs.length,
+      avgTps: tpsN ? tpsSum / tpsN : null,
+      errorRate: xs.length ? err / xs.length : null,
+      costPer1k: tok > 0 ? (cost / tok) * 1000 : null,
+    };
+  }
+
+  function comparePair(data, leftSpec, rightSpec) {
+    const recs = recordsOf(data).filter(function (r) {
+      return r && (r.kind === "api" || r.kind === "error");
+    });
+    const left = laneStats(recs, leftSpec);
+    const right = laneStats(recs, rightSpec);
+    const total = recs.length;
+    return {
+      available: left.requests + right.requests > 0,
+      leftShare: total ? left.requests / total : 0,
+      rightShare: total ? right.requests / total : 0,
+      left: left,
+      right: right,
+    };
+  }
+
+  function modelOptions(data) {
+    const seen = {};
+    const out = [];
+    const recs = recordsOf(data);
+    for (let i = 0; i < recs.length; i++) {
+      const r = recs[i];
+      if (!r || (r.kind !== "api" && r.kind !== "error")) continue;
+      const m = r.model;
+      if (!m || seen[m]) continue;
+      seen[m] = true;
+      out.push(m);
+    }
+    out.sort();
+    return out;
+  }
+
+  function compareModelChoices(data, presets) {
+    const seen = {};
+    const live = modelOptions(data);
+    for (let i = 0; i < live.length; i++) seen[live[i]] = true;
+    const list = Array.isArray(presets) ? presets : [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].left && list[i].left.spec) seen[list[i].left.spec] = true;
+      if (list[i].right && list[i].right.spec) seen[list[i].right.spec] = true;
+    }
+    return Object.keys(seen).sort();
+  }
+
   // /api/usage-map payload: flat {model: usage} dict — normalize to sorted rows.
   function usageMapEntries(data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) return [];
@@ -164,7 +365,14 @@
   const HELPERS = {
     recordsOf: recordsOf, outputTokensOf: outputTokensOf, tpsOf: tpsOf,
     summarize: summarize, modelAvgTps: modelAvgTps, fmt: fmt, fmtTps: fmtTps,
-    findingsRules: findingsRules, usageMapEntries: usageMapEntries,
+    findingsRules: findingsRules, findingsCleanShare: findingsCleanShare,
+    findingsRuleRows: findingsRuleRows, findingsFiring: findingsFiring,
+    findingsSparkTip: findingsSparkTip, findingsRuleType: findingsRuleType,
+    fmtDeltaPts: fmtDeltaPts, modelMatches: modelMatches,
+    modelOptions: modelOptions, comparePresets: comparePresets,
+    comparePair: comparePair, resolveComparePair: resolveComparePair,
+    compareModelChoices: compareModelChoices,
+    usageMapEntries: usageMapEntries,
     roleEntries: roleEntries, describeResolution: describeResolution,
     noteText: noteText, notesOf: notesOf, sourceLabel: sourceLabel,
   };
@@ -182,7 +390,7 @@
   const h = React.createElement;
   const {
     Card, CardHeader, CardTitle, CardContent,
-    Badge, Button, Tabs, TabsList, TabsTrigger,
+    Badge, Tabs, TabsList, TabsTrigger,
   } = SDK.components;
   const { useState, useEffect } = SDK.hooks;
   const { cn, timeAgo } = SDK.utils;
@@ -294,28 +502,266 @@
             })))));
   }
 
-  function FindingsTab() {
+  const COMPARE_LS = "hermesMetricsComparePair";
+
+  function readCompareState() {
+    try {
+      const raw = window.localStorage.getItem(COMPARE_LS);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function FindingsTab(props) {
     const state = useEndpoint("/findings", POLL_MS);
+    const stored = readCompareState();
+    const [pane, setPane] = useState("summary");
+    const [sparkTip, setSparkTip] = useState(null);
+    const [pairId, setPairId] = useState(stored && stored.id || "glm53");
+    const [customLeft, setCustomLeft] = useState(stored && stored.left || "z-ai/glm-5.3");
+    const [customRight, setCustomRight] = useState(stored && stored.right || "z-ai/glm-5.3-flash");
     const blocked = guard(state, "findings unavailable");
     if (blocked) return blocked;
     const rules = findingsRules(state.data);
     if (rules.length === 0) {
       return h(StateCard, null, "no health-rule findings in the window");
     }
-    return h(Card, null,
-      h(CardHeader, null, h(CardTitle, { className: "text-sm" }, "Health-rule findings")),
-      h(CardContent, { className: "flex flex-col gap-2" },
-        rules.map(function (r) {
-          return h("div", { key: r.rule, className: "border-b pb-2 text-sm last:border-0" },
+    const clean = findingsCleanShare(state.data);
+    const rows = findingsRuleRows(state.data);
+    const firing = findingsFiring(state.data);
+    const days = Number(state.data && state.data.days) || rows[0] && rows[0].daily.length || 7;
+    const recent = props.summary && props.summary.recent_1h;
+    const recentData = recent && recent.available ? recent.data : null;
+    const presets = comparePresets();
+    const pair = resolveComparePair(presets, pairId, customLeft, customRight);
+    const diff = comparePair(recentData, pair.left.spec, pair.right.spec);
+    const choices = compareModelChoices(recentData, presets);
+    const panes = [
+      ["summary", "Summary"],
+      ["firing", "Firing (" + firing.length + ")"],
+      ["diff", "Compare"],
+    ];
+
+    function persistCompare(nextId, left, right) {
+      try {
+        window.localStorage.setItem(COMPARE_LS, JSON.stringify({
+          id: nextId, left: left, right: right,
+        }));
+      } catch (e) { /* quota / private mode */ }
+    }
+
+    function passBar(pass) {
+      const on = Math.round(pass * 16);
+      return h("div", {
+        className: "flex h-2 w-28 overflow-hidden rounded-full bg-muted",
+        "aria-hidden": true,
+      }, Array.from({ length: 16 }, function (_, i) {
+        return h("span", {
+          key: i,
+          className: "flex-1 " + (i < on ? "bg-emerald-500/80" : "bg-muted-foreground/20"),
+        });
+      }));
+    }
+
+    function cleanSpark() {
+      const spark = clean.spark;
+      const w = 420;
+      const ht = 72;
+      const n = spark.length || 1;
+      const bw = w / n;
+      return h("svg", {
+        viewBox: "0 0 " + w + " " + ht,
+        className: "h-20 w-full",
+        role: "img",
+        "aria-label": "Clean share last " + n + " days",
+      },
+        h("line", {
+          x1: 0, y1: ht - 0.9 * (ht - 8), x2: w, y2: ht - 0.9 * (ht - 8),
+          stroke: "currentColor", strokeDasharray: "3 3", className: "text-muted-foreground/40",
+        }),
+        spark.map(function (v, i) {
+          const hBar = Math.max(2, v * (ht - 8));
+          const tip = findingsSparkTip(i, spark);
+          return h("rect", {
+            key: i,
+            x: i * bw + 2,
+            y: ht - hBar,
+            width: Math.max(4, bw * 0.55),
+            height: hBar,
+            rx: 2,
+            className: i === spark.length - 1 ? "fill-emerald-500" : "fill-muted-foreground/40",
+            role: "img",
+            tabIndex: 0,
+            "aria-label": tip.title + " · " + tip.meta,
+            onMouseEnter: function () { setSparkTip(tip); },
+            onMouseLeave: function () { setSparkTip(null); },
+            onFocus: function () { setSparkTip(tip); },
+            onBlur: function () { setSparkTip(null); },
+          });
+        }));
+    }
+
+    function summaryPane() {
+      const pct = clean.pct == null ? "—" : (clean.pct * 100).toFixed(1) + "%";
+      const delta = fmtDeltaPts(clean.deltaPts == null ? null : clean.deltaPts * 100);
+      return h("div", { className: "flex flex-col gap-4" },
+        h("div", { className: "grid gap-4 md:grid-cols-[10rem_1fr]" },
+          h("div", null,
+            h("div", { className: "text-xs text-muted-foreground" }, "Clean share · " + days + "d"),
+            h("div", { className: "text-2xl font-semibold tracking-tight" }, pct),
+            h("div", { className: "mt-1" },
+              h(Badge, { tone: (clean.deltaPts || 0) >= 0 ? "success" : "destructive" },
+                delta + " pt vs prior day"))),
+          h("div", { className: "rounded-md border bg-muted/20 p-2" },
+            h("div", { className: "mb-1 flex justify-between text-xs text-muted-foreground" },
+              h("span", null, "Clean share · last " + days + " days"),
+              h("span", null, sparkTip ? sparkTip.title + " · " + sparkTip.meta : "threshold 90%")),
+            cleanSpark())),
+        h("table", { className: "w-full text-sm" },
+          h("thead", null,
+            h("tr", { className: "border-b text-left text-xs text-muted-foreground" },
+              h("th", { className: "py-1 pr-2 font-medium" }, "Rule"),
+              h("th", { className: "py-1 pr-2 font-medium" }, "Source"),
+              h("th", { className: "py-1 pr-2 font-medium" }, "Clean"),
+              h("th", { className: "py-1 text-right font-medium" }, "Δ fires"))),
+          h("tbody", null,
+            rows.map(function (r) {
+              const dClass = r.deltaFires > 0 ? "text-destructive" : r.deltaFires < 0 ? "text-emerald-600" : "text-muted-foreground";
+              return h("tr", { key: r.rule, className: "border-b last:border-0" },
+                h("td", { className: "py-1.5 pr-2" },
+                  h("div", { className: "font-mono text-xs" }, r.rule + " · " + r.name),
+                  h("div", { className: "text-xs text-muted-foreground" },
+                    r.count + "× · " + r.days_fired + "d" + (r.last_ts ? " · last " + timeAgo(r.last_ts) : ""))),
+                h("td", { className: "py-1.5 pr-2" },
+                  h(Badge, { tone: "secondary" }, r.type)),
+                h("td", { className: "py-1.5 pr-2" },
+                  h("div", { className: "flex items-center gap-2" },
+                    passBar(r.pass),
+                    h("span", { className: "tabular-nums text-xs" }, Math.round(r.pass * 100) + "%"))),
+                h("td", { className: "py-1.5 text-right tabular-nums text-xs " + dClass },
+                  r.deltaFires > 0 ? "+" + r.deltaFires : String(r.deltaFires)));
+            }))));
+    }
+
+    function firingPane() {
+      if (!firing.length) {
+        return h("div", { className: "text-sm text-muted-foreground" },
+          "No crit/warn rules in this window");
+      }
+      return h("div", { className: "flex flex-col gap-2" },
+        h("p", { className: "text-xs text-muted-foreground" },
+          firing.length + " rule" + (firing.length === 1 ? "" : "s") + " that moved the score"),
+        firing.map(function (r) {
+          return h("div", { key: r.rule, className: "rounded-md border p-2 text-sm" },
             h("div", { className: "flex items-center gap-2" },
               h("span", { className: "font-mono text-xs" }, r.rule),
-              h(Badge, { tone: r.worst_sev === "ok" ? "secondary" : "destructive" }, r.worst_sev || "?"),
-              h("span", { className: "text-xs text-muted-foreground" },
-                r.count + "× · " + (r.days_fired || 0) + "d" +
-                (r.last_ts ? " · last " + timeAgo(r.last_ts) : ""))),
-            r.label && h("div", { className: "mt-0.5 text-xs text-muted-foreground" }, r.label),
-            r.example_text && h("div", { className: "mt-0.5 truncate text-xs" }, r.example_text));
-        })));
+              h(Badge, { tone: "destructive" }, r.worst_sev),
+              h("span", { className: "truncate text-xs text-muted-foreground" }, r.name)),
+            r.example_text && h("div", { className: "mt-1 text-xs" }, r.example_text),
+            r.example_action && h("div", { className: "mt-0.5 text-xs text-muted-foreground" }, r.example_action),
+            h("div", { className: "mt-1 text-xs text-muted-foreground" },
+              r.count + "× · " + r.days_fired + "d" + (r.last_ts ? " · last " + timeAgo(r.last_ts) : "")));
+        }));
+    }
+
+    function pickPair(id) {
+      setPairId(id);
+      persistCompare(id, customLeft, customRight);
+    }
+
+    function pickCustom(side, value) {
+      const left = side === "left" ? value : customLeft;
+      const right = side === "right" ? value : customRight;
+      if (side === "left") setCustomLeft(value);
+      else setCustomRight(value);
+      setPairId("custom");
+      persistCompare("custom", left, right);
+    }
+
+    function modelSelect(side, value) {
+      return h("label", { className: "flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground" },
+        side === "left" ? "Left" : "Right",
+        h("select", {
+          className: "max-w-full rounded-md border bg-background px-2 py-1 font-mono text-xs text-foreground",
+          value: value,
+          "aria-label": side === "left" ? "Left model" : "Right model",
+          onChange: function (ev) { pickCustom(side, ev.target.value); },
+        },
+          (choices.length ? choices : [value || ""]).map(function (m) {
+            return h("option", { key: m, value: m }, m);
+          })));
+    }
+
+    function diffPane() {
+      function pct(v) { return v == null ? "—" : (v * 100).toFixed(1) + "%"; }
+      const chips = presets.concat([{ id: "custom", label: "Custom" }]);
+      const empty = !diff.available
+        ? "No traffic for " + (pair.left.label || pair.left.spec) + " vs " +
+          (pair.right.label || pair.right.spec) + " in the last hour"
+        : null;
+      const pairs = [
+        ["Lane", (diff.left.requests || 0) + " req", (diff.right.requests || 0) + " req"],
+        ["Avg tok/s", fmtTps(diff.left.avgTps), fmtTps(diff.right.avgTps)],
+        ["Error rate", pct(diff.left.errorRate), pct(diff.right.errorRate)],
+        ["Cost / 1k out", diff.left.costPer1k == null ? "—" : "$" + diff.left.costPer1k.toFixed(4),
+          diff.right.costPer1k == null ? "—" : "$" + diff.right.costPer1k.toFixed(4)],
+        ["Share of 1h", pct(diff.leftShare), pct(diff.rightShare)],
+      ];
+      return h("div", { className: "flex flex-col gap-3" },
+        h("div", { className: "flex flex-wrap gap-1" },
+          chips.map(function (p) {
+            const on = pairId === p.id;
+            return h("button", {
+              key: p.id,
+              type: "button",
+              className: cn(
+                "rounded-md px-2 py-1 text-xs",
+                on ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"
+              ),
+              "aria-pressed": on,
+              onClick: function () { pickPair(p.id); },
+            }, p.label);
+          })),
+        pairId === "custom" && h("div", { className: "grid gap-2 md:grid-cols-2" },
+          modelSelect("left", customLeft),
+          modelSelect("right", customRight)),
+        empty
+          ? h("div", { className: "text-sm text-muted-foreground" }, empty)
+          : h("div", { className: "flex flex-col gap-2" },
+            h("div", { className: "grid grid-cols-3 gap-2 text-xs text-muted-foreground" },
+              h("span", null, pair.label),
+              h("span", { className: "font-mono" }, pair.left.label),
+              h("span", { className: "font-mono" }, pair.right.label)),
+            pairs.map(function (row) {
+              return h("div", { key: row[0], className: "grid grid-cols-3 gap-2 border-b py-1.5 text-sm last:border-0" },
+                h("b", { className: "text-xs font-medium text-muted-foreground" }, row[0]),
+                h("span", { className: "text-xs" }, row[1]),
+                h("span", { className: "text-xs" }, row[2]));
+            })));
+    }
+
+    return h(Card, null,
+      h(CardHeader, { className: "flex flex-row items-center justify-between gap-2 space-y-0" },
+        h(CardTitle, { className: "text-sm" }, "Findings · health rules"),
+        h("div", { className: "flex gap-1" },
+          panes.map(function (pair) {
+            const on = pane === pair[0];
+            return h("button", {
+              key: pair[0],
+              type: "button",
+              className: cn(
+                "rounded-md px-2 py-1 text-xs",
+                on ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"
+              ),
+              "aria-pressed": on,
+              onClick: function () { setPane(pair[0]); },
+            }, pair[1]);
+          }))),
+      h(CardContent, { className: "flex flex-col gap-3" },
+        pane === "summary" && summaryPane(),
+        pane === "firing" && firingPane(),
+        pane === "diff" && diffPane()));
   }
 
   function UsageMapTab() {
@@ -422,7 +868,7 @@
               }, pair[1]);
             })),
           active === "overview" && h(OverviewTab, { summary: summary.data }),
-          active === "findings" && h(FindingsTab, null),
+          active === "findings" && h(FindingsTab, { summary: summary.data }),
           active === "usage-map" && h(UsageMapTab, null),
           active === "routing" && h(RoutingTab, null));
       }),
