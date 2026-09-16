@@ -1,5 +1,5 @@
 /**
- * metrics-dashboard — Hermes web dashboard tab bundle (v0.5.1).
+ * metrics-dashboard — Hermes web dashboard tab bundle (v0.6.0).
  *
  * Live LLM metrics in the official Hermes dashboard: a stat header (server
  * reachability, rolling avg output tok/s, requests + output tokens in the
@@ -467,6 +467,103 @@
     }
   }
 
+  // --- Widget Lab rework: router sankey → live traffic lanes ---------------
+  // Lanes are model families (local / glm / qwen / nvidia), never DSv4
+  // flash/pro tiers — desktop DSv4 is retired.
+  const TRAFFIC_LANE_CLASSES = {
+    local: "fill-sky-500/70", glm: "fill-violet-500/70",
+    qwen: "fill-emerald-500/70", nvidia: "fill-amber-400",
+    other: "fill-muted-foreground/40",
+  };
+  const TRAFFIC_LANE_DOTS = {
+    local: "bg-sky-500/70", glm: "bg-violet-500/70",
+    qwen: "bg-emerald-500/70", nvidia: "bg-amber-400",
+    other: "bg-muted-foreground/40",
+  };
+
+  function trafficLaneOf(model) {
+    const s = String(model || "").toLowerCase();
+    if (s.indexOf("nvidia") !== -1) return "nvidia";
+    if (s.indexOf("glm") !== -1) return "glm";
+    if (s.indexOf("qwen") !== -1) return "qwen";
+    if (s) return "local";
+    return "other";
+  }
+
+  function trafficLanes(data) {
+    const recs = recordsOf(data).filter(function (r) {
+      return r && r.kind === "api";
+    });
+    const byLane = new Map();
+    for (const r of recs) {
+      const lane = trafficLaneOf(r.model);
+      const out = outputTokensOf(r);
+      const tps = tpsOf(r, out);
+      const m = byLane.get(lane) ||
+        { id: lane, requests: 0, tokens: 0, tpsSum: 0, tpsN: 0, errors: 0 };
+      m.requests += 1;
+      m.tokens += out;
+      if (tps) { m.tpsSum += tps; m.tpsN += 1; }
+      if (r.error) m.errors += 1;
+      byLane.set(lane, m);
+    }
+    const lanes = [];
+    byLane.forEach(function (m) {
+      lanes.push(Object.assign({}, m, {
+        share: recs.length ? m.requests / recs.length : 0,
+        avgTps: m.tpsN ? m.tpsSum / m.tpsN : null,
+      }));
+    });
+    lanes.sort(function (a, b) { return b.requests - a.requests; });
+    return lanes;
+  }
+
+  function trafficLaneTip(lane) {
+    let meta = lane.requests + " req · " + fmt(lane.tokens) + " out";
+    if (lane.avgTps != null) meta += " · " + fmtTps(lane.avgTps) + " tok/s";
+    if (lane.errors) meta += " · " + lane.errors + " err";
+    return { title: lane.id + " · " + (lane.share * 100).toFixed(1) + "%", meta: meta };
+  }
+
+  // --- Widget Lab rework: context H2H → Compare pair dots ------------------
+  // Per-metric dots on a shared 0..1 scale (larger side at the right edge) so
+  // the two lanes of the active Compare pair read head-to-head.
+  function h2hDots(diff, leftLabel, rightLabel) {
+    if (!diff || !diff.left || !diff.right) return [];
+    const rows = [
+      ["requests", diff.left.requests, diff.right.requests,
+        function (v) { return v + " req"; }],
+      ["avg tok/s", diff.left.avgTps, diff.right.avgTps,
+        function (v) { return v == null ? "—" : fmtTps(v); }],
+      ["error rate", diff.left.errorRate, diff.right.errorRate,
+        function (v) { return v == null ? "—" : (v * 100).toFixed(1) + "%"; }],
+      ["cost / 1k out", diff.left.costPer1k, diff.right.costPer1k,
+        function (v) { return v == null ? "—" : "$" + v.toFixed(4); }],
+    ];
+    const out = [];
+    for (let i = 0; i < rows.length; i++) {
+      const metric = rows[i][0];
+      const fmtV = rows[i][3];
+      const lv = typeof rows[i][1] === "number" && isFinite(rows[i][1])
+        ? rows[i][1] : null;
+      const rv = typeof rows[i][2] === "number" && isFinite(rows[i][2])
+        ? rows[i][2] : null;
+      const max = Math.max(lv || 0, rv || 0);
+      out.push({
+        metric: metric,
+        left: lv == null ? null : {
+          value: lv, pos: max ? lv / max : 0,
+          tip: { title: metric + " · " + (leftLabel || "left"), meta: fmtV(lv) },
+        },
+        right: rv == null ? null : {
+          value: rv, pos: max ? rv / max : 0,
+          tip: { title: metric + " · " + (rightLabel || "right"), meta: fmtV(rv) },
+        },
+      });
+    }
+    return out;
+  }
+
   const HELPERS = {
     recordsOf: recordsOf, outputTokensOf: outputTokensOf, tpsOf: tpsOf,
     summarize: summarize, modelAvgTps: modelAvgTps, fmt: fmt, fmtTps: fmtTps,
@@ -480,6 +577,8 @@
     ingestHour: ingestHour, ingestFeed: ingestFeed,
     ingestSparkTip: ingestSparkTip, ingestDefaultPane: ingestDefaultPane,
     ingestChipHost: ingestChipHost,
+    trafficLaneOf: trafficLaneOf, trafficLanes: trafficLanes,
+    trafficLaneTip: trafficLaneTip, h2hDots: h2hDots,
     usageMapEntries: usageMapEntries,
     roleEntries: roleEntries, describeResolution: describeResolution,
     noteText: noteText, notesOf: notesOf, sourceLabel: sourceLabel,
@@ -790,6 +889,7 @@
     const stored = readCompareState();
     const [pane, setPane] = useState("summary");
     const [sparkTip, setSparkTip] = useState(null);
+    const [h2hTip, setH2hTip] = useState(null);
     const [pairId, setPairId] = useState(stored && stored.id || "glm53");
     const [customLeft, setCustomLeft] = useState(stored && stored.left || "z-ai/glm-5.3");
     const [customRight, setCustomRight] = useState(stored && stored.right || "z-ai/glm-5.3-flash");
@@ -980,6 +1080,41 @@
           diff.right.costPer1k == null ? "—" : "$" + diff.right.costPer1k.toFixed(4)],
         ["Share of 1h", pct(diff.leftShare), pct(diff.rightShare)],
       ];
+      function h2hStrip() {
+        const rows = h2hDots(diff, pair.left.label, pair.right.label);
+        const w = 420, x0 = 88, x1 = w - 8, rh = 22, pad = 4;
+        const ht = rows.length * rh + pad * 2;
+        function dot(row, side, cy, cls, key) {
+          const d = row[side];
+          if (!d) return null;
+          const cx = x0 + d.pos * (x1 - x0);
+          return h("circle", {
+            key: key, cx: cx, cy: cy, r: 4, className: cls,
+            tabIndex: 0, role: "img", "aria-label": d.tip.title + " · " + d.tip.meta,
+            onMouseEnter: function () { setH2hTip(d.tip); },
+            onMouseLeave: function () { setH2hTip(null); },
+            onFocus: function () { setH2hTip(d.tip); },
+            onBlur: function () { setH2hTip(null); },
+          });
+        }
+        return h("div", { className: "flex flex-col gap-1" },
+          h("div", { className: "flex flex-wrap gap-3 text-xs text-muted-foreground" },
+            h("span", { className: "flex items-center gap-1" },
+              h("span", { className: "h-2 w-2 rounded-full bg-emerald-500" }), pair.left.label),
+            h("span", { className: "flex items-center gap-1" },
+              h("span", { className: "h-2 w-2 rounded-full bg-amber-500" }), pair.right.label),
+            h("span", { className: "ml-auto" },
+              h2hTip ? h2hTip.title + " · " + h2hTip.meta : "head-to-head · larger lane at the right edge")),
+          h("svg", { viewBox: "0 0 " + w + " " + ht, style: { height: ht + "px" }, className: "w-full", role: "img", "aria-label": "Head-to-head dots for the active Compare pair" },
+            rows.map(function (row, i) {
+              const y = pad + i * rh + rh / 2;
+              return h("g", { key: row.metric },
+                h("text", { x: 0, y: y + 3, "font-size": 10, className: "fill-muted-foreground" }, row.metric),
+                h("line", { x1: x0, y1: y, x2: x1, y2: y, stroke: "currentColor", strokeDasharray: "2 3", className: "text-border" }),
+                dot(row, "left", y - 3, "fill-emerald-500", "lc" + i),
+                dot(row, "right", y + 4, "fill-amber-500", "rc" + i));
+            })));
+      }
       return h("div", { className: "flex flex-col gap-3" },
         h("div", { className: "flex flex-wrap gap-1" },
           chips.map(function (p) {
@@ -1005,6 +1140,7 @@
               h("span", null, pair.label),
               h("span", { className: "font-mono" }, pair.left.label),
               h("span", { className: "font-mono" }, pair.right.label)),
+            h2hStrip(),
             pairs.map(function (row) {
               return h("div", { key: row[0], className: "grid grid-cols-3 gap-2 border-b py-1.5 text-sm last:border-0" },
                 h("b", { className: "text-xs font-medium text-muted-foreground" }, row[0]),
@@ -1057,7 +1193,8 @@
             })))));
   }
 
-  function RoutingTab() {
+  function RoutingTab(props) {
+    const [laneTip, setLaneTip] = useState(null);
     const state = useEndpoint("/router-view", POLL_MS);
     if (state.loading && !state.data) return h(StateCard, null, "loading…");
     if (state.error && !state.data) {
@@ -1071,10 +1208,48 @@
     const status = data.status && data.status.available ? data.status.data : null;
     const roles = roleEntries(status);
     const notes = data.notes && data.notes.available ? notesOf(data.notes.data) : [];
+    const recent = props && props.summary && props.summary.recent_1h;
+    const lanes = recent && recent.available ? trafficLanes(recent.data) : [];
     return h(Card, null,
       h(CardHeader, null,
         h(CardTitle, { className: "text-sm" }, "Routing (via " + (data.source || "?") + ")")),
       h(CardContent, { className: "flex flex-col gap-3" },
+        h("div", { className: "rounded-md border bg-muted/20 p-2" },
+          h("div", { className: "mb-1 flex justify-between gap-2 text-xs text-muted-foreground" },
+            h("span", null, "Traffic lanes · model family"),
+            h("span", { className: "truncate" },
+              laneTip ? laneTip.title + " · " + laneTip.meta : "last hour")),
+          lanes.length > 0
+            ? h("svg", { viewBox: "0 0 420 24", className: "h-6 w-full", role: "img", "aria-label": "Traffic share by model family over the last hour" },
+                (function () {
+                  let x = 0;
+                  return lanes.map(function (lane, i) {
+                    const bw = Math.max(4, lane.share * 420);
+                    const bx = x;
+                    x += bw;
+                    const tip = trafficLaneTip(lane);
+                    return h("rect", {
+                      key: lane.id + "-" + i, x: bx, y: 2,
+                      width: Math.max(2, bw - 2), height: 20, rx: 3,
+                      className: TRAFFIC_LANE_CLASSES[lane.id] ||
+                        "fill-muted-foreground/40",
+                      tabIndex: 0, role: "img",
+                      "aria-label": tip.title + " · " + tip.meta,
+                      onMouseEnter: function () { setLaneTip(tip); },
+                      onMouseLeave: function () { setLaneTip(null); },
+                      onFocus: function () { setLaneTip(tip); },
+                      onBlur: function () { setLaneTip(null); },
+                    });
+                  });
+                })())
+            : h("div", { className: "text-xs text-muted-foreground" },
+                "no api records in the recent window"),
+          lanes.length > 0 && h("div", { className: "mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground" },
+            lanes.map(function (lane) {
+              return h("span", { key: lane.id, className: "flex items-center gap-1" },
+                h("span", { className: "h-2 w-2 rounded-full " + (TRAFFIC_LANE_DOTS[lane.id] || "bg-muted-foreground/40") }),
+                lane.id + " · " + Math.round(lane.share * 100) + "%");
+            }))),
         roles.length > 0
           ? h("table", { className: "w-full text-sm" },
               h("tbody", null,
@@ -1142,7 +1317,7 @@
           active === "overview" && h(OverviewTab, { summary: summary.data }),
           active === "findings" && h(FindingsTab, { summary: summary.data }),
           active === "usage-map" && h(UsageMapTab, null),
-          active === "routing" && h(RoutingTab, null));
+          active === "routing" && h(RoutingTab, { summary: summary.data }));
       }),
       h(FullDashLink, { summary: summary.data }));
   }

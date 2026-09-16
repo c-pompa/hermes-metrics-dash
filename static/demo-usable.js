@@ -23,4 +23,28 @@
       if (el.textContent === "needed pro") el.textContent = "lite faster";
     });
   }
+
+  // Rework carried (2026-09): redraw the router sankey with the live lanes the
+  // plugin now uses — trafficLanes() buckets /recent by model family
+  // (local / glm / qwen / nvidia) instead of the retired DSv4 flash/pro mock.
+  const sankey = document.getElementById("sankey");
+  if (sankey) {
+    const lanes = [
+      { id: "local", share: 0.46, req: 85, color: "#5a5a5a" },
+      { id: "glm", share: 0.31, req: 57, color: "#6a6a6a" },
+      { id: "qwen", share: 0.20, req: 37, color: "#7a7a7a" },
+      { id: "nvidia", share: 0.03, req: 5, color: "var(--gold)" },
+    ];
+    let html = "";
+    let y = 6;
+    for (const lane of lanes) {
+      const bw = Math.max(6, lane.share * (520 - 200));
+      html += '<text x="0" y="' + (y + 16) + '" font-size="11" fill="currentColor" opacity="0.7">' + lane.id + "</text>";
+      html += '<rect x="90" y="' + y + '" width="' + bw + '" height="26" rx="5" fill="' + lane.color + '">' +
+        "<title>" + lane.id + " · " + Math.round(lane.share * 100) + "% · " + lane.req + " req</title></rect>";
+      html += '<text x="' + (90 + bw + 8) + '" y="' + (y + 16) + '" font-size="11" fill="currentColor" opacity="0.7">' + lane.req + " req</text>";
+      y += 40;
+    }
+    sankey.innerHTML = html;
+  }
 })();

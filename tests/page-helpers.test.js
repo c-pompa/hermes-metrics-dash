@@ -21,6 +21,7 @@ const {
   findingsSparkTip, findingsRuleType, fmtDeltaPts,
   modelMatches, modelOptions, comparePresets, comparePair, resolveComparePair,
   ingestHour, ingestFeed, ingestSparkTip, ingestDefaultPane,
+  trafficLaneOf, trafficLanes, trafficLaneTip, h2hDots,
 } = helpers;
 
 test("recordsOf tolerates bare arrays and wrapped shapes", () => {
@@ -351,4 +352,69 @@ test("sourceLabel labels http URLs and local-file mode", () => {
     "local file /x/requests.jsonl");
   assert.equal(sourceLabel({ source: "http" }), null);
   assert.equal(sourceLabel(null), null);
+});
+
+test("trafficLaneOf buckets model families, never DSv4 tiers", () => {
+  assert.equal(trafficLaneOf("z-ai/glm-5.3"), "glm");
+  assert.equal(trafficLaneOf("z-ai/glm-5.3-flash"), "glm");
+  assert.equal(trafficLaneOf("qwen/qwen3.8-27b"), "qwen");
+  assert.equal(trafficLaneOf("qwen3.8-27b-hermes"), "qwen");
+  assert.equal(trafficLaneOf("nvidia/nvidia-nemotron-nano-9b-v2"), "nvidia");
+  assert.equal(trafficLaneOf("Some/Local-Model"), "local");
+  assert.equal(trafficLaneOf(""), "other");
+  assert.equal(trafficLaneOf(null), "other");
+});
+
+test("trafficLanes buckets api records by family with shares and avg tps", () => {
+  const data = { records: [
+    { kind: "api", model: "z-ai/glm-5.3", output_tokens: 100, tps: 10 },
+    { kind: "api", model: "z-ai/glm-5.3", output_tokens: 300 },
+    { kind: "api", model: "qwen3.8-27b-hermes", output_tokens: 100, tokens_per_sec: 20 },
+    { kind: "api", model: "mistralai/mixtral", output_tokens: 5 },
+    { kind: "error", model: "z-ai/glm-5.3" },
+  ] };
+  const lanes = trafficLanes(data);
+  assert.deepEqual(lanes.map(function (l) { return l.id; }), ["glm", "qwen", "local"]);
+  assert.equal(lanes[0].requests, 2);
+  assert.equal(lanes[0].tokens, 400);
+  assert.equal(Math.round(lanes[0].share * 100), 50);
+  assert.equal(lanes[0].avgTps, 10);
+  assert.equal(lanes[1].avgTps, 20);
+  const tip = trafficLaneTip(lanes[0]);
+  assert.ok(tip.title.indexOf("glm ·") === 0, tip.title);
+  assert.ok(tip.meta.indexOf("2 req") !== -1, tip.meta);
+});
+
+test("trafficLanes returns [] when there are no api records", () => {
+  assert.deepEqual(trafficLanes({ records: [{ kind: "error", model: "x" }] }), []);
+  assert.deepEqual(trafficLanes(null), []);
+});
+
+test("h2hDots scales each metric so the larger lane sits at 1.0", () => {
+  const rows = h2hDots({
+    left: { requests: 48, avgTps: 23.1, errorRate: 0, costPer1k: 0.0031 },
+    right: { requests: 44, avgTps: 21.4, errorRate: 0.022, costPer1k: 0.0022 },
+  }, "GLM 5.3", "lite");
+  assert.equal(rows.length, 4);
+  const req = rows[0];
+  assert.equal(req.metric, "requests");
+  assert.equal(req.left.pos, 1);
+  assert.ok(req.right.pos < 1);
+  assert.equal(req.left.tip.title, "requests · GLM 5.3");
+  assert.equal(req.left.tip.meta, "48 req");
+  assert.equal(rows[2].right.pos, 1);
+  assert.equal(rows[3].left.tip.meta, "$0.0031");
+});
+
+test("h2hDots tolerates missing lanes and null metrics", () => {
+  assert.deepEqual(h2hDots(null), []);
+  assert.deepEqual(h2hDots({}), []);
+  const rows = h2hDots({
+    left: { requests: 10, avgTps: null, errorRate: null, costPer1k: null },
+    right: { requests: null, avgTps: null, errorRate: null, costPer1k: null },
+  });
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].right, null);
+  assert.equal(rows[0].left.pos, 1);
+  assert.equal(rows[1].left, null);
 });
