@@ -21,7 +21,7 @@ http://100.73.11.35:8899 (plain LAN is blocked). Stdlib-only Python (`app.py`) +
 `python3 -m unittest discover -s tests -p "test_*.py"` (unittest, not pytest).
 JS syntax check: `node --check static/<file>.js`.
 Widget Lab carry-over helpers: `node --test tests/widget-lab-hermes.test.js`
-(mock gallery at `/static/demo-widget-lab.html`, mapping in `docs/WIDGET-LAB-CARRY.md`).
+(usable set at `/static/demo-usable.html`, original mocks at `/static/demo-widget-lab.html`, mapping in `docs/WIDGET-LAB-CARRY.md`).
 Hover tips (`{title, meta}`) cover every carry-over chart; live `/api` wiring is still one-by-one.
 
 ## Hermes outbound-webhook ingest (push-based records)
@@ -84,6 +84,8 @@ adapter over it.
  Findings tab is the live Eval carry-over: Summary (clean-share spark +
  pass bars), Firing (crit/warn), Compare (`summary.recent_1h` pair picker:
  Qwen3.8 router vs main, GLM 5.3 vs lite, or custom models).
+ Overview tab is the live Traces empty/active carry-over: Empty / Live
+ toggle over `/summary.recent_1h` (KPIs, 5-min spark, recent feed).
 - `desktop-plugin/plugin.js` uses the desktop SDK (`ctx.rest`, `ctx.socket`,
   `ctx.storage`, `host.state` atoms) — no `DEFAULT_API`/localStorage URL
   config anymore. Socket frames and poll responses share ONE merge/dedupe

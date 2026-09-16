@@ -1399,6 +1399,27 @@ input[type="range"].pretty {
 }
 
 .land.plugin { color: var(--mint); border-color: rgba(62, 224, 137, 0.35); }
+.land.live { color: var(--mint); border-color: rgba(62, 224, 137, 0.45); }
+.land.ready { color: var(--text-2); border-color: var(--line-strong); }
+.land.rework { color: var(--gold); border-color: rgba(232, 196, 58, 0.4); }
+.land.later { color: var(--muted); }
+
+.status {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid var(--line-strong);
+  margin-right: 8px;
+  vertical-align: middle;
+}
+.status-live { color: var(--mint); border-color: rgba(62, 224, 137, 0.45); }
+.status-ready { color: var(--text-2); }
+.status-rework { color: var(--gold); border-color: rgba(232, 196, 58, 0.45); }
+.status-later { color: var(--muted); }
 .land.desktop { color: var(--gold); border-color: rgba(232, 196, 58, 0.35); }
 .land.dash { color: var(--text-2); }
 .land.skip { color: var(--faint); }
