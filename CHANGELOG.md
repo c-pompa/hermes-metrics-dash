@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-09-15 — Rework carried: router lanes + H2H Compare dots
+
+The two Rework items are live on the plugin. **Routing tab**: a "Traffic
+lanes · model family" bar buckets `recent_1h` api records into local / glm /
+qwen / nvidia (`trafficLaneOf` / `trafficLanes` / `trafficLaneTip`) — no DSv4
+flash/pro anywhere; the roles table stays. **Findings → Compare**: a
+head-to-head dot strip per metric (requests, avg tok/s, error rate, cost/1k
+out) for the active pair on a shared 0..1 scale (`h2hDots`); the context
+gauge stays skipped (no pool caps in the pipeline). Review page
+`/static/demo-usable.html` flips both stages to Live and redraws the mock
+sankey with the live lane buckets — and is now actually tracked
+(`.gitignore` exception; MR !14's copy was silently ignored by `demo-*.html`).
+Helpers covered in `tests/page-helpers.test.js`.
+
 ## 2026-09-15 — Usable-widget gallery (plugin + :8899)
 
 New review page at `/static/demo-usable.html` (rail: **Usable widgets**). Same
