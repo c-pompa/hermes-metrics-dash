@@ -20,6 +20,9 @@ http://100.73.11.35:8899 (plain LAN is blocked). Stdlib-only Python (`app.py`) +
 
 `python3 -m unittest discover -s tests -p "test_*.py"` (unittest, not pytest).
 JS syntax check: `node --check static/<file>.js`.
+Widget Lab carry-over helpers: `node --test tests/widget-lab-hermes.test.js`
+(mock gallery at `/static/demo-widget-lab.html`, mapping in `docs/WIDGET-LAB-CARRY.md`).
+Hover tips (`{title, meta}`) cover every carry-over chart; live `/api` wiring is still one-by-one.
 
 ## Hermes outbound-webhook ingest (push-based records)
 
@@ -75,9 +78,12 @@ adapter over it.
   timestamp watermark (`diff_records`), pushing only unseen records; auth
   delegates to `hermes_cli.web_server._ws_auth_ok` (kanban pattern).
 - `plugin/dashboard/dist/index.js` is the web dashboard tab bundle (plain
-  IIFE classic script, no build step; `window.__HERMES_PLUGIN_SDK__` only).
-  Pure helpers are exported as `window.__METRICS_PAGE_HELPERS__` /
-  `module.exports` and tested by `tests/page-helpers.test.js` (`node --test`).
+ IIFE classic script, no build step; `window.__HERMES_PLUGIN_SDK__` only).
+ Pure helpers are exported as `window.__METRICS_PAGE_HELPERS__` /
+ `module.exports` and tested by `tests/page-helpers.test.js` (`node --test`).
+ Findings tab is the live Eval carry-over: Summary (clean-share spark +
+ pass bars), Firing (crit/warn), Compare (`summary.recent_1h` pair picker:
+ Qwen3.8 router vs main, GLM 5.3 vs lite, or custom models).
 - `desktop-plugin/plugin.js` uses the desktop SDK (`ctx.rest`, `ctx.socket`,
   `ctx.storage`, `host.state` atoms) — no `DEFAULT_API`/localStorage URL
   config anymore. Socket frames and poll responses share ONE merge/dedupe
@@ -86,9 +92,7 @@ adapter over it.
   Pulse helpers (`sparkBuckets`, `relAge`, `newestApiTs`, `hourBusy`,
   `freshWithin`, `parseLastSeenTs`) live in a marked block in that file and are tested by
   `tests/pulse-helpers.test.js` (extract + eval; Hermes blob-loads plugin.js
-  so a sibling module cannot be imported). Fleet helpers (`fleetKpis`,
-  `fleetTokenTotal`, `roleSharePct`, `fleetActiveRoles`, `fleetGroupByModel`)
-  use the same extract+eval pattern in `tests/fleet-helpers.test.js`. Validate plugin.js as ESM
+  so a sibling module cannot be imported). Validate plugin.js as ESM
   (`node --input-type=module -e "import('file:///abs/plugin.js')"`) — not
   `node --check` — then re-run `./install-plugin.sh` so the desktop app
   loads the installed copy.

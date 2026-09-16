@@ -1,5 +1,53 @@
 # Changelog
 
+## 2026-09-15 — Desktop pane: retired Roles / MoA / Notes / DSv4 Routing
+
+The G1 pane keeps only the metrics surface: Pulse header + KPI tiles +
+sparkline + per-model rows + ticker + footer (reload config, dashboard ↗).
+The four model-router sections are gone from the desktop UI, along with
+their helpers (`fleetKpis`…, `dsv4-helpers` block, `parseNote`,
+`shortRole`, `staggerStyle`), components (`FleetView`, `RoleRow`,
+`ModelGroupRow`, `ModelRoleRow`, `Dsv4View`, `MoaVoiceCard`, `MoaFanIn`,
+`NoteCard`), persisted keys (`g1RolesCollapsed`, `g1NotesCollapsed`,
+`g1MoaCollapsed`, `g1FleetGroup`, `g1FleetActive`, `g1Dsv4Collapsed`,
+`g1Dsv4Lens`), and the MoA summary query. `routerSections()` now returns
+only the `up` availability flag (header title + footer "reload config").
+Tests `tests/dsv4-helpers.test.js`, `tests/fleet-helpers.test.js`, and
+`tests/fleet-live-helpers.test.js` were removed with them; the
+model-router desktop plugin remains the surface for roles/notes routing
+data. Static-side overviews (MoA waterfall, `/api/router-notes`) are
+untouched.
+
+## 2026-09-15 — Findings Compare: selectable model pairs
+
+Findings third pane is **Compare**, not Flash vs pro. DeepSeek is 4.1-only
+now, so the pane compares live selections: Qwen3.8 router (`qwen/qwen3.8-27b`)
+vs main (`qwen3.8-27b-hermes`), GLM 5.3 vs lite (`z-ai/glm-5.3-flash`), or any
+two models from `/recent`. Matching is exact on the trailing id so `glm-5.3`
+does not swallow `glm-5.3-flash`. Choice persists in
+`localStorage["hermesMetricsComparePair"]`.
+
+## 2026-09-15 — Plugin Findings tab: Eval nightly-regression
+
+The Hermes plugin Findings tab now uses the Widget Lab Eval layout on live
+`/findings`: clean-share spark + pass bars (Summary), crit/warn cases
+(Firing), and a selectable model Compare pane from `summary.recent_1h`.
+Helpers in `plugin/dashboard/dist/index.js`, covered by
+`tests/page-helpers.test.js`.
+
+## 2026-09-15 — Widget Lab carry-over demo page
+
+New mock gallery at `/static/demo-widget-lab.html` (rail: **Widget lab**):
+ten Widget Lab frames remapped onto Hermes surfaces (findings, empty ingest,
+MoA fan-out, DSv4 router sankey, request volume, health-rule heatmap, duration
+ceiling, context + flash/pro, tool graph, cost + errors). Media / prompt-eval
+frames are skipped. Helpers in `static/widget-lab-hermes.js`, covered by
+`tests/widget-lab-hermes.test.js`. Mapping: `docs/WIDGET-LAB-CARRY.md`.
+MoA fan-out is a 190-call mock turn: hover or click a ray/point for host,
+duration, and status; All / Proposers / Stuck lenses; Replay turn.
+The other nine carry-over charts now share the same hover/click tip
+(`title` + `meta`) on bars, lanes, cells, dots, and nodes.
+
 ## 2026-08-18 — Roles roster: live/standby split + unassigned-models group
 
 The Roles section now shows **only roles whose resolved model is confirmed
