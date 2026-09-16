@@ -362,6 +362,111 @@
     return list.map(noteText);
   }
 
+  function tsSeconds(r) {
+    const v = r && r.ts;
+    if (typeof v === "number" && isFinite(v)) return v > 1e12 ? v / 1000 : v;
+    if (typeof v === "string" && v) {
+      const n = Date.parse(v);
+      return isFinite(n) ? n / 1000 : null;
+    }
+    return null;
+  }
+
+  function ingestTraffic(r) {
+    return r && (r.kind === "api" || r.kind === "error" || r.kind === "moa_turn");
+  }
+
+  const INGEST_BUCKETS = 12;
+  const INGEST_BUCKET_S = 300;
+
+  function ingestHour(data, now) {
+    const recs = recordsOf(data);
+    const sum = summarize(data);
+    const nowSec = now != null ? now : Date.now() / 1000;
+    const spark = [];
+    for (let i = 0; i < INGEST_BUCKETS; i++) spark.push(0);
+    let newest = null;
+    let errors = 0;
+    for (let i = 0; i < recs.length; i++) {
+      const r = recs[i];
+      if (!ingestTraffic(r)) continue;
+      if (r.kind === "error") errors += 1;
+      const t = tsSeconds(r);
+      if (t != null && (newest == null || t > newest)) newest = t;
+      if (t == null) continue;
+      const ago = nowSec - t;
+      if (ago < 0 || ago >= INGEST_BUCKETS * INGEST_BUCKET_S) continue;
+      const idx = INGEST_BUCKETS - 1 - Math.floor(ago / INGEST_BUCKET_S);
+      if (idx >= 0 && idx < INGEST_BUCKETS) spark[idx] += 1;
+    }
+    return {
+      live: sum.requests > 0,
+      requests: sum.requests,
+      avgTps: sum.avgTps,
+      tokens: sum.tokens,
+      errors: errors,
+      spark: spark,
+      newestTs: newest,
+    };
+  }
+
+  function ingestDefaultPane(hour) {
+    return hour && hour.live ? "live" : "empty";
+  }
+
+  function ingestSparkTip(spark, i) {
+    const series = spark || [];
+    const v = Number(series[i] || 0);
+    const isLast = i === series.length - 1;
+    const ago = (series.length - 1 - i) * 5;
+    return {
+      title: isLast ? "last 5 min" : ago + "–" + (ago + 5) + " min ago",
+      meta: v + " request" + (v === 1 ? "" : "s") + (isLast ? " · now" : ""),
+    };
+  }
+
+  function ingestFmtClock(sec) {
+    if (sec == null || !isFinite(sec)) return "—";
+    const d = new Date(sec * 1000);
+    if (!isFinite(d.getTime())) return "—";
+    const pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+
+  function ingestFeed(data, limit) {
+    const n = limit == null ? 8 : limit;
+    const rows = recordsOf(data).filter(ingestTraffic).map(function (r) {
+      const out = outputTokensOf(r);
+      return {
+        ts: tsSeconds(r),
+        tsLabel: ingestFmtClock(tsSeconds(r)),
+        host: r.host || "—",
+        model: r.model || "unknown",
+        kind: r.kind === "moa_turn" ? "moa" : r.kind,
+        duration_s: typeof r.duration_s === "number" ? r.duration_s : null,
+        tps: tpsOf(r, out),
+        error: r.kind === "error" || !!r.error,
+      };
+    });
+    rows.sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
+    return rows.slice(0, n);
+  }
+
+  const INGEST_HOOKS_SNIPPET = "hooks:\n"
+    + "  post_api_request: ~/.hermes/hooks/metrics-emit.py\n"
+    + "  api_request_error: ~/.hermes/hooks/metrics-emit.py\n"
+    + "  subagent_stop: ~/.hermes/hooks/metrics-emit.py";
+
+  function ingestChipHost(source) {
+    if (!source) return "mini:8899";
+    try {
+      const u = new URL(source);
+      return u.host;
+    } catch (e) {
+      return String(source);
+    }
+  }
+
   const HELPERS = {
     recordsOf: recordsOf, outputTokensOf: outputTokensOf, tpsOf: tpsOf,
     summarize: summarize, modelAvgTps: modelAvgTps, fmt: fmt, fmtTps: fmtTps,
@@ -372,6 +477,9 @@
     modelOptions: modelOptions, comparePresets: comparePresets,
     comparePair: comparePair, resolveComparePair: resolveComparePair,
     compareModelChoices: compareModelChoices,
+    ingestHour: ingestHour, ingestFeed: ingestFeed,
+    ingestSparkTip: ingestSparkTip, ingestDefaultPane: ingestDefaultPane,
+    ingestChipHost: ingestChipHost,
     usageMapEntries: usageMapEntries,
     roleEntries: roleEntries, describeResolution: describeResolution,
     noteText: noteText, notesOf: notesOf, sourceLabel: sourceLabel,
@@ -472,20 +580,147 @@
   }
 
   function OverviewTab(props) {
+    const [pane, setPane] = useState(null);
+    const [sparkTip, setSparkTip] = useState(null);
+    const [copied, setCopied] = useState(false);
     const recent = props.summary && props.summary.recent_1h;
     if (recent && !recent.available) {
       return h(StateCard, null,
         "recent records unavailable" + (recent.error ? " — " + recent.error : ""));
     }
-    const stats = recent ? summarize(recent.data) : null;
-    if (!stats) return h(StateCard, null, "loading…");
-    if (stats.models.length === 0) {
-      return h(StateCard, null, "no api records in the last hour");
+    if (!recent) return h(StateCard, null, "loading…");
+    const data = recent.data;
+    const hour = ingestHour(data);
+    const feed = ingestFeed(data, 8);
+    const stats = summarize(data);
+    const active = pane || ingestDefaultPane(hour);
+    const health = props.summary && props.summary.health;
+    const source = health && health.available ? sourceLabel(health.data) : null;
+    const panes = [
+      ["empty", "Empty"],
+      ["live", "Live"],
+    ];
+
+    function copySnippet() {
+      const done = function () {
+        setCopied(true);
+        setTimeout(function () { setCopied(false); }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(INGEST_HOOKS_SNIPPET).then(done).catch(done);
+      } else {
+        done();
+      }
     }
-    return h(Card, null,
-      h(CardHeader, null, h(CardTitle, { className: "text-sm" }, "Per-model breakdown (last hour)")),
-      h(CardContent, null,
-        h("table", { className: "w-full text-sm" },
+
+    function ingestSpark() {
+      const spark = hour.spark;
+      const w = 420;
+      const ht = 72;
+      const n = spark.length || 1;
+      const bw = w / n;
+      let max = 1;
+      for (let i = 0; i < spark.length; i++) {
+        if (spark[i] > max) max = spark[i];
+      }
+      return h("svg", {
+        viewBox: "0 0 " + w + " " + ht,
+        className: "h-20 w-full",
+        role: "img",
+        "aria-label": "Requests last hour in 5 minute buckets",
+      }, spark.map(function (v, i) {
+        const hBar = Math.max(2, (v / max) * (ht - 8));
+        const tip = ingestSparkTip(spark, i);
+        return h("rect", {
+          key: i,
+          x: i * bw + 2,
+          y: ht - hBar,
+          width: Math.max(4, bw * 0.55),
+          height: hBar,
+          rx: 2,
+          className: i === spark.length - 1 ? "fill-emerald-500" : "fill-muted-foreground/40",
+          role: "img",
+          tabIndex: 0,
+          "aria-label": tip.title + " · " + tip.meta,
+          onMouseEnter: function () { setSparkTip(tip); },
+          onMouseLeave: function () { setSparkTip(null); },
+          onFocus: function () { setSparkTip(tip); },
+          onBlur: function () { setSparkTip(null); },
+        });
+      }));
+    }
+
+    function emptyPane() {
+      return h("div", { className: "flex flex-col gap-3" },
+        h("div", null,
+          h("div", { className: "text-sm font-medium" }, "Waiting for the first request"),
+          h("p", { className: "mt-1 text-xs text-muted-foreground" },
+            "Wire the three shell hooks. Records land in requests.jsonl, then this tab, the desktop chip, and the full dashboard.")),
+        h("pre", {
+          className: "overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs",
+        }, INGEST_HOOKS_SNIPPET),
+        h("div", null,
+          h("button", {
+            type: "button",
+            className: "rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground",
+            onClick: copySnippet,
+          }, copied ? "Copied" : "Copy snippet")));
+    }
+
+    function livePane() {
+      if (!hour.live) {
+        return h("div", { className: "text-sm text-muted-foreground" },
+          "No api records in the last hour");
+      }
+      return h("div", { className: "flex flex-col gap-4" },
+        h("div", { className: "grid grid-cols-3 gap-3" },
+          h("div", null,
+            h("div", { className: "text-lg font-semibold tabular-nums" }, String(hour.requests)),
+            h("div", { className: "text-xs text-muted-foreground" }, "requests / 1h")),
+          h("div", null,
+            h("div", { className: "text-lg font-semibold tabular-nums" }, fmtTps(hour.avgTps)),
+            h("div", { className: "text-xs text-muted-foreground" }, "avg output tok/s")),
+          h("div", null,
+            h("div", { className: "text-lg font-semibold tabular-nums" }, fmt(hour.tokens)),
+            h("div", { className: "text-xs text-muted-foreground" }, "output tokens"))),
+        h("div", { className: "rounded-md border bg-muted/20 p-2" },
+          h("div", { className: "mb-1 flex justify-between text-xs text-muted-foreground" },
+            h("span", null, "Requests · 5 min buckets"),
+            h("span", null, sparkTip ? sparkTip.title + " · " + sparkTip.meta
+              : hour.errors + " error" + (hour.errors === 1 ? "" : "s") + " in window")),
+          ingestSpark()),
+        h("div", { className: "flex flex-col gap-1.5" },
+          feed.length === 0
+            ? h("div", { className: "text-xs text-muted-foreground" }, "No recent api/error rows")
+            : feed.map(function (row, i) {
+              const kindClass = row.kind === "error" ? "text-destructive"
+                : row.kind === "moa" ? "text-emerald-600" : "text-muted-foreground";
+              const dur = row.duration_s == null ? "—" : row.duration_s.toFixed(1) + "s";
+              const tps = row.error ? "fail" : fmtTps(row.tps) + " t/s";
+              const label = row.tsLabel + " · " + row.kind + " · " + row.model
+                + " · " + row.host + " · " + dur + " · " + tps;
+              return h("div", {
+                key: (row.ts || i) + ":" + row.model + ":" + i,
+                className: cn(
+                  "flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-md border px-2 py-1.5 text-xs",
+                  i % 2 === 0 ? "border-border bg-muted/40" : "border-transparent",
+                  "hover:border-border hover:bg-muted"
+                ),
+                role: "group",
+                "aria-label": label,
+              },
+                h("div", { className: "flex min-w-0 flex-wrap items-baseline gap-x-2" },
+                  h("span", { className: "w-16 shrink-0 tabular-nums text-muted-foreground" }, row.tsLabel),
+                  h("span", { className: kindClass + " w-8 shrink-0" }, row.kind),
+                  h("span", { className: "min-w-0" },
+                    h("span", { className: "font-medium" }, row.model),
+                    " ",
+                    h("span", { className: "text-muted-foreground" }, row.host))),
+                h("div", { className: "ml-auto flex shrink-0 items-baseline gap-3 tabular-nums" },
+                  h("span", { className: "w-12 text-right text-muted-foreground" }, dur),
+                  h("span", { className: "w-14 text-right" }, tps)));
+            })),
+        stats.models.length > 0 && h("table", { className: "w-full text-sm" },
           h("thead", null,
             h("tr", { className: "border-b text-left text-xs text-muted-foreground" },
               h("th", { className: "py-1 pr-2 font-medium" }, "model"),
@@ -499,7 +734,44 @@
                 h("td", { className: "py-1.5 pr-2 text-right" }, String(m.requests)),
                 h("td", { className: "py-1.5 pr-2 text-right" }, fmt(m.tokens)),
                 h("td", { className: "py-1.5 text-right" }, fmtTps(modelAvgTps(m))));
-            })))));
+            }))));
+    }
+
+    const liveTitle = hour.live ? "Live ingest" : "No api records";
+    const liveSub = hour.live
+      ? "last hour · " + hour.requests + " api records"
+      : "last hour · metrics-dashboard";
+    const newest = hour.newestTs != null ? timeAgo(hour.newestTs) : null;
+
+    return h(Card, null,
+      h(CardHeader, { className: "flex flex-row items-center justify-between gap-2 space-y-0" },
+        h("div", { className: "min-w-0" },
+          h(CardTitle, { className: "text-sm" }, active === "live" ? liveTitle : "No api records"),
+          h("p", { className: "mt-0.5 text-xs text-muted-foreground" },
+            active === "live" ? liveSub : "last hour · metrics-dashboard")),
+        h("div", { className: "flex shrink-0 items-center gap-2" },
+          h(Badge, { tone: hour.live && active === "live" ? "success" : "secondary" },
+            hour.live && active === "live"
+              ? "live · " + ingestChipHost(source)
+              : "hooks not wired"),
+          h("div", { className: "flex gap-1" },
+            panes.map(function (pair) {
+              const on = active === pair[0];
+              return h("button", {
+                key: pair[0],
+                type: "button",
+                className: cn(
+                  "rounded-md px-2 py-1 text-xs",
+                  on ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"
+                ),
+                "aria-pressed": on,
+                onClick: function () { setPane(pair[0]); },
+              }, pair[1]);
+            })))),
+      h(CardContent, { className: "flex flex-col gap-3" },
+        active === "empty" ? emptyPane() : livePane(),
+        active === "live" && newest && h("div", { className: "text-xs text-muted-foreground" },
+          "Newest " + newest)));
   }
 
   const COMPARE_LS = "hermesMetricsComparePair";

@@ -20,6 +20,7 @@ const {
   findingsCleanShare, findingsRuleRows, findingsFiring,
   findingsSparkTip, findingsRuleType, fmtDeltaPts,
   modelMatches, modelOptions, comparePresets, comparePair, resolveComparePair,
+  ingestHour, ingestFeed, ingestSparkTip, ingestDefaultPane,
 } = helpers;
 
 test("recordsOf tolerates bare arrays and wrapped shapes", () => {
@@ -237,6 +238,66 @@ test("modelOptions lists unique api/error models sorted", () => {
       { kind: "api", model: "z-ai/glm-5.3" },
     ],
   }), ["z-ai/glm-5.3", "z-ai/glm-5.3-flash"]);
+});
+
+test("ingestHour is empty when there are no api records", () => {
+  const hour = ingestHour(null);
+  assert.equal(hour.live, false);
+  assert.equal(hour.requests, 0);
+  assert.equal(hour.errors, 0);
+  assert.equal(hour.spark.length, 12);
+  assert.ok(hour.spark.every(function (v) { return v === 0; }));
+  assert.equal(hour.newestTs, null);
+  assert.equal(ingestDefaultPane(hour), "empty");
+});
+
+test("ingestHour buckets last-hour traffic into 12 five-minute spark slots", () => {
+  const now = 1700000000;
+  const hour = ingestHour({
+    records: [
+      { kind: "api", model: "z-ai/glm-5.3", ts: now - 30, output_tokens: 100, tps: 20, host: "mini" },
+      { kind: "api", model: "z-ai/glm-5.3", ts: now - 40, output_tokens: 50, tps: 22, host: "mbp" },
+      { kind: "error", model: "z-ai/glm-5.3-flash", ts: now - 320, output_tokens: 0, error: "timeout", host: "mini", duration_s: 12 },
+      { kind: "api", model: "kimi", ts: now - 3100, output_tokens: 10, tps: 5 },
+      { kind: "pool_status", model: "qwen3.8-27b-hermes", ts: now - 10 },
+    ],
+  }, now);
+  assert.equal(hour.live, true);
+  assert.equal(hour.requests, 3);
+  assert.equal(hour.errors, 1);
+  assert.equal(hour.tokens, 160);
+  assert.equal(hour.spark[11], 2);
+  assert.equal(hour.spark[10], 1);
+  assert.equal(hour.spark[1], 1);
+  assert.equal(hour.newestTs, now - 30);
+  assert.equal(ingestDefaultPane(hour), "live");
+});
+
+test("ingestFeed lists newest api/error/moa rows and skips pool_status", () => {
+  const now = 1700000000;
+  const feed = ingestFeed({
+    records: [
+      { kind: "pool_status", model: "x", ts: now, host: "mini" },
+      { kind: "api", model: "glm", ts: now - 10, host: "mbp", duration_s: 2.1, tps: 40, output_tokens: 80 },
+      { kind: "error", model: "flash", ts: now - 5, host: "mini", duration_s: 12, error: "fail" },
+      { kind: "moa_turn", model: "flash", ts: now - 20, host: "pomps", duration_s: 6.2, tps: 31 },
+    ],
+  }, 8);
+  assert.equal(feed.length, 3);
+  assert.equal(feed[0].kind, "error");
+  assert.equal(feed[0].model, "flash");
+  assert.equal(feed[0].host, "mini");
+  assert.equal(feed[1].kind, "api");
+  assert.equal(feed[2].kind, "moa");
+});
+
+test("ingestSparkTip labels 5-min buckets from newest", () => {
+  const now = ingestSparkTip([1, 2, 3], 2);
+  assert.match(now.title, /last 5 min/);
+  assert.match(now.meta, /3 request/);
+  const older = ingestSparkTip([1, 2, 3], 0);
+  assert.match(older.title, /10–15 min ago/);
+  assert.match(older.meta, /1 request$/);
 });
 
 test("usageMapEntries normalizes the flat dict and drops envelope keys", () => {

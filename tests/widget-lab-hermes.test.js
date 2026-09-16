@@ -11,6 +11,9 @@ test("stageMatchesFilter honors surface tags", () => {
   assert.equal(lab.stageMatchesFilter("plugin", "plugin dash"), true);
   assert.equal(lab.stageMatchesFilter("desktop", "plugin dash"), false);
   assert.equal(lab.stageMatchesFilter("dash", "dash"), true);
+  assert.equal(lab.stageMatchesFilter("live", "plugin dash live"), true);
+  assert.equal(lab.stageMatchesFilter("rework", "plugin dash live"), false);
+  assert.equal(lab.stageMatchesFilter("ready", "plugin dash ready"), true);
 });
 
 test("requestVolume lengths and peak/error math", () => {

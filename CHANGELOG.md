@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-09-15 — Usable-widget gallery (plugin + :8899)
+
+New review page at `/static/demo-usable.html` (rail: **Usable widgets**). Same
+Widget Lab frames as the carry mocks, scored Live / Ready / Rework / Later
+for the Hermes plugin tab and the full dashboard. Compare copy is Qwen/GLM
+pairs; DSv4 flash/pro and desktop MoA are marked rework/later. Original
+mocks stay at `/static/demo-widget-lab.html`.
+
+## 2026-09-15 — Plugin Overview: Traces empty/active
+
+Overview is the live Widget Lab ingest card: Empty / Live toggle over
+`summary.recent_1h`. Live shows 1h KPIs, a 12-bucket 5-min spark, the newest
+api/error/moa rows, and the per-model table. Empty shows the waiting copy plus
+the three shell-hook snippet. Defaults to Live when any `kind=api` record is
+in the hour. Helpers `ingestHour` / `ingestFeed` / `ingestSparkTip` in
+`plugin/dashboard/dist/index.js`, covered by `tests/page-helpers.test.js`.
+
 ## 2026-09-15 — Desktop pane: retired Roles / MoA / Notes / DSv4 Routing
 
 The G1 pane keeps only the metrics surface: Pulse header + KPI tiles +
