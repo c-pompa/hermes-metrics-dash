@@ -202,6 +202,43 @@ class HttpNewEndpointsTest(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             self.assertEqual(exc.code, 400)
 
+    def test_recent_drops_router_request_twins(self):
+        """/api/recent drops a router_request row when its api twin (hook row
+        with model == router role alias) is in the same window; router-only
+        rows (hook-less clients) stay visible."""
+        now = time.time()
+        records = [
+            # Hook row for a routed call (model = role alias).
+            {"ts": now - 10, "event": "post_api_request", "model": "hermes/main",
+             "api_duration": 5, "usage": {"input_tokens": 500, "output_tokens": 100}},
+            # Router exec-log twin of that call — dropped (same label, ts within
+            # 3s, same output_tokens).
+            {"ts": now - 9.5, "event": "router_request", "label": "hermes/main",
+             "model": "qwen3.8-27b-hermes", "duration_s": 5,
+             "usage": {"input_tokens": 500, "output_tokens": 100}},
+            # Router-only call from a hook-less client — kept.
+            {"ts": now - 8, "event": "router_request", "label": "hermes/vision",
+             "model": "gemma-4-26b-a4b-it", "duration_s": 3,
+             "usage": {"output_tokens": 50}},
+            # Same role but a different call (token mismatch) — kept.
+            {"ts": now - 9.8, "event": "router_request", "label": "hermes/main",
+             "model": "qwen3.8-27b-hermes", "duration_s": 6,
+             "usage": {"output_tokens": 200}},
+            # Same role, outside the twin window — kept.
+            {"ts": now - 25, "event": "router_request", "label": "hermes/main",
+             "model": "qwen3.8-27b-hermes", "duration_s": 7,
+             "usage": {"output_tokens": 100}},
+        ]
+        status, _ = self.post_json("/ingest", {"host": "t", "records": records})
+        self.assertEqual(status, 200)
+
+        status, payload = get_json(self.base_url + "/api/recent?hours=1")
+        self.assertEqual(status, 200)
+        kinds = sorted(r["kind"] for r in payload["records"])
+        self.assertEqual(kinds, ["api", "router_request", "router_request", "router_request"])
+        kept_ts = sorted(r["ts"] for r in payload["records"])
+        self.assertNotIn(round(now - 9.5, 6), [round(t, 6) for t in kept_ts])
+
     def test_usage_map_roundtrip_and_validation(self):
         status, empty = get_json(self.base_url + "/api/usage-map")
         self.assertEqual((status, empty), (200, {}))

@@ -148,6 +148,15 @@ class TranslateWebhookTests(unittest.TestCase):
         self.assertEqual(row["kind"], "subagent_stop")
         self.assertEqual(row["session_id"], "child-1")  # attributed to child
         self.assertEqual(row["duration_s"], 2.5)
+        # Hermes sends the spawning session as session_id and no
+        # parent_session_id; it must survive the swap to the child.
+        self.assertEqual(row["parent_session_id"], "sess-1")
+
+    def test_profile_is_recorded(self):
+        payload = make_payload(delivery_id="d6", model="m-a")
+        payload["profile"] = "coder"
+        row = app.normalize(app.translate_webhook(payload), "mbp")
+        self.assertEqual(row["profile"], "coder")
 
     def test_unknown_event_records_extra_keys(self):
         payload = make_payload(event="on_session_end", delivery_id="d5", foo=1)

@@ -109,7 +109,7 @@ function mergePayload(prev, payload) {
 }
 
 function summarize(data) {
-  const records = recordsOf(data).filter(r => r.kind === 'api')
+  const records = recordsOf(data).filter(r => r.kind === 'api' || r.kind === 'router_request')
   let tokens = 0
   let tpsSum = 0
   let tpsN = 0
@@ -178,9 +178,11 @@ const validMetric = (m) => (m === 'tokens' || m === 'tps' ? m : 'requests')
 // tests/pulse-helpers.test.js extracts this marked block and evals it so
 // there is one source of truth and no window.* export.
 /* pulse-helpers-start */
-// metricBuckets buckets api records over the window and aggregates a chosen
-// metric per slot: 'requests' counts, 'tokens' sums output tokens, 'tps'
-// keeps the best (max) t/s. sparkBuckets is the 'requests' specialization.
+// metricBuckets buckets request records (api + router_request — the router
+// exec log is the only trail for hook-less local-model calls) over the window
+// and aggregates a chosen metric per slot: 'requests' counts, 'tokens' sums
+// output tokens, 'tps' keeps the best (max) t/s. sparkBuckets is the
+// 'requests' specialization.
 function metricBuckets(records, now, metric, opts) {
   const nRaw = opts && opts.n != null ? opts.n : SPARK_N
   const n = Number.isFinite(nRaw) && nRaw >= 1 ? Math.floor(nRaw) : SPARK_N
@@ -192,7 +194,7 @@ function metricBuckets(records, now, metric, opts) {
   const start = now - wRaw
   const out = new Array(n).fill(0)
   for (const r of records || []) {
-    if (r.kind && r.kind !== 'api') continue
+    if (r.kind && r.kind !== 'api' && r.kind !== 'router_request') continue
     const ts = r.ts
     if (typeof ts !== 'number' || !Number.isFinite(ts)) continue
     if (ts < start) continue
@@ -236,7 +238,7 @@ function relAge(ts, now) {
 function newestApiTs(records) {
   let newest = 0
   for (const r of records || []) {
-    if (r.kind && r.kind !== 'api') continue
+    if (r.kind && r.kind !== 'api' && r.kind !== 'router_request') continue
     const ts = r.ts
     if (typeof ts === 'number' && Number.isFinite(ts) && ts > newest) newest = ts
   }

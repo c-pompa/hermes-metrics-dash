@@ -772,17 +772,58 @@
     const cx = 140;
     const cy = 128;
     const r = 92;
-    for (let i = 0; i < 52; i++) {
-      const a = Math.PI + (i / 51) * Math.PI;
-      const on = i < 37;
-      const inner = on ? 78 : 80;
+    const parts = lab.ctxParts();
+    const used = parts.reduce((a, p) => a + p.tokens, 0);
+    let tick = 0;
+    let assigned = 0;
+    const gaugeHits = [];
+    parts.forEach((p, pi) => {
+      const n = pi === parts.length - 1 ? 37 - assigned : Math.max(1, Math.round((p.tokens / used) * 37));
+      assigned += n;
+      const g = svgEl("g", {
+        class: "chart-hit",
+        "data-i": pi,
+        tabindex: "0",
+        role: "img",
+      });
+      const tip = lab.ctxPartTip(p, 128000);
+      g.setAttribute("aria-label", tip.title + " · " + tip.meta);
+      for (let k = 0; k < n && tick < 37; k++, tick++) {
+        const a = Math.PI + (tick / 51) * Math.PI;
+        g.append(
+          svgEl("line", {
+            class: "hit",
+            x1: cx + Math.cos(a) * 74,
+            y1: cy + Math.sin(a) * 74,
+            x2: cx + Math.cos(a) * r,
+            y2: cy + Math.sin(a) * r,
+            stroke: "transparent",
+            "stroke-width": 8,
+            "stroke-linecap": "round",
+          }),
+          svgEl("line", {
+            x1: cx + Math.cos(a) * 78,
+            y1: cy + Math.sin(a) * 78,
+            x2: cx + Math.cos(a) * r,
+            y2: cy + Math.sin(a) * r,
+            stroke: mint,
+            "stroke-width": 3.2,
+            "stroke-linecap": "round",
+          })
+        );
+      }
+      svg.append(g);
+      gaugeHits.push(g);
+    });
+    for (; tick < 52; tick++) {
+      const a = Math.PI + (tick / 51) * Math.PI;
       svg.append(
         svgEl("line", {
-          x1: cx + Math.cos(a) * inner,
-          y1: cy + Math.sin(a) * inner,
+          x1: cx + Math.cos(a) * 80,
+          y1: cy + Math.sin(a) * 80,
           x2: cx + Math.cos(a) * r,
           y2: cy + Math.sin(a) * r,
-          stroke: on ? mint : "#3a3a3a",
+          stroke: "#3a3a3a",
           "stroke-width": 3.2,
           "stroke-linecap": "round",
         })
@@ -793,9 +834,11 @@
     const z1 = svgEl("text", { x: 214, y: 142, fill: "#6a6a6a", "font-size": 11 });
     z1.textContent = "128k";
     svg.append(z0, z1);
+    bindChartTip(svg.parentElement, document.getElementById("gaugeTip"), gaugeHits, (el) => {
+      return lab.ctxPartTip(parts[Number(el.getAttribute("data-i"))], 128000);
+    }, svg);
 
     const partsRoot = document.getElementById("ctxParts");
-    const parts = lab.ctxParts();
     if (partsRoot) {
       partsRoot.innerHTML = parts
         .map((p, i) => {
@@ -812,20 +855,26 @@
     const series = lab.h2hDots();
     const hits = [];
     series.forEach((d) => {
-      const c = svgEl("circle", {
+      const g = svgEl("g", {
         class: "chart-hit",
-        cx: d.x,
-        cy: d.y,
-        r: d.worst ? 3.2 : 1.7,
-        fill: d.worst ? gold : d.win ? mint : "#5a5a5a",
-        opacity: 0.9,
         "data-i": d.i,
+        tabindex: "0",
         role: "img",
       });
       const t = lab.h2hDotTip(d);
-      c.setAttribute("aria-label", t.title + " · " + t.meta);
-      dots.append(c);
-      hits.push(c);
+      g.setAttribute("aria-label", t.title + " · " + t.meta);
+      g.append(
+        svgEl("circle", { class: "hit", cx: d.x, cy: d.y, r: 8, fill: "transparent" }),
+        svgEl("circle", {
+          cx: d.x,
+          cy: d.y,
+          r: d.worst ? 3.2 : 1.7,
+          fill: d.worst ? gold : d.win ? mint : "#5a5a5a",
+          opacity: 0.9,
+        })
+      );
+      dots.append(g);
+      hits.push(g);
     });
     dots.append(svgEl("line", { x1: 180, y1: 8, x2: 180, y2: 110, stroke: mint, "stroke-width": 1.5 }));
     const a = svgEl("text", { x: 8, y: 118, fill: "#6a6a6a", "font-size": 10 });
@@ -849,20 +898,6 @@
       const ys = [28, 78, 128, 178, 228];
       const sx = 130;
       const sy = 140;
-      tools.forEach((t, i) => {
-        const y = ys[i];
-        const d = `M${sx + 70},${sy} C 250,${sy} 280,${y + 22} 330,${y + 22}`;
-        svg.append(
-          svgEl("path", {
-            d,
-            fill: "none",
-            stroke: t.hot ? mint : "#4a4a4a",
-            "stroke-width": t.hot ? 2 : 1.4,
-            "stroke-dasharray": t.hot ? "5 4" : "0",
-            class: "edge",
-          })
-        );
-      });
       svg.append(svgEl("rect", { x: 40, y: 112, width: 160, height: 56, rx: 12, fill: "#151515", stroke: mint }));
       const s1 = svgEl("text", { x: 56, y: 134, fill: "#fff", "font-size": 13, "font-family": "IBM Plex Mono, monospace" });
       s1.textContent = "dialectic · flash";
@@ -872,6 +907,7 @@
       const hits = [];
       tools.forEach((t, i) => {
         const y = ys[i];
+        const d = `M${sx + 70},${sy} C 250,${sy} 280,${y + 22} 330,${y + 22}`;
         const g = svgEl("g", {
           class: "chart-hit",
           "data-i": i,
@@ -881,6 +917,15 @@
         const tip = lab.graphNodeTip(t, mode);
         g.setAttribute("aria-label", tip.title + " · " + tip.meta);
         g.append(
+          svgEl("path", { class: "hit", d, fill: "none", stroke: "transparent", "stroke-width": 12 }),
+          svgEl("path", {
+            class: "edge",
+            d,
+            fill: "none",
+            stroke: t.hot ? mint : "#4a4a4a",
+            "stroke-width": t.hot ? 2 : 1.4,
+            "stroke-dasharray": t.hot ? "5 4" : "0",
+          }),
           svgEl("rect", { x: 330, y, width: 310, height: 44, rx: 12, fill: "#151515", stroke: t.hot ? mint : "#2a2a2a" }),
           svgEl("circle", { cx: 348, cy: y + 22, r: 4, fill: t.hot ? mint : "#6a6a6a" })
         );
@@ -963,19 +1008,20 @@
     );
     const errHits = [];
     coords.forEach((p, i) => {
-      const c = svgEl("circle", {
+      const g = svgEl("g", {
         class: "chart-hit",
-        cx: p[0],
-        cy: p[1],
-        r: i === 6 ? 4 : 3,
-        fill: i === 6 ? mint : "#e8e8e8",
         "data-i": i,
+        tabindex: "0",
         role: "img",
       });
       const t = lab.errorStepTip(i, steps);
-      c.setAttribute("aria-label", t.title + " · " + t.meta);
-      err.append(c);
-      errHits.push(c);
+      g.setAttribute("aria-label", t.title + " · " + t.meta);
+      g.append(
+        svgEl("circle", { class: "hit", cx: p[0], cy: p[1], r: 9, fill: "transparent" }),
+        svgEl("circle", { cx: p[0], cy: p[1], r: i === 6 ? 4 : 3, fill: i === 6 ? mint : "#e8e8e8" })
+      );
+      err.append(g);
+      errHits.push(g);
     });
     const al = svgEl("text", { x: 16, y: 66, fill: mint, "font-size": 10 });
     al.textContent = "alert > 2%";

@@ -1,5 +1,99 @@
 # Changelog
 
+## 2026-09-27 — fix: router stream stalls logged as errors, not slow 200s
+
+A routed call whose upstream stream died mid-generation (read timeout at the
+600s cap, LM Link hop dropping — the cerebras-on-pomps-pc symptom) was logged
+by the router as status 200 with no usage, so stalls looked like slow
+successes everywhere. The router now detects the mid-stream failure and logs
+status 598 (`STREAM_STALL_STATUS`; non-streamed responses get an honest 598
+to the client too, since nothing was sent yet). `app.py` `normalize()` and
+the plugin's `metrics_core._normalize_local_record` map router/clientgate
+records carrying `error_type` to `kind="error"`, so stalls land in the
+Errors tile, the recent-errors feed, the speed chart's error markers, and
+`/api/router-usage` error counts. Tests: `test_router_error_record_normalizes_to_error_kind`
+(test_core.py), `test_local_file_router_error_maps_to_error_kind`
+(test_metrics_core.py). Router side: `~/.hermes/model-router/router.py`
+(deployed) + `internal-repos/hermes-model-router/router.py`.
+
+## 2026-09-27 — fix: local (router-routed) models missing from widgets
+
+Local-model traffic routed through the model router (:8867) lands in the
+store as `router_request` records (the forwarder's exec-log tail — the only
+trail for hook-less clients), but every request widget filtered to
+`["api","moa_turn","moa_ref"]`, so local models vanished from the tiles,
+speed/volume/efficiency charts, per-model variance, model stats, and the
+plugin/desktop summaries while paid direct-API models kept showing.
+
+- Widgets now count `router_request` via a shared `REQUEST_KINDS`
+  (`static/state.js`, used by `main.js`/`charts.js`); feed chip label
+  "router". Plugin tab (`plugin/dashboard/dist/index.js`) and desktop pane
+  (`desktop-plugin/plugin.js`) kind filters match.
+- Double-count guard: a hook-equipped caller produces both an `api` row
+  (model = role alias) and a `router_request` row (model = resolved model)
+  for one call. `/api/recent` drops the router twin (`drop_router_twins` —
+  label == api model, ts within 3s, output tokens equal when both report);
+  `appendLiveRecord` applies the same check for SSE pushes (the forwarder
+  POSTs hook rows before router rows in each batch, so the twin is always
+  already in the store). Router-only rows always survive.
+- Test: `test_recent_drops_router_request_twins` in
+  `tests/test_http_smoke.py`.
+
+## 2026-09-16 — router-v1 lab (live role router)
+
+Isolated lab at `/static/demo-router.html#/range=6h` (rail: **router-v1 lab**).
+Keeps the Widget Lab Role router sankey, but ribbons are live model-family
+lanes (local / glm / qwen / nvidia) from `/api/recent` — never DSv4
+flash/pro. Pin a family to isolate hover and filter the role log.
+`/api/router-usage` drives per-role bars; `/api/router-status` is the
+presence table. Blended cost is per-session max `cost_usd` / requests.
+Live on :8899; mock otherwise. Routing & roles workspace is not patched.
+Helpers `static/router-lab.js`, tests `tests/router-lab.test.js`.
+
+## 2026-09-16 — speed-v1 lab (tok/s isolation)
+
+Isolated lab at `/static/demo-speed.html#/range=6h` (rail: **speed-v1 lab**).
+Keeps Overview's axes and tok/s · duration · output tokens switch, but
+drops the polyline of raw requests. Three encodings of the same buckets:
+**IQR band + median** on a shared y, **one row per model** (`#lanes`),
+and a **median heatmap** (`#heat`) that maps value to color so idle
+buckets stay empty. Pin a model to see raw requests as dots on the
+shared-axis chart. Isolation hover, `{title, meta}` tips, failed ✕ on
+the baseline. Live `/api/recent` on :8899; mock otherwise. Overview is
+not patched. Helpers `static/speed-lab.js`, tests `tests/speed-lab.test.js`.
+
+## 2026-09-15 — memory-v1 lab (KV pool + efficiency)
+
+Isolated lab at `/static/demo-memory.html#/range=6h` (rail: **memory-v1 lab**).
+Cleans up the two remaining Memory & KV panels: **KV occupancy** is an area
+plus dashed cap, model chips, isolation hover, and a fill gauge of peak
+in-flight vs `MODEL_POOL_CAPS`; **efficiency** keeps the log-x scatter and
+10/30/60 tok/s guides but colors and isolates by model like H2H dots, with
+`{title, meta}` tips per request. Live `/api/recent` when served from :8899;
+mock sessions otherwise. Overview Memory & KV is not patched yet. Helpers
+`static/memory-lab.js`, tests `tests/memory-lab.test.js`.
+
+## 2026-09-15 — context-v1 lab (step-line growth + session gauge)
+
+Isolated lab at `/static/demo-context.html#/range=6h` (rail: **context-v1 lab**).
+Shows a cleaner Context growth treatment than Overview's eight same-color
+polylines: **step lines** (tokens hold until the next call), color per
+conversation, isolation hover with `{title, meta}` tips, compaction ▼ /
+error ✕, and a Widget Lab fill gauge for the selected session vs that
+model's loaded ctx (`MODEL_POOL_CAPS`). Live `/api/recent` when served from
+:8899; mock sessions otherwise. Overview Memory & KV is not patched yet.
+Helpers `static/context-lab.js`, tests `tests/context-lab.test.js`.
+
+## 2026-09-15 — Mock carry-over hover on every chart
+
+`/static/demo-widget-lab.html` now hovers/clicks the same `{title, meta}`
+tooltip on every qualified Widget Lab chart (findings spark, ingest buckets,
+MoA rays, router lanes, request bars, rule sparks, duration heatmap, ceiling
+bins, context gauge ticks, H2H dots, tool nodes/edges, cost stacks, error
+steps). Empty ingest copy and skipped media frames stay non-chart. Helpers in
+`static/widget-lab-hermes.js`; tests in `tests/widget-lab-hermes.test.js`.
+Live plugin wiring is still one widget at a time.
+
 ## 2026-09-15 — Rework carried: router lanes + H2H Compare dots
 
 The two Rework items are live on the plugin. **Routing tab**: a "Traffic
@@ -13,6 +107,15 @@ gauge stays skipped (no pool caps in the pipeline). Review page
 sankey with the live lane buckets — and is now actually tracked
 (`.gitignore` exception; MR !14's copy was silently ignored by `demo-*.html`).
 Helpers covered in `tests/page-helpers.test.js`.
+
+## 2026-09-15 — runs-v1 lab (request volume vs errors)
+
+Isolated lab at `/static/demo-runs.html#/range=6h` (rail: **runs-v1 lab**).
+Live `/api/recent` stacked ok/error bars using the same hash range/host
+tokens as Overview. Does not patch `index.html` or Classic. Helpers in
+`static/runs-lab.js`, tests in `tests/runs-lab.test.js`. Lab→patch process:
+`docs/LAB-THEN-PATCH.md`.
+
 
 ## 2026-09-15 — Usable-widget gallery (plugin + :8899)
 

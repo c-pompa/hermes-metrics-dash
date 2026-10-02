@@ -67,6 +67,7 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(error["error"], "TimeoutError: provider timed out")
         self.assertEqual(stopped["kind"], "subagent_stop")
         self.assertEqual(stopped["session_id"], "child")
+        self.assertEqual(stopped["parent_session_id"], "parent")
         self.assertEqual(stopped["label"], "researcher")
         self.assertEqual(stopped["duration_s"], 1.5)
 
@@ -138,6 +139,45 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([row["model"] for row in rows], ["middle", "new"])
         self.assertEqual([row["ts"] for row in rows], [20.0, 30.0])
         self.assertTrue(all(isinstance(row["id"], int) for row in rows))
+
+
+class RoutedDeviceTests(unittest.TestCase):
+    """A call through a role alias names its served model in response_model;
+    the store resolves the device from the pool snapshot, on any ingest path."""
+
+    def _store(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        store = app.Store(str(Path(temp_dir.name) / "metrics.db"))
+        self.addCleanup(store._conn.close)
+        return store, str(Path(temp_dir.name) / "metrics.db")
+
+    def _api(self, ts, **kw):
+        return app.normalize(dict({"ts": ts, "event": "post_api_request", "model": "hermes/main"}, **kw), "mbp")
+
+    def test_routed_call_gets_device_of_served_model(self):
+        store, _ = self._store()
+        store.insert([
+            app.normalize({"ts": 1.0, "event": "pool_status", "model": "qwen", "device": "Christians-MBP"}, "mini"),
+            self._api(2.0, response_model="qwen"),
+            self._api(3.0, response_model="hosted-model"),
+            self._api(4.0, response_model="qwen", device="Pomps"),
+        ])
+        rows = [r for r in store.recent(0, 10, 10) if r["kind"] == "api"]
+        self.assertEqual([r["response_model"] for r in rows], ["qwen", "hosted-model", "qwen"])
+        self.assertEqual([r["device"] for r in rows], ["Christians-MBP", None, "Pomps"])
+
+    def test_latest_pool_snapshot_survives_restart(self):
+        store, path = self._store()
+        store.insert([
+            app.normalize({"ts": 1.0, "event": "pool_status", "model": "qwen", "device": "Christians-Mini"}, "mini"),
+            app.normalize({"ts": 5.0, "event": "pool_status", "model": "qwen", "device": "Christians-MBP"}, "mini"),
+        ])
+        reopened = app.Store(path)
+        self.addCleanup(reopened._conn.close)
+        reopened.insert([self._api(6.0, response_model="qwen")])
+        rows = [r for r in reopened.recent(0, 10, 10) if r["kind"] == "api"]
+        self.assertEqual(rows[0]["device"], "Christians-MBP")
 
 
 class ForwarderTailingTests(unittest.TestCase):
@@ -490,6 +530,23 @@ class RouterSourceTests(unittest.TestCase):
         self.assertEqual(row["output_tokens"], 50)
         self.assertEqual(row["tps"], 20.0)
         self.assertIsInstance(row["ts"], float)
+
+    def test_router_error_record_normalizes_to_error_kind(self):
+        # A stalled stream (router logs 598) or any HTTP >= 400 must land in
+        # the error lane, not count as a slow successful router_request.
+        rec = forwarder.flatten_router_request(
+            {"role": "", "model": "cerebras_qwen3-coder-reap-25b-a3b",
+             "status": 598, "reason": "passthrough",
+             "path": "/v1/chat/completions", "duration_s": 600.02,
+             "ts": "2026-09-27T13:58:44-0500"})
+        self.assertEqual(rec["error_type"], "http_598")
+
+        row = app.normalize(rec, "mini")
+
+        self.assertEqual(row["kind"], "error")
+        self.assertIn("598", row["error"])
+        self.assertEqual(row["model"], "cerebras_qwen3-coder-reap-25b-a3b")
+        self.assertEqual(row["duration_s"], 600.02)
 
     def test_iso_ts_parsing(self):
         self.assertAlmostEqual(

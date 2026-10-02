@@ -261,7 +261,7 @@ def _link_device_names() -> tuple:
     names, local_name = {}, HOST_LABEL
     try:
         link = json.loads(subprocess.check_output(
-            [LMS_BIN, "link", "status", "--json"], timeout=10))
+            [LMS_BIN, "link", "status", "--json"], timeout=10, stderr=subprocess.DEVNULL))
         for p in link.get("peers") or []:
             if p.get("deviceIdentifier"):
                 names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
@@ -322,7 +322,7 @@ def sample_benchmark_records() -> list:
     rolling = _rolling_model_stats()
     local_name, peer_names = _link_device_names()
     try:
-        loaded = json.loads(subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10))
+        loaded = json.loads(subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10, stderr=subprocess.DEVNULL))
     except Exception:
         return []
     if not isinstance(loaded, list):
@@ -411,14 +411,14 @@ class DeviceMap:
                 names, local_name = {}, HOST_LABEL
                 try:
                     link = json.loads(subprocess.check_output(
-                        [LMS_BIN, "link", "status", "--json"], timeout=10))
+                        [LMS_BIN, "link", "status", "--json"], timeout=10, stderr=subprocess.DEVNULL))
                     for p in link.get("peers") or []:
                         if p.get("deviceIdentifier"):
                             names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
                     local_name = link.get("deviceName") or HOST_LABEL
                 except Exception:
                     pass
-                out = subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10)
+                out = subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10, stderr=subprocess.DEVNULL)
                 self._map = {}
                 for e in json.loads(out):
                     if not e.get("identifier"):

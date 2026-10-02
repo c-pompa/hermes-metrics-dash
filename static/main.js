@@ -53,7 +53,7 @@ function kpiBuckets(rs) {
   for (const r of rs) {
     const i = Math.min(KPI_BUCKETS - 1, Math.max(0, Math.floor((r.ts - t0) / span * KPI_BUCKETS)));
     const b = buckets[i];
-    if (["api","moa_turn","moa_ref"].includes(r.kind)) {
+    if (REQUEST_KINDS.includes(r.kind)) {
       b.reqs++;
       if (r.duration_s > 0) b.durs.push(r.duration_s);
       if (r.tps > 0) b.tpss.push(r.tps);
@@ -91,7 +91,7 @@ function renderKpiSparklines(rs) {
   draw("spark-pool", pool ? pool.samples.map(s => [s.ts, s.v]) : [], "var(--s1)", v => fmtTok(v));
 }
 function renderTiles(rs) {
-  const reqs = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind));
+  const reqs = rs.filter(r => REQUEST_KINDS.includes(r.kind));
   const errs = rs.filter(r => r.kind === "error");
   $("t-req").textContent = fmtInt(reqs.length);
   $("t-req-sub").textContent = windowLabel();
@@ -263,7 +263,7 @@ function renderPool(rs) {
 /* ---------- per-model variance (range band · p25–p75 box · median tick · latest dot) ---------- */
 const varianceStatsHtml = new Map();   // model -> default .vstats html (restored on hover-out)
 function renderVariance(rs) {
-  const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0);
+  const pts = rs.filter(r => REQUEST_KINDS.includes(r.kind) && r[metric] > 0);
   $("vartitle").textContent = `${metricLabel[metric]} — min–max band, box p25–p75, | median, ● latest call`;
   const byModel = new Map();
   for (const r of pts) {
@@ -747,7 +747,7 @@ for (const detail of diagnosticElements) {
   });
 }
 function diagnosticSummary(name, rs, telemetry) {
-  const reqs = rs.filter(r => ["api", "moa_turn", "moa_ref"].includes(r.kind));
+  const reqs = rs.filter(r => REQUEST_KINDS.includes(r.kind));
   switch (name) {
     case "pool": {
       const n = loadedNow(telemetry).size;

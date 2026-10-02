@@ -64,7 +64,7 @@ LOOPBACK_BASE_URL = "http://127.0.0.1:8899"
 # the probe list set METRICS_DASH_REMOTES to a comma-separated list of URLs.
 REMOTE_BASE_URLS = [
     "http://100.73.11.35:8899",  # Tailscale (the mini; loopback-only server)
-    "http://10.88.1.208:8899",   # legacy plain LAN
+    "http://10.88.15.208:8899",  # plain LAN (the mini on VLAN 15)
 ]
 
 REQUEST_TIMEOUT_S = 3.0
@@ -347,6 +347,10 @@ def _normalize_local_record(rec, ts):
         kind = "host_stats"
     elif event == "pool_status":
         kind = "pool_status"
+    elif event in ("router_request", "clientgate_request"):
+        # Same mapping as app.py normalize: status >= 400 (incl. 598 stream
+        # stalls) is a failed call, not a slow successful request.
+        kind = "error" if (rec.get("error_type") or rec.get("error_message")) else event
     else:
         kind = event or "unknown"
 
