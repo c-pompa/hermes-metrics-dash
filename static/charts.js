@@ -134,7 +134,7 @@ function renderChart(rs) {
   const zoomBtn = $("chartzoomreset");
   if (zoomBtn) zoomBtn.hidden = !chartZoom;
   const candidates = rs.filter(r =>
-    r.kind === "error" || (["api","moa_turn","moa_ref"].includes(r.kind) && r[metric] > 0)
+    r.kind === "error" || (REQUEST_KINDS.includes(r.kind) && r[metric] > 0)
   );
   const sampled = downsampleRecords(candidates, SVG_POINT_LIMIT, [metric]);
   const allModels = [...new Set(sampled.filter(r => r.kind !== "error").map(r => r.model).filter(Boolean))];
@@ -436,7 +436,7 @@ function renderVolume(rs) {
                    : span <= 8*86400 ? 7200 : 86400;
   const binSec = Math.max(baseBinSec, Math.ceil(span / MAX_VOLUME_BINS));
   const nbins = Math.ceil(span / binSec);
-  const pts = rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && tokVal(r) > 0);
+  const pts = rs.filter(r => REQUEST_KINDS.includes(r.kind) && tokVal(r) > 0);
   const volumeByModel = new Map();
   for (const r of pts) {
     const model = r.model || "?";
@@ -673,7 +673,7 @@ function poolRequestsByModel(rs) {
   // Each request holds input_tokens of KV for its duration [ts-dur, ts].
   const byModel = new Map();
   for (const r of rs) {
-    if (!["api", "moa_turn", "moa_ref"].includes(r.kind)) continue;
+    if (!REQUEST_KINDS.includes(r.kind)) continue;
     if (!r.model || !(r.input_tokens > 0)) continue;
     if (!byModel.has(r.model)) byModel.set(r.model, []);
     byModel.get(r.model).push({ start: r.ts - (r.duration_s || 0), end: r.ts, tok: r.input_tokens });
@@ -756,7 +756,7 @@ function renderEff(rs) {
   const svg = $("effchart");
   const W = svg.clientWidth || 600, H = 220;
   const pts = downsampleRecords(
-    rs.filter(r => ["api","moa_turn","moa_ref"].includes(r.kind) && r.duration_s > 0 && r.output_tokens > 0),
+    rs.filter(r => REQUEST_KINDS.includes(r.kind) && r.duration_s > 0 && r.output_tokens > 0),
     SVG_POINT_LIMIT,
     ["duration_s", "output_tokens", "tps"]
   );
@@ -874,7 +874,7 @@ function renderModelStats(rs) {
   if (!el) return;
   const byModel = new Map();
   for (const r of rs) {
-    if (!["api","moa_turn","moa_ref"].includes(r.kind)) continue;
+    if (!REQUEST_KINDS.includes(r.kind)) continue;
     const key = r.model || "?";
     if (!byModel.has(key)) byModel.set(key, []);
     byModel.get(key).push(r);

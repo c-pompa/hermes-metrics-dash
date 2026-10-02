@@ -1,4 +1,5 @@
-# Run ON pomps-pc (10.88.1.235) in PowerShell — not homelab-pc (.168).
+# Run ON the Windows machine in PowerShell (manual path; the Ops Timeline
+# plugin's "Find machines" command does the same over SSH).
 # Usage:
 #   Expand the zip, then:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL.ps1

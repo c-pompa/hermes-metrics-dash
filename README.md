@@ -222,7 +222,12 @@ if missing (no gateway restart).
 gallery of the Widget Lab frames that fit this plugin: findings, empty ingest,
 MoA fan-out and the other carry-over charts (hover points/lines for values), DSv4 role router, request volume, health-rule heatmap, duration
 ceiling, context + flash/pro, tool graph, cost + errors. Mapping and skip list:
-`docs/WIDGET-LAB-CARRY.md`. Not wired to live `/api` yet.
+`docs/WIDGET-LAB-CARRY.md`. Isolated labs (not on Overview yet):
+`/static/demo-runs.html` (request volume), `/static/demo-context.html`
+(context growth), `/static/demo-memory.html` (KV pool + efficiency),
+`/static/demo-speed.html` (tok/s isolation: IQR bands, lanes, heatmap),
+`/static/demo-fan.html` (MoA radial fan-out), and `/static/demo-router.html`
+(live role router: family sankey + role usage).
 
 ## Compression & Memory page
 

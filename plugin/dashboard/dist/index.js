@@ -49,7 +49,9 @@
   }
 
   function summarize(data) {
-    const records = recordsOf(data).filter(function (r) { return r && r.kind === "api"; });
+    const records = recordsOf(data).filter(function (r) {
+      return r && (r.kind === "api" || r.kind === "router_request");
+    });
     let tokens = 0;
     let tpsSum = 0;
     let tpsN = 0;
@@ -270,7 +272,7 @@
 
   function comparePair(data, leftSpec, rightSpec) {
     const recs = recordsOf(data).filter(function (r) {
-      return r && (r.kind === "api" || r.kind === "error");
+      return r && (r.kind === "api" || r.kind === "error" || r.kind === "router_request");
     });
     const left = laneStats(recs, leftSpec);
     const right = laneStats(recs, rightSpec);
@@ -290,7 +292,7 @@
     const recs = recordsOf(data);
     for (let i = 0; i < recs.length; i++) {
       const r = recs[i];
-      if (!r || (r.kind !== "api" && r.kind !== "error")) continue;
+      if (!r || (r.kind !== "api" && r.kind !== "error" && r.kind !== "router_request")) continue;
       const m = r.model;
       if (!m || seen[m]) continue;
       seen[m] = true;
@@ -373,7 +375,8 @@
   }
 
   function ingestTraffic(r) {
-    return r && (r.kind === "api" || r.kind === "error" || r.kind === "moa_turn");
+    return r && (r.kind === "api" || r.kind === "error" || r.kind === "moa_turn"
+      || r.kind === "router_request");
   }
 
   const INGEST_BUCKETS = 12;
@@ -492,7 +495,7 @@
 
   function trafficLanes(data) {
     const recs = recordsOf(data).filter(function (r) {
-      return r && r.kind === "api";
+      return r && (r.kind === "api" || r.kind === "router_request");
     });
     const byLane = new Map();
     for (const r of recs) {

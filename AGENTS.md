@@ -23,6 +23,20 @@ JS syntax check: `node --check static/<file>.js`.
 Widget Lab carry-over helpers: `node --test tests/widget-lab-hermes.test.js`
 (usable set at `/static/demo-usable.html`, original mocks at `/static/demo-widget-lab.html`, mapping in `docs/WIDGET-LAB-CARRY.md`).
 Hover tips (`{title, meta}`) cover every carry-over chart; live `/api` wiring is still one-by-one.
+runs-v1 lab (Overview candidate, not patched yet): `/static/demo-runs.html#/range=6h`,
+helpers `static/runs-lab.js`, `node --test tests/runs-lab.test.js`. Process: `docs/LAB-THEN-PATCH.md`.
+context-v1 lab (Memory & KV candidate): `/static/demo-context.html#/range=6h`,
+helpers `static/context-lab.js`, `node --test tests/context-lab.test.js`.
+memory-v1 lab (KV pool + efficiency, not patched yet): `/static/demo-memory.html#/range=6h`,
+helpers `static/memory-lab.js`, `node --test tests/memory-lab.test.js`.
+speed-v1 lab (Overview tok/s isolation, not patched yet): `/static/demo-speed.html#/range=6h`,
+helpers `static/speed-lab.js`, `node --test tests/speed-lab.test.js`
+(shared-y IQR bands + `#lanes` small multiples + `#heat` median heatmap).
+fan-v1 lab (Live ops MoA radial, not patched yet): `/static/demo-fan.html#/range=6h`,
+helpers `static/fan-lab.js`, `node --test tests/fan-lab.test.js`.
+router-v1 lab (Routing & roles candidate, not patched yet): `/static/demo-router.html#/range=6h`,
+helpers `static/router-lab.js`, `node --test tests/router-lab.test.js`
+(family sankey from `/api/recent` + role bars from `/api/router-usage`).
 
 ## Hermes outbound-webhook ingest (push-based records)
 

@@ -15,7 +15,15 @@ const HOSTSLOTS = ["--s5","--s8","--s2","--s7"];
    routed to their own store so they feed the fleet strip + host charts instead. */
 const HEARTBEAT_KINDS = ["pool_status", "host_stats"];
 const STALE_HOST_SECS = 300;
-const KINDNAME = { api:"api", moa_turn:"moa turn", moa_ref:"moa ref", moa_agg:"moa agg", error:"error", subagent_stop:"subagent", host_stats:"host stats", pool_status:"pool" };
+const KINDNAME = { api:"api", moa_turn:"moa turn", moa_ref:"moa ref", moa_agg:"moa agg", error:"error", subagent_stop:"subagent", host_stats:"host stats", pool_status:"pool", router_request:"router" };
+/* Kinds that count as LLM requests in the widgets (tiles, charts, variance,
+   model stats). router_request is the model-router exec-log trail: the ONLY
+   record for local-model calls from clients that hit :8867 without the
+   metrics hook (forwarder.py flatten_router_request). Twin router rows (a
+   hook-equipped caller also produced an api row for the same call) are
+   dropped server-side in /api/recent and live in appendLiveRecord. */
+const REQUEST_KINDS = ["api", "moa_turn", "moa_ref", "router_request"];
+const ROUTER_TWIN_WINDOW_S = 3;
 const metricLabel = { tps: "output tok/s", duration_s: "duration", output_tokens: "output tokens" };
 
 let records = [];
@@ -145,8 +153,32 @@ function replaceRecords(nextRecords) {
   recordsGeneration++;
   seenIds = new Set(records.map(r => r.id).filter(id => id != null));
 }
+function isRouterTwin(record, existing) {
+  /* Live-push twin guard (mirrors app.py drop_router_twins): a router_request
+     duplicates an already-stored api row when api.model == router label, ts
+     within ROUTER_TWIN_WINDOW_S, and output tokens agree when both report.
+     The forwarder POSTs one collect() batch with hook rows before router
+     rows, so the api twin is always already in the store when this runs. */
+  if (record.kind !== "router_request" || !record.label) return false;
+  const ts = Number(record.ts);
+  if (!Number.isFinite(ts)) return false;
+  for (let i = existing.length - 1; i >= 0; i--) {
+    const a = existing[i];
+    const ats = Number(a.ts);
+    if (!Number.isFinite(ats) || ats < ts - ROUTER_TWIN_WINDOW_S - 1) break;
+    if (a.kind !== "api" || a.model !== record.label) continue;
+    if (Math.abs(ats - ts) > ROUTER_TWIN_WINDOW_S) continue;
+    const aOut = a.output_tokens, rOut = record.output_tokens;
+    if (typeof aOut === "number" && typeof rOut === "number" && aOut !== rOut) continue;
+    return true;
+  }
+  return false;
+}
 function appendLiveRecord(record) {
   if (!isRecord(record)) return false;
+  // Twin router rows are dropped before the live buffer so a later refetch
+  // (which replays liveBuffer over server-deduped history) never re-adds one.
+  if (isRouterTwin(record, records)) return false;
   liveSequence++;
   liveBuffer.push({ sequence: liveSequence, record });
   if (liveBuffer.length > MAXRECS) liveBuffer = liveBuffer.slice(-MAXRECS);

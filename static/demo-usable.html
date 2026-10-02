@@ -107,8 +107,8 @@
             </tr>
             <tr>
               <td>Fan Out</td>
-              <td>Polish, not a gap — Live ops already has the MoA waterfall. Radial is a one-turn alternate</td>
-              <td><span class="lands"><span class="land later">later</span><span class="land dash">polish</span></span></td>
+              <td>Lab: <code>/static/demo-fan.html</code> — MoA proposers + stuck <code>delegate_task</code>. Live ops waterfall stays</td>
+              <td><span class="lands"><span class="land ready">lab</span><span class="land dash">Live ops polish</span></span></td>
             </tr>
             <tr>
               <td>Timeout Ceiling</td>
@@ -272,9 +272,9 @@ hooks:
       </section>
 
       <!-- MoA fan-out -->
-      <section class="stage" id="fanout" data-kind="dash later">
+      <section class="stage" id="fanout" data-kind="dash ready">
         <div>
-          <div class="stage-label"><span>Fan Out → MoA</span><span><span class="status status-later">Later</span> polish · waterfall already on Live ops</span></div>
+          <div class="stage-label"><span>Fan Out → MoA</span><span><span class="status status-ready">Lab</span> <a href="/static/demo-fan.html#/range=6h" style="color:inherit">fan-v1 live /api</a> · waterfall already on Live ops</span></div>
           <article class="widget w-fan">
             <header class="w-head">
               <div class="w-id">
@@ -283,7 +283,7 @@ hooks:
                 </div>
               </div>
               <div class="w-actions">
-                <span class="chip chip-warn">polish · waterfall already covers this</span>
+                <span class="chip chip-mint">lab · fan-v1 live /api</span>
                 <div class="seg" id="fanFilter" role="tablist" aria-label="Fan-out lens">
                   <button class="is-on" data-fan-filter="all" aria-selected="true">All</button>
                   <button data-fan-filter="proposer" aria-selected="false">Proposers</button>
@@ -660,7 +660,7 @@ hooks:
         </div>
       </section>
 
-      <p class="skip-note">Skipped: Deployments, Media controls, Playback + speaker. Views-by-language is remapped to mbp vs mini (Ready). Fan Out is polish on top of the Live ops waterfall. Tool graph waits for tool spans.</p>
+      <p class="skip-note">Skipped: Deployments, Media controls, Playback + speaker. Views-by-language is remapped to mbp vs mini (Ready). Fan Out lab is <code>/static/demo-fan.html</code>; Live ops waterfall stays. Tool graph waits for tool spans.</p>
     </main>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

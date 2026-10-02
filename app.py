@@ -50,6 +50,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 import benchmark
+import harness_store
 import env_mode
 import health_rules
 import hitl_events
@@ -155,6 +156,12 @@ MIGRATION_COLUMNS = {
     # Visible assistant text length per API call (from the metrics hook).
     # 0 with finish_reason stop/length = empty/reasoning-only response (R13).
     "assistant_content_chars": "INTEGER",
+    # Model that actually answered (from the metrics hook). For a call through
+    # a router role alias, model is the alias and this is what it resolved to.
+    "response_model": "TEXT",
+    # Hermes profile that emitted the event (webhook payloads carry it); lets
+    # the Ops Timeline name callers on hosts whose state.db it cannot read.
+    "profile": "TEXT",
 }
 
 COLUMNS = [
@@ -494,6 +501,57 @@ def parse_exclude_kinds(query: str) -> list:
     return kinds
 
 
+# Twin-matching window for drop_router_twins: the hook record and the router
+# exec-log line for one call land within a second or two of each other.
+ROUTER_TWIN_WINDOW_S = 3.0
+
+
+def drop_router_twins(records: list) -> list:
+    """Drop router_request rows that duplicate a hook-emitted api row.
+
+    A client that hits the model router WITH the metrics hook wired produces
+    two rows per call: an api row (model = role alias, e.g. "hermes/main") and
+    a router_request row (model = resolved model, label = role). The router
+    row is the only trail for hook-less clients, so it must stay visible in
+    that case; when the api twin exists, keeping both would double-count the
+    call in every widget. Twin test: api.model == router_request.label, ts
+    within ROUTER_TWIN_WINDOW_S, and equal output_tokens when both rows
+    report them.
+    """
+    api_rows = [r for r in records if r.get("kind") == "api" and r.get("model")]
+    if not api_rows:
+        return records
+    by_model = {}
+    for r in api_rows:
+        ts = r.get("ts")
+        if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+            by_model.setdefault(r["model"], []).append(r)
+    out = []
+    for r in records:
+        if r.get("kind") != "router_request":
+            out.append(r)
+            continue
+        label = r.get("label")
+        ts = r.get("ts")
+        twins = by_model.get(label) or []
+        twin = None
+        for a in twins:
+            ats = a.get("ts")
+            if not isinstance(ts, (int, float)) or not isinstance(ats, (int, float)):
+                continue
+            if abs(ats - ts) > ROUTER_TWIN_WINDOW_S:
+                continue
+            a_out, r_out = a.get("output_tokens"), r.get("output_tokens")
+            if (isinstance(a_out, (int, float)) and isinstance(r_out, (int, float))
+                    and a_out != r_out):
+                continue
+            twin = a
+            break
+        if twin is None:
+            out.append(r)
+    return out
+
+
 def parse_benchmark_query(query: str, now: float = None) -> tuple:
     """Return (since, until, limit, host, usage) for benchmark APIs."""
     since, until, limit = parse_recent_query(query, now=now)
@@ -525,6 +583,11 @@ def normalize(rec: dict, host: str) -> dict:
         kind = "host_stats"
     elif event == "pool_status":
         kind = "pool_status"
+    elif event in ("router_request", "clientgate_request"):
+        # The forwarder flags status >= 400 (incl. 598 stream stalls) with
+        # error_type/error_message; that is a failed call, same lane as a
+        # hook-emitted api_request_error — not a slow successful request.
+        kind = "error" if (rec.get("error_type") or rec.get("error_message")) else event
     else:
         kind = event or "unknown"
 
@@ -565,8 +628,12 @@ def normalize(rec: dict, host: str) -> dict:
                 pass
 
     session_id = rec.get("session_id") or ""
+    parent_session_id = rec.get("parent_session_id")
     if event == "subagent_stop" and rec.get("child_session_id"):
-        # Attribute the stop record to the child; parent linkage stays.
+        # Attribute the stop record to the child. Hermes sends the spawning
+        # session as session_id (parent_session_id is empty), so it becomes
+        # the parent.
+        parent_session_id = parent_session_id or session_id or None
         session_id = rec["child_session_id"]
 
     row = {
@@ -575,7 +642,7 @@ def normalize(rec: dict, host: str) -> dict:
         "event": event,
         "kind": kind,
         "session_id": session_id,
-        "parent_session_id": rec.get("parent_session_id"),
+        "parent_session_id": parent_session_id,
         "session_title": rec.get("session_title"),
         "turn_id": rec.get("turn_id"),
         "api_request_id": rec.get("api_request_id"),
@@ -602,9 +669,21 @@ def normalize(rec: dict, host: str) -> dict:
         "mem_used_gb": rec.get("mem_used_gb"),
         "mem_total_gb": rec.get("mem_total_gb"),
         "session_source": rec.get("session_source"),
+        "profile": rec.get("profile"),
         "session_started_at": rec.get("session_started_at"),
         "assistant_content_chars": rec.get("assistant_content_chars"),
+        "response_model": rec.get("response_model"),
     }
+    if event == "harness_sample":
+        # Harness passthrough: the collector's fingerprint class and raw
+        # probe fields ride the published row so the /events SSE stream
+        # can carry the full sample (store.insert ignores unknown keys).
+        row["fp"] = rec.get("fp")
+        row["prompt_class"] = rec.get("prompt_class")
+        row["config"] = rec.get("config")
+        row["tokens"] = rec.get("tokens")
+        row["thermal"] = rec.get("thermal")
+        row["swap_mb"] = rec.get("swap_mb")
     # Idempotency key: the forwarder is at-least-once (a batch is retried
     # until the dashboard acks it), so an ack lost after a successful insert
     # would otherwise duplicate rows. Hashing the full normalized row makes
@@ -731,6 +810,7 @@ def translate_webhook(payload):
         "event": event,
         "session_id": payload.get("session_id") or "",
         "parent_session_id": payload.get("parent_session_id"),
+        "profile": payload.get("profile"),
     }
 
     if event in ("post_api_request", "api_request_error"):
@@ -800,6 +880,11 @@ class Store:
         )
         self._conn.commit()
         self._lock = threading.Lock()
+        # model id -> device from the newest pool_status per model. LM Link gives
+        # each loaded instance a unique id, so the served model names one device.
+        self._pool = dict(self._conn.execute(
+            "SELECT model, device FROM records WHERE kind = 'pool_status' "
+            "GROUP BY model HAVING ts = MAX(ts)").fetchall())
 
     def insert(self, rows: list) -> list:
         placeholders = ",".join("?" for _ in COLUMNS)
@@ -808,6 +893,12 @@ class Store:
         with self._lock:
             cur = self._conn.cursor()
             for row in rows:
+                if row.get("kind") == "pool_status" and row.get("model"):
+                    self._pool[row["model"]] = row.get("device")
+                elif row.get("response_model") and not row.get("device"):
+                    # Webhook rows and routed calls arrive without a device;
+                    # resolve after dedup_key so re-deliveries still collapse.
+                    row["device"] = self._pool.get(row["response_model"])
                 cur.execute(sql, [row.get(c) for c in COLUMNS])
                 if cur.rowcount:  # 0 = duplicate dedup_key, skipped
                     row["id"] = cur.lastrowid
@@ -1223,6 +1314,7 @@ class Handler(BaseHTTPRequestHandler):
     store: Store = None
     bus: Broadcaster = None
     webhook_dedupe: DeliveryDedupe = None
+    harness: harness_store.HarnessStore = None
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # quiet access log
@@ -1322,7 +1414,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json({"error": str(exc)}, 400)
                 return
-            self._json({"records": self.store.recent(since, until, limit, exclude_kinds)})
+            self._json({"records": drop_router_twins(
+                self.store.recent(since, until, limit, exclude_kinds))})
         elif parsed.path == "/api/moa/summary":
             qs = parse_qs(parsed.query)
             try:
@@ -1341,6 +1434,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             days = min(30, max(1, days))
             self._json(findings_report(self.store, days))
+        elif parsed.path == "/api/harness/samples":
+            qs = parse_qs(parsed.query)
+            try:
+                hours = float((qs.get("hours") or ["24"])[0])
+                limit = int(float((qs.get("limit") or ["5000"])[0]))
+            except ValueError:
+                self._json({"error": "hours and limit must be numbers"}, 400)
+                return
+            self._json({"samples": self.harness.recent(hours=hours, limit=limit)})
+        elif parsed.path == "/api/harness/best":
+            qs = parse_qs(parsed.query)
+            try:
+                n = int(float((qs.get("n") or ["10"])[0]))
+            except ValueError:
+                self._json({"error": "n must be a number"}, 400)
+                return
+            self._json({"best": self.harness.best(n=n)})
         elif parsed.path == "/api/benchmark/samples":
             try:
                 since, until, limit, host, usage = parse_benchmark_query(parsed.query)
@@ -1391,7 +1501,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map", "/api/beta-widgets/decision", "/ingest/hermes-webhook"):
+        if parsed.path not in ("/api/benchmark/mark", "/api/harness/mark", "/api/env-mode", "/ingest", "/api/usage-map", "/api/beta-widgets/decision", "/ingest/hermes-webhook"):
             self._json({"error": "not found"}, 404)
             return
         try:
@@ -1418,6 +1528,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "map": result})
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
+            return
+        if parsed.path == "/api/harness/mark":
+            fp = payload.get("fp")
+            if not fp:
+                self._json({"ok": False, "error": "fp is required"}, 400)
+                return
+            self.harness.mark(fp, payload.get("label") or "")
+            self._json({"ok": True})
             return
         if parsed.path == "/api/benchmark/mark":
             try:
@@ -1457,11 +1575,25 @@ class Handler(BaseHTTPRequestHandler):
             metric_rows = []
             bench_rows = []
             hitl_rows = []
+            harness_rows = []
             for rec in raw:
                 if not isinstance(rec, dict):
                     continue
                 if rec.get("event") == "benchmark_sample":
                     bench_rows.append(benchmark.normalize_benchmark_sample(rec, host))
+                elif rec.get("event") == "harness_sample":
+                    # Degenerate placeholder (empty-stream rep): skip entirely
+                    # so it reaches neither the harness store nor the generic
+                    # metric store. The store rejects these too (defense in
+                    # depth against old collectors).
+                    if (rec.get("tokens") in (0, None) and rec.get("tps") is None
+                            and rec.get("ttft_s") is None):
+                        continue
+                    # Dedicated store AND the records path (so the SSE
+                    # stream carries the sample) — mirror benchmark's
+                    # dispatch shape, plus the extra publish below.
+                    harness_rows.append(harness_store.normalize_sample(rec, host))
+                    metric_rows.append(normalize(rec, host))
                 elif rec.get("event") == "hitl_event":
                     hitl_rows.append(hitl_events.normalize_hitl_event(rec, host))
                 else:
@@ -1469,6 +1601,13 @@ class Handler(BaseHTTPRequestHandler):
             inserted = self.store.insert(metric_rows) if metric_rows else []
             bench_inserted = self.store.insert_benchmark(bench_rows) if bench_rows else []
             hitl_inserted = self.store.insert_hitl(hitl_rows) if hitl_rows else []
+            for row in harness_rows:
+                try:
+                    self.harness.add(row)
+                except ValueError as exc:
+                    # degenerate placeholder — skip the row, keep the batch
+                    print("harness ingest skipped: %s" % exc, flush=True)
+                    harness_rows.remove(row)
             for row in inserted:
                 self.bus.publish(row)
             for row in hitl_inserted:
@@ -1478,6 +1617,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ingested": len(inserted),
                 "benchmark_ingested": len(bench_inserted),
                 "hitl_ingested": len(hitl_inserted),
+                "harness_ingested": len(harness_rows),
             })
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             # Client-shaped problem; the forwarder should not retry this batch.
@@ -1676,6 +1816,7 @@ def main():
     args = ap.parse_args()
 
     Handler.store = Store(args.db)
+    Handler.harness = harness_store.HarnessStore(args.db)
     Handler.bus = Broadcaster()
     Handler.webhook_dedupe = DeliveryDedupe()
     if not webhook_secret():
