@@ -1,8 +1,12 @@
 # Agent notes — hermes-metrics-dash
 
 Live per-request LLM metrics dashboard, served on the **mini at :8899** —
-loopback-only on the mini (security), reached over **Tailscale** at
-http://100.73.11.35:8899 (plain LAN is blocked). Stdlib-only Python (`app.py`) + vanilla JS in `static/`.
+bound to loopback + Tailscale only (`METRICS_BIND=127.0.0.1,100.73.11.35`),
+reached at http://100.73.11.35:8899; the LAN address refuses. Reads are open
+to those binds; writes need the admin token and go through the
+metrics-dashboard plugin (`/api/plugins/metrics-dashboard/write/<name>`,
+Hermes session auth); `/ingest` takes per-host tokens (`METRICS_INGEST_AUTH`,
+warn by default). Stdlib-only Python (`app.py`) + vanilla JS in `static/`.
 
 ## Deploy
 
@@ -75,8 +79,8 @@ adapter over it.
   single-instance mode); `SqliteBackend` is a documented stub for the future
   fold-in. Selection: `METRICS_BACKEND` env → `METRICS_DASH_URL` env (the
   pin for Tailscale/custom topologies) → loopback :8899 probe →
-  `REMOTE_BASE_URLS` probed in order (Tailscale then legacy LAN; override the
-  list via `METRICS_DASH_REMOTES`, comma-separated) → local file (when it
+  `REMOTE_BASE_URLS` (Tailscale only; override the list via
+  `METRICS_DASH_REMOTES`, comma-separated) → local file (when it
   exists) → failing HTTP (useful error). Probes are cached ~60s, so
   topology changes (mini appears/disappears) flip sources within a minute.
   `findings()`/`usage_map()` are server-only — they raise in local-file mode.
@@ -164,6 +168,6 @@ SSE `/events` → `static/events.js` (backfill: `GET /api/hitl-events`).
 The "Industry view" section on `#/events` is driven by `WIDGETS` in
 `static/events.js`. Each widget has a **unique `id`** (e.g. `sev-per-hour`,
 `pipeline-latency`, `trace-waterfall`). Users hide/re-add widgets via the
-**✎ edit widgets** button; hidden ids persist in `localStorage["hev.hiddenWidgets"]`.
+**edit widgets** button; hidden ids persist in `localStorage["hev.hiddenWidgets"]`.
 To add a widget: append `{id, title, note, h|html, draw(panel, pal, W)}` to
 `WIDGETS` — keep ids unique and stable (they are stored in user browsers).
