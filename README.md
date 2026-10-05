@@ -69,6 +69,28 @@ setups by **resource yield** (`t/s ÷ (resource_GB × parallel)`), grouped by us
 
 See `docs/superpowers/specs/2026-07-13-infra-benchmark-design.md`.
 
+## Host conformance checks
+
+With `CONFORMANCE_STANDARD` set to a local `hermes-desktop-iac/conformance.yaml`, the
+forwarder checks its host against that standard every 5 minutes (`host_checks.py`) and
+sends one `conformance_result` record: the host finds itself in `hosts:` by
+`METRICS_HOST_LABEL`, runs each `host_rules` check whose `applies_to` matches its roles or
+OS, and reports `pass`, `warn`, `fail` or `na` per rule, with up to 5 lines of evidence.
+A host not in `hosts:` reports `unclassified`. Unset, the forwarder runs no checks.
+
+- Checks are read-only: the install stamp against the checkout's `origin/main`, `launchctl
+  print` per role job, a loopback-only HTTP probe, and config key names (never values).
+  A check kind it cannot run reports as failing, never as passing.
+- The collector stores results in `conformance_results` (14 days). `verified` is 1 only
+  when the sender's ingest token may report as that host, so in warn mode an unsigned
+  result is kept but marked unverified.
+- The standard comes from the host's own checkout, so pull it to pick up new rules; the
+  result carries the checkout's commit as `standard.rev`.
+- Needs PyYAML in the forwarder's Python. Try it by hand:
+  `python3 host_checks.py mbp ~/git-repos/internal-repos/hermes-desktop-iac/conformance.yaml`.
+
+The Operations plugin's Conformance tab reads the table.
+
 ## Desktop plugin
 
 `desktop-plugin/` — a Hermes desktop app disk plugin that surfaces this
@@ -103,7 +125,7 @@ hook events in `~/.hermes/config.yaml`:
 
 Mini (dashboard + forwarder):
 
-    rsync -a --delete app.py env_mode.py forwarder.py benchmark.py hooks/ static/ scripts/ launchd/ docs/ christianpompa@100.73.11.35:hermes-metrics-dash/
+    rsync -a --delete app.py env_mode.py forwarder.py benchmark.py host_checks.py hooks/ static/ scripts/ launchd/ docs/ christianpompa@100.73.11.35:hermes-metrics-dash/
     ssh christianpompa@100.73.11.35 '
       mkdir -p ~/.hermes/hooks
       cp ~/hermes-metrics-dash/hooks/metrics-emit.py ~/.hermes/hooks/metrics-emit.py

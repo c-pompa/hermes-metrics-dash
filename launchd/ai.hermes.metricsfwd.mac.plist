@@ -12,6 +12,7 @@
   <dict>
     <key>METRICS_DASH_URL</key><string>http://100.73.11.35:8899</string>
     <key>METRICS_HOST_LABEL</key><string>mbp</string>
+    <key>CONFORMANCE_STANDARD</key><string>/Users/cpompa-mac/git-repos/internal-repos/hermes-desktop-iac/conformance.yaml</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

@@ -54,6 +54,7 @@ import harness_store
 import env_mode
 import health_rules
 import hitl_events
+import host_checks
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DB = os.path.expanduser("~/.hermes/metrics/metrics.db")
@@ -960,6 +961,7 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
         self._conn.executescript(hitl_events.SCHEMA)
+        self._conn.executescript(host_checks.SCHEMA)
         for col, typ in MIGRATION_COLUMNS.items():
             try:
                 self._conn.execute(f"ALTER TABLE records ADD COLUMN {col} {typ}")
@@ -1181,6 +1183,21 @@ class Store:
     def prune_hitl_older_than(self, cutoff: float) -> int:
         with self._lock:
             cur = self._conn.execute("DELETE FROM hitl_events WHERE ts < ?", (cutoff,))
+            self._conn.commit()
+        return cur.rowcount
+
+    def insert_conformance(self, rows: list) -> int:
+        cols = host_checks.COLUMNS
+        with self._lock:
+            self._conn.executemany(
+                f"INSERT INTO conformance_results ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                [[r[c] for c in cols] for r in rows])
+            self._conn.commit()
+        return len(rows)
+
+    def prune_conformance_older_than(self, cutoff: float) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM conformance_results WHERE ts < ?", (cutoff,))
             self._conn.commit()
         return cur.rowcount
 
@@ -1677,6 +1694,7 @@ class Handler(BaseHTTPRequestHandler):
             bench_rows = []
             hitl_rows = []
             harness_rows = []
+            conformance_rows = []
             for rec in raw:
                 if not isinstance(rec, dict):
                     continue
@@ -1697,11 +1715,15 @@ class Handler(BaseHTTPRequestHandler):
                     metric_rows.append(normalize(rec, host))
                 elif rec.get("event") == "hitl_event":
                     hitl_rows.append(hitl_events.normalize_hitl_event(rec, host))
+                elif rec.get("event") == "conformance_result":
+                    # verified=0 when the sender may not report as this host (warn mode)
+                    conformance_rows.extend(host_checks.normalize_results(rec, host, not problem))
                 else:
                     metric_rows.append(normalize(rec, host))
             inserted = self.store.insert(metric_rows) if metric_rows else []
             bench_inserted = self.store.insert_benchmark(bench_rows) if bench_rows else []
             hitl_inserted = self.store.insert_hitl(hitl_rows) if hitl_rows else []
+            conformance_ingested = self.store.insert_conformance(conformance_rows) if conformance_rows else 0
             for row in harness_rows:
                 try:
                     self.harness.add(row)
@@ -1718,6 +1740,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ingested": len(inserted),
                 "benchmark_ingested": len(bench_inserted),
                 "hitl_ingested": len(hitl_inserted),
+                "conformance_ingested": conformance_ingested,
                 "harness_ingested": len(harness_rows),
             })
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -1895,12 +1918,15 @@ def retention_loop(store: "Store", days: float) -> None:
             deleted = store.prune_older_than(now - days * 86400)
             hitl_deleted = store.prune_hitl_older_than(now - days * 86400)
             findings_deleted = store.prune_findings_older_than(now - days * 86400)
+            conformance_deleted = store.prune_conformance_older_than(
+                now - host_checks.RETENTION_DAYS * 86400)
             pool_deleted = store.prune_kind_older_than(
                 "pool_status", now - HEARTBEAT_HOURS * 3600)
             stats_deleted = store.downsample_host_stats(now - HEARTBEAT_HOURS * 3600)
             for label, count in (("records", deleted), ("pool_status", pool_deleted),
                                  ("host_stats", stats_deleted), ("hitl_events", hitl_deleted),
-                                 ("health_findings", findings_deleted)):
+                                 ("health_findings", findings_deleted),
+                                 ("conformance_results", conformance_deleted)):
                 if count:
                     print(f"retention: pruned {count} {label}",
                           file=sys.stderr, flush=True)
