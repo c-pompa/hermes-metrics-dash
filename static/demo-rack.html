@@ -54,6 +54,7 @@
   .tick-item { color: var(--dim); font-size: 11px; }
   .tick-item b { color: var(--accent2); } .tick-item .t { color: var(--accent); }
 </style>
+<link rel="stylesheet" href="/static/icons.css">
 </head>
 <body>
 <canvas id="stage"></canvas>
@@ -80,7 +81,7 @@
 </div>
 
 <div id="detail">
-  <span class="close" id="dclose">✕</span>
+  <span class="close" id="dclose" aria-label="close"><span class="ico ico-x" aria-hidden="true"></span></span>
   <h3 id="dname">—</h3>
   <div class="role" id="drole">—</div>
   <div id="dkv"></div>

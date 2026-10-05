@@ -121,7 +121,7 @@
   </div>
 
   <div class="mockbanner" style="background:color-mix(in srgb, var(--warn) 10%, var(--surface-1)); border-color:color-mix(in srgb, var(--warn) 40%, var(--line))">
-    <b>⚠ Pomps is stale</b> — no host stats for 6h (forwarder down or box asleep). Requests still accepted from other hosts.
+    <b>Warning: Pomps is stale</b> — no host stats for 6h (forwarder down or box asleep). Requests still accepted from other hosts.
     <span class="tag new" data-tip="N15 — Health banner: one rule per host/forwarder — no host_stats for >5 min = stale, show a single dismissible banner. The data (host_stats ts per host) is already here; today a dead forwarder is invisible until you notice missing charts. This mock shows it in its active state because Pomps really is stale right now.">N15</span>
   </div>
 
@@ -198,7 +198,7 @@
         <thead><tr><th>Time</th><th>Host</th><th>Model</th><th>t/s</th><th></th><th>Dur</th><th>Cost</th></tr></thead>
         <tbody>
           <tr><td class="m">12:06:11</td><td><span class="pill api">mbp</span></td><td class="m">supergemma4-26b…</td><td>18.2</td><td><div class="tpsbar" style="width:40px"></div></td><td class="m">9.1s</td><td class="m">$0.003</td></tr>
-          <tr><td class="m">11:58:44</td><td><span class="pill api">mbp</span></td><td class="m">supergemma4-26b…</td><td>16.9</td><td><div class="tpsbar" style="width:37px"></div></td><td class="m">12.4s <span style="color:var(--warn)" title="finish_reason=length — hit output cap">⚠trunc</span></td><td class="m">$0.004</td></tr>
+          <tr><td class="m">11:58:44</td><td><span class="pill api">mbp</span></td><td class="m">supergemma4-26b…</td><td>16.9</td><td><div class="tpsbar" style="width:37px"></div></td><td class="m">12.4s <span style="color:var(--warn)" title="finish_reason=length — hit output cap">trunc</span></td><td class="m">$0.004</td></tr>
           <tr><td class="m">11:52:03</td><td><span class="pill api">mini</span></td><td class="m">qwen3.6-35b…</td><td>45.4</td><td><div class="tpsbar" style="width:100px"></div></td><td class="m">2.2s</td><td class="m">$0.001</td></tr>
           <tr><td class="m">11:41:37</td><td><span class="pill cloud">cloud</span></td><td class="m">kimi-k2-thinking</td><td>—</td><td></td><td class="m">31.0s</td><td class="m">$0.011</td></tr>
           <tr><td class="m">11:36:20</td><td><span class="pill api">mbp</span></td><td class="m">supergemma4-26b…</td><td>15.8</td><td><div class="tpsbar" style="width:35px"></div></td><td class="m">14.9s</td><td class="m">$0.005</td></tr>
@@ -241,7 +241,7 @@
     </table>
     <div class="empty" style="margin-top:10px">
       <b>No measured yields yet for 3 of 4 setups.</b> Yield = t/s ÷ (GB × parallel) and populates only when real requests flow.
-      <div class="cta"><button class="btn primary" type="button">▶ Run probe on all models</button> <span class="tag new" data-tip="N10 — Benchmark probe: one short fixed prompt per loaded model, tagged experiment=probe, so t/s + yield fill on demand instead of waiting for organic traffic. Forwarders execute on a server signal (or the mini probes its own LMS); results land in benchmark_samples like any other measurement.">N10</span></div>
+      <div class="cta"><button class="btn primary" type="button">Run probe on all models</button> <span class="tag new" data-tip="N10 — Benchmark probe: one short fixed prompt per loaded model, tagged experiment=probe, so t/s + yield fill on demand instead of waiting for organic traffic. Forwarders execute on a server signal (or the mini probes its own LMS); results land in benchmark_samples like any other measurement.">N10</span></div>
     </div>
   </section>
 

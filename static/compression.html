@@ -168,6 +168,7 @@ td.bad { color: var(--red); }
 .empty { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--mid-55); padding: 22px; text-align: center; }
 @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } .lval { font-size: 17px; } }
 </style>
+<link rel="stylesheet" href="/static/icons.css">
 </head>
 <body>
 <div class="topbar">
@@ -214,7 +215,7 @@ td.bad { color: var(--red); }
 </div>
 
 <div class="card">
-  <div class="sect-head"><h2>Agent Sessions</h2><span class="meta">context size per request · ▼ compaction · ✕ error</span></div>
+  <div class="sect-head"><h2>Agent Sessions</h2><span class="meta">context size per request · ▼ compaction · <span class="ico ico-x" aria-hidden="true"></span> error</span></div>
   <div class="grid2" id="sessions"></div>
 </div>
 
@@ -728,7 +729,7 @@ function render() {
   const now = Date.now() / 1000;
 
   // health & recommendations
-  const icons = { crit: "✕", warn: "⚠", info: "◦", ok: "✓" };
+  const icons = { crit: '<span class="ico ico-x" aria-hidden="true"></span>', warn: '<span class="ico ico-warn" aria-hidden="true"></span>', info: "◦", ok: '<span class="ico ico-check" aria-hidden="true"></span>' };
   $("#findings").innerHTML = healthFindings(A, now).map(f =>
     `<div class="finding ${f.sev}"${f.rule ? ` data-rule="${f.rule}"` : ""}><span class="fico">${icons[f.sev]}</span><span>${f.rule && f.rule !== "OK" ? `<span class="frule">${f.rule}</span>` : ""}${esc(f.text)}${f.beta ? '<span class="beta-chip">beta</span>' : ""}${f.action ? ` <span class="faction">→ ${esc(f.action)}</span>` : ""}</span></div>`
   ).join("");
@@ -766,7 +767,7 @@ function render() {
   if (worst) {
     const pct = worst.peak.val / worst.cap * 100;
     const color = pct >= 100 ? "var(--red)" : pct >= 85 ? "var(--amber)" : "var(--green)";
-    const state = pct >= 100 ? "✕ overflow" : pct >= 85 ? "⚠ near cap" : "✓ ok";
+    const state = pct >= 100 ? '<span class="ico ico-x" aria-hidden="true"></span> overflow' : pct >= 85 ? '<span class="ico ico-warn" aria-hidden="true"></span> near cap' : '<span class="ico ico-check" aria-hidden="true"></span> ok';
     rows.push(lrow(`${pct.toFixed(0)}% <span class="lunit">· ${state} · ${esc(shortModel(worst.model))} ${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)} at ${fmtTime(worst.peak.ts)}</span>`, "peak pool pressure", null, color));
   }
   $("#ledger").innerHTML = rows.join("");
@@ -901,7 +902,7 @@ function sessionTimeline(s) {
   const items = [];
   s.points.forEach((p, i) => items.push({ ts: p.ts, cls: "", text: `#${i + 1}  ${fmtTime(p.ts)} · in ${fmtTok(p.tokens)} · out ${p.out ?? "–"} · ${p.dur ? p.dur.toFixed(1) + "s" : "–"}${p.fin ? " · " + p.fin : ""}` }));
   (s.compactions || []).forEach(c => items.push({ ts: c.ts + 0.001, cls: "cmp", text: `▼ compaction ${fmtTok(c.before)} → ${fmtTok(c.after)}` }));
-  (s.errors || []).forEach(e => items.push({ ts: e.ts, cls: "err", text: `✕ ${fmtTime(e.ts)} · ${e.error}` }));
+  (s.errors || []).forEach(e => items.push({ ts: e.ts, cls: "err", text: `${fmtTime(e.ts)} · ${e.error}` }));
   return items.sort((a, b) => a.ts - b.ts);
 }
 function eventDetailHtml(ev) {
@@ -915,7 +916,7 @@ function eventDetailHtml(ev) {
   }
   if (s) {
     const lines = sessionTimeline(s);
-    html += `<div class="evtl">` + lines.slice(-40).map(l => `<div class="${l.cls}">${esc(l.text)}</div>`).join("") + `</div>`;
+    html += `<div class="evtl">` + lines.slice(-40).map(l => `<div class="${l.cls}">${l.cls === "err" ? '<span class="ico ico-x" aria-hidden="true"></span> ' : ""}${esc(l.text)}</div>`).join("") + `</div>`;
     if (lines.length > 40) html += `<div>… showing last 40 of ${lines.length} entries</div>`;
   } else {
     html += `<div>no api calls for this session in the selected range</div>`;
@@ -936,7 +937,7 @@ function renderBetaBadge() {
     return;
   }
   if (w.status === "kept") {
-    el.innerHTML = `<span class="beta-wrap">loop detector · kept ✓</span>`;
+    el.innerHTML = `<span class="beta-wrap">loop detector · kept <span class="ico ico-check" aria-hidden="true"></span></span>`;
     return;
   }
   const done = !!w.final_analysis;
@@ -973,7 +974,7 @@ function renderFindingsTrends() {
     wrap.innerHTML = '<div class="empty">no findings recorded in the last 7 days</div>';
     return;
   }
-  const icons = { crit: "✕", warn: "⚠", info: "◦", ok: "✓" };
+  const icons = { crit: '<span class="ico ico-x" aria-hidden="true"></span>', warn: '<span class="ico ico-warn" aria-hidden="true"></span>', info: "◦", ok: '<span class="ico ico-check" aria-hidden="true"></span>' };
   wrap.innerHTML = "";
   for (const r of findingsHistory.rules || []) {
     const row = document.createElement("div");
@@ -981,7 +982,7 @@ function renderFindingsTrends() {
     if (r.rule) row.dataset.rule = r.rule;
     const ico = document.createElement("span");
     ico.className = "fico";
-    ico.textContent = icons[r.worst_sev] || "◦";
+    ico.innerHTML = icons[r.worst_sev] || "◦";
     row.appendChild(ico);
     const label = document.createElement("span");
     label.className = "tlabel";

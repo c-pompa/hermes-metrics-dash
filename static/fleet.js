@@ -159,8 +159,8 @@ function renderHealthBanner() {
   }
   el.hidden = false;
   const names = stale.map(s => `${esc(s.host)} (${esc(fmtAgo(s.ts))})`).join(", ");
-  el.innerHTML = `<span>⚠ <b>Stale host${stale.length > 1 ? "s" : ""}</b> — no host stats from ${names} (forwarder down or box asleep). Requests still accepted from other hosts.</span>`
-    + `<button type="button" class="dismiss" id="healthdismiss" aria-label="Dismiss stale host warning">✕</button>`;
+  el.innerHTML = `<span><span class="ico ico-warn" aria-hidden="true"></span> <b>Stale host${stale.length > 1 ? "s" : ""}</b> — no host stats from ${names} (forwarder down or box asleep). Requests still accepted from other hosts.</span>`
+    + `<button type="button" class="dismiss" id="healthdismiss" aria-label="Dismiss stale host warning"><span class="ico ico-x" aria-hidden="true"></span></button>`;
 }
 {
   const banner = $("healthbanner");

@@ -138,11 +138,11 @@ METRICS_BACKEND env (http | sqlite-stub)
 
 | Component | MBP (workstation) | Mini |
 |---|---|---|
-| `hooks/metrics-emit.py` | ✅ via `~/.hermes/config.yaml` | ✅ |
-| `forwarder.py` (launchd) | ✅ `ai.hermes.metricsfwd.mac` | ✅ `ai.hermes.metricsfwd.mini` |
-| `app.py` server | ❌ (client of it) | ✅ `ai.hermes.metricsdash` :8899 |
-| plugin Python half | ✅ desktop backend mounts routes | ✅ so the tunneled web dashboard gets routes + tab |
-| desktop JS half | ✅ | ❌ (no desktop app) |
+| `hooks/metrics-emit.py` | yes, via `~/.hermes/config.yaml` | yes |
+| `forwarder.py` (launchd) | yes, `ai.hermes.metricsfwd.mac` | yes, `ai.hermes.metricsfwd.mini` |
+| `app.py` server | no (client of it) | yes, `ai.hermes.metricsdash` :8899 |
+| plugin Python half | yes, desktop backend mounts routes | yes, so the tunneled web dashboard gets routes + tab |
+| desktop JS half | yes | no (no desktop app) |
 
 - Install both plugin halves with `./install-plugin.sh` (copies `plugin/` →
   `~/.hermes/plugins/metrics-dashboard/`, `desktop-plugin/plugin.js` →

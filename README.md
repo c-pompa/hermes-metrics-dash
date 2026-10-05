@@ -254,7 +254,7 @@ ceiling, context + flash/pro, tool graph, cost + errors. Mapping and skip list:
 `static/compression.html` (linked from the top nav) is a self-contained page over
 the same `/api/recent` endpoint: per-machine RAM vs capacity (`host_stats`),
 KV-pool pressure (concurrent in-flight context per model vs its loaded ctx),
-per-session context growth with compaction (▼) and error (✕) markers, and
+per-session context growth with compaction (▼) and error (cross) markers, and
 LM Link model residency. Model size/ctx/parallel are a `LOAD_SETTINGS` constant
 in the file — update it when models are reloaded with different settings.
 

@@ -494,7 +494,7 @@ function renderConvos(rs) {
           <span class="chip host">${esc(host)}</span>
           <span class="meta">${suffix ? `<span class="mono">${esc(suffix)}</span> · ` : ""}${nCalls} calls · ${fmtTok(inT)} in · ${fmtTok(outT)} out${(c => c > 0 ? ` · $${c.toFixed(4)}` : "")(convoCost)} · ${fmtTime(Math.max(...rl.map(r=>r.ts)))}</span>
         </button>
-        <button class="chip focusbtn${focused ? " active" : ""}" type="button" data-root="${esc(root)}" data-label="${esc(title)}" ${focusKeyAttribute("convo-focus", root)} aria-pressed="${focused}">${focused ? "focused ✕" : "focus"}</button>
+        <button class="chip focusbtn${focused ? " active" : ""}" type="button" data-root="${esc(root)}" data-label="${esc(title)}" ${focusKeyAttribute("convo-focus", root)} aria-pressed="${focused}">${focused ? `focused <span class="ico ico-x" aria-hidden="true"></span>` : "focus"}</button>
       </div>
       ${sparkHtml}
       ${strip}
@@ -572,7 +572,7 @@ function feedRowHtml(r, kindCell) {
         ${focusControl} <span class="msw" style="background:${colorFor(r.model)}"></span>${esc(r.model||"?")}</td>
       <td class="num">${fmtTok(r.input_tokens)}</td>
       <td class="num">${fmtTok(r.output_tokens)}</td>
-      <td class="num">${fmtDuration(r.duration_s)}${r.finish_reason === "length" ? ' <span class="trunc" title="finish_reason=length — hit output cap">⚠trunc</span>' : ""}</td>
+      <td class="num">${fmtDuration(r.duration_s)}${r.finish_reason === "length" ? ' <span class="trunc" title="finish_reason=length — hit output cap"><span class="ico ico-warn" aria-hidden="true"></span>trunc</span>' : ""}</td>
       <td class="num">${fmt1(r.tps)}</td>
     </tr>`;
 }

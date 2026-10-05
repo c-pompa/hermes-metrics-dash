@@ -563,7 +563,13 @@ export default {
           type: 'button',
           onClick: () => { void ctx.os.openExternal(dashboardUrl()) },
           children: [
-            jsx('span', { children: '⚡' }),
+            jsx('svg', {
+              className: 'size-3',
+              viewBox: '0 0 16 16',
+              fill: 'currentColor',
+              'aria-hidden': true,
+              children: jsx('path', { d: 'M9 1 3 9h4l-1 6 6-8H8z' })
+            }),
             jsx('span', {
               children: down ? 'metrics down' : s?.avgTps ? `${s.avgTps.toFixed(1)} t/s` : '…'
             })
