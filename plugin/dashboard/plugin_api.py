@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Body, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
 log = logging.getLogger(__name__)
@@ -315,6 +315,36 @@ def router_reload():
     except Exception as exc:
         raise HTTPException(status_code=503,
                             detail="router unreachable at %s: %s" % (base, exc))
+
+
+# ---------------------------------------------------------------------------
+# Dashboard writes — the only way to make them. The collector requires its
+# admin token on these routes; this backend holds it, and Hermes' session auth
+# guards this route, so a write needs a Hermes login (web dashboard or Desktop).
+# ---------------------------------------------------------------------------
+
+_WRITE_PATHS = {
+    "env-mode": "/api/env-mode",
+    "usage-map": "/api/usage-map",
+    "beta-widgets/decision": "/api/beta-widgets/decision",
+    "benchmark/mark": "/api/benchmark/mark",
+    "harness/mark": "/api/harness/mark",
+}
+
+
+@router.post("/write/{name:path}")
+def write(name: str, body: dict = Body(default_factory=dict)):
+    """Relay one dashboard write to the collector with the admin token. The
+    collector's status and JSON come back unchanged; unreachable collector or
+    missing token is a 503."""
+    if name not in _WRITE_PATHS:
+        raise HTTPException(status_code=404, detail="unknown write %r" % name)
+    core = _core()
+    try:
+        code, payload = core.admin_post(_WRITE_PATHS[name], body)
+    except core.MetricsUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return JSONResponse(payload, status_code=code)
 
 
 # ---------------------------------------------------------------------------

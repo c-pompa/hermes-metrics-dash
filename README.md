@@ -196,8 +196,8 @@ Overview controls include three **Env mode** buttons that patch Hermes
 | `restore-current` | Restore frozen baseline snapshot under `~/.hermes/metrics/env-modes/` |
 
 Apply flow: preview diff → type the exact mode id → POST `/api/env-mode`.
-This is a trusted-LAN control plane (no auth), same exposure model as
-`/ingest`. Optional env overrides: `ENV_MODE_MBP_SSH`, `ENV_MODE_MBP_CONFIG`,
+Writes need the admin token (see "Write and ingest auth" below); the
+:8899 page is read-only and points to Hermes Desktop > Metrics. Optional env overrides: `ENV_MODE_MBP_SSH`, `ENV_MODE_MBP_CONFIG`,
 `ENV_MODE_MBP_IDENTITY` (default `~/.ssh/homelab_ed25519` on Mini),
 `ENV_MODE_MINI_CONFIG`, `ENV_MODE_STATE_DIR`, `ENV_MODE_BACKUP_ROOT`.
 First `GET /api/env-mode` seeds the restore baseline from the live Mini config
@@ -205,10 +205,30 @@ if missing (no gateway restart).
 
 ## Operational assumptions and limits
 
-- This is a trusted LAN service. `POST /ingest` and `POST /api/env-mode` are
-  unauthenticated, the dashboard binds broadly to `0.0.0.0` by default, and
-  responses use `Access-Control-Allow-Origin: *`. Do not expose it directly to
-  untrusted networks; add authentication and a restrictive reverse proxy first.
+- Write and ingest auth. `--bind` / `METRICS_BIND` is a comma-separated list
+  (default `127.0.0.1`; the mini plist uses `127.0.0.1,100.73.11.35`, loopback
+  plus Tailscale). An address that is not up yet (Tailscale after boot) is
+  retried every 30 s. This is no longer a trusted LAN service, but reads are
+  still unauthenticated and responses still send
+  `Access-Control-Allow-Origin: *`, so do not bind `0.0.0.0` or expose it
+  beyond loopback and Tailscale.
+  - Dashboard writes (`/api/env-mode`, `/api/usage-map`,
+    `/api/beta-widgets/decision`, `/api/benchmark/mark`, `/api/harness/mark`)
+    need `Authorization: Bearer <admin token>`, from `METRICS_ADMIN_TOKEN` or
+    `~/.hermes/metrics/admin.token` (create it with `./auth_tokens.py admin-init`).
+    With no token they return 503. Only the metrics-dashboard plugin holds it: its
+    `POST /api/plugins/metrics-dashboard/write/<name>` routes sit behind Hermes
+    session auth (web dashboard or Hermes Desktop) and relay to the collector.
+  - `POST /ingest` takes a per-sender token tied to the host labels it may
+    report as: `./auth_tokens.py ingest-issue mini --hosts mini,mbp --out
+    ~/.hermes/metrics/ingest.token`. For another machine, run it without
+    `--out` and pipe stdout to that machine's `~/.hermes/metrics/ingest.token`
+    (mode 0600). Senders read `METRICS_INGEST_TOKEN` or that file on each post.
+    Only sha256 digests are stored (`ingest-tokens.json`, re-read per request;
+    `ingest-list`, `ingest-revoke <sender>`). `METRICS_INGEST_AUTH=warn` (the
+    default) accepts unsigned posts and logs each (host, problem) at most hourly
+    to stderr; `enforce` rejects them with 401.
+  - `/ingest/hermes-webhook` keeps its own HMAC secret.
 - Metrics retention is unbounded: SQLite has no automatic pruning. Monitor
   `~/.hermes/metrics/metrics.db` and implement an external retention policy if
   disk growth matters.

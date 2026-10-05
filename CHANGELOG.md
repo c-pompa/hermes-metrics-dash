@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-10-04 — security: loopback + Tailscale bind, admin token for writes, per-host ingest tokens
+
+The collector answered on every interface (`*:8899`, LAN included) and
+`POST /api/env-mode` could rewrite config and restart the gateway with no
+auth. Now:
+- `METRICS_BIND` takes a comma-separated list; the mini plist binds
+  `127.0.0.1,100.73.11.35` (loopback + Tailscale). Later addresses retry until up.
+- Dashboard write routes need the admin token (`auth_tokens.py admin-init`).
+  The metrics-dashboard plugin relays writes through
+  `/api/plugins/metrics-dashboard/write/<name>` behind Hermes session auth; the
+  :8899 buttons now say to use Hermes Desktop > Metrics.
+- `/ingest` checks a per-sender token bound to host labels
+  (`auth_tokens.py ingest-issue`). `METRICS_INGEST_AUTH=warn` by default (log
+  hourly per host/problem), `enforce` returns 401. All four senders
+  (forwarder, hitl_forwarder, harness collector, Windows forwarder) send
+  `METRICS_INGEST_TOKEN` or `~/.hermes/metrics/ingest.token`.
+- plugin `metrics_core`: the LAN remote (10.88.15.208) is dropped; Tailscale only.
+
 ## 2026-09-27 — fix: router stream stalls logged as errors, not slow 200s
 
 A routed call whose upstream stream died mid-generation (read timeout at the

@@ -123,6 +123,7 @@ class HttpNewEndpointsTest(unittest.TestCase):
         env = dict(os.environ)
         env["USAGE_MAP_FILE"] = str(Path(self.temp_dir.name) / "usage-map.json")
         env["METRICS_RETENTION_DAYS"] = "0"  # disable prune thread in tests
+        env["METRICS_ADMIN_TOKEN"] = "test-admin-token"
         self.process = subprocess.Popen(
             [
                 sys.executable,
@@ -162,7 +163,8 @@ class HttpNewEndpointsTest(unittest.TestCase):
         request = urllib.request.Request(
             self.base_url + path,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": content_type},
+            headers={"Content-Type": content_type,
+                     "Authorization": "Bearer test-admin-token"},
             method="POST",
         )
         try:

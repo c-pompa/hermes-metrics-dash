@@ -55,7 +55,7 @@ The backend half picks its data source per call, in this order:
 1. `METRICS_BACKEND` env (`http` default; `sqlite` is a documented stub).
 2. `METRICS_DASH_URL` env — pinned HTTP, never falls back.
 3. Loopback `:8899` when it answers (the plugin runs on the mini itself).
-4. `http://100.73.11.35:8899` (the mini over the LAN) when it answers.
+4. `http://100.73.11.35:8899` (the mini over Tailscale) when it answers.
 5. **Local-file mode**: read `~/.hermes/metrics/requests.jsonl` (the file the
    `metrics-emit.py` hook writes) directly — the single-instance mode, no
    server needed. Only used when the file exists; otherwise the backend stays
