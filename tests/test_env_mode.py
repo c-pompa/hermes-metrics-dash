@@ -181,17 +181,16 @@ class EnvModeUnitTests(unittest.TestCase):
             self.assertIn("optimized-moa", remote_cmd)
             self.assertEqual(calls[1].count("user@host"), 1)
 
-    def test_status_can_seed_baseline(self):
+    def test_status_does_not_write_state(self):
+        # GET /api/env-mode is unauthenticated; the baseline is seeded by apply.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg = root / "config.yaml"
             cfg.write_text(yaml.safe_dump(SAMPLE))
             state = root / "state"
-            status = env_mode.status(
-                config_path=cfg, state_dir=state, seed_baseline=True
-            )
-            self.assertTrue(status["baseline_present"])
-            self.assertTrue((state / "baseline-config.snippet.json").exists())
+            status = env_mode.status(config_path=cfg, state_dir=state)
+            self.assertFalse(status["baseline_present"])
+            self.assertFalse(state.exists())
 
 
 if __name__ == "__main__":

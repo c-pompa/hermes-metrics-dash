@@ -301,14 +301,9 @@ def read_active_mode_detail(state_dir: str | Path = None) -> tuple:
 def status(
     config_path: str | Path = None,
     state_dir: str | Path = None,
-    *,
-    seed_baseline: bool = False,
 ) -> dict:
     path = Path(config_path or DEFAULT_MINI_CONFIG)
     paths = state_paths(state_dir)
-    if seed_baseline and path.exists() and not paths["baseline"].exists():
-        seed_baseline_if_missing(load_yaml(path), state_dir=state_dir)
-        paths = state_paths(state_dir)
     mode, mode_ts = read_active_mode_detail(state_dir)
     return {
         "active_mode": mode,
