@@ -202,6 +202,22 @@ class CollectorHttpAuthTest(EnvCase):
         self.assertEqual(self.post("/ingest", dict(record, host="mbp"), "tok-mini")[0], 401)
         self.assertEqual(self.post("/ingest", dict(record, host="mini"), "tok-mini")[0], 200)
 
+    def test_conformance_results_record_whether_the_sender_was_verified(self):
+        self.write_tokens({"mini": ("tok-mini", ["mini"])})
+        self.start()
+        record = {"host": "mini", "records": [{
+            "event": "conformance_result", "ts": time.time(), "standard": {"name": "s", "rev": "abc1234"},
+            "results": [{"rule": "role-jobs-loaded", "status": "fail", "value": "6 of 7", "evidence": ["x"]},
+                        {"rule": "bogus", "status": "great"}]}]}
+        self.assertEqual(self.post("/ingest", record, "tok-mini")[1]["conformance_ingested"], 1)
+        self.assertEqual(self.post("/ingest", record)[1]["conformance_ingested"], 1)
+        import sqlite3
+        rows = sqlite3.connect(Path(self.tmp.name, "auth.db")).execute(
+            "SELECT host, rule, status, value, evidence, standard_rev, verified FROM conformance_results"
+            " ORDER BY id").fetchall()
+        self.assertEqual(rows, [("mini", "role-jobs-loaded", "fail", "6 of 7", '["x"]', "abc1234", 1),
+                                ("mini", "role-jobs-loaded", "fail", "6 of 7", '["x"]', "abc1234", 0)])
+
     def test_warn_mode_accepts_unsigned_and_logs_once(self):
         self.start(METRICS_ADMIN_TOKEN="adm")
         entry = {"model": "new-model-7b", "usage": "MoA ref"}

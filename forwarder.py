@@ -62,6 +62,7 @@ from collections import deque
 from pathlib import Path
 
 import benchmark
+import host_checks
 
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
 REQUESTS_FILE = HERMES_HOME / "metrics" / "requests.jsonl"
@@ -87,6 +88,8 @@ BATCH_MAX = 500
 PENDING_MAX = 5000
 HOST_STATS_SECONDS = float(os.environ.get("METRICS_HOST_STATS_SECONDS", "30"))
 BENCHMARK_SECONDS = float(os.environ.get("METRICS_BENCHMARK_SECONDS", str(HOST_STATS_SECONDS)))
+# hermes-desktop-iac's conformance.yaml in a local checkout; unset = no host checks.
+CONFORMANCE_STANDARD = os.environ.get("CONFORMANCE_STANDARD", "")
 LMS_BIN = os.path.expanduser(os.environ.get("LMS_BIN", "~/.lmstudio/bin/lms"))
 # Bot states are sent on change, and again this often so a reader can tell
 # the state at any time from the records of the hour before it.
@@ -891,7 +894,7 @@ def trim_pending(pending: list) -> list:
     if len(pending) <= PENDING_MAX:
         return pending
     overflow = len(pending) - PENDING_MAX
-    periodic = {"host_stats", "pool_status", "benchmark_sample"}
+    periodic = {"host_stats", "pool_status", "benchmark_sample", "conformance_result"}
     out = []
     dropped = 0
     for rec in pending:
@@ -916,6 +919,7 @@ def main() -> None:
     committed = load_state()
     last_host_stats = 0.0
     last_benchmark = 0.0
+    last_conformance = 0.0
     gateway_last: dict = {}
     print(f"forwarder up host={HOST_LABEL} -> {DASH_URL}", flush=True)
     while True:
@@ -936,6 +940,12 @@ def main() -> None:
         if now - last_benchmark >= BENCHMARK_SECONDS:
             last_benchmark = now
             pending.extend(sample_benchmark_records())
+        if CONFORMANCE_STANDARD and now - last_conformance >= host_checks.INTERVAL_S:
+            last_conformance = now
+            try:
+                pending.append(host_checks.run(HOST_LABEL, Path(CONFORMANCE_STANDARD).expanduser()))
+            except Exception as exc:  # unreadable standard: skip this round, keep forwarding
+                print(f"host checks skipped: {exc}", file=sys.stderr, flush=True)
         if pending:
             pending = trim_pending(pending)
             batch = pending[:BATCH_MAX]

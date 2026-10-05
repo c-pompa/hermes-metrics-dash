@@ -126,6 +126,12 @@ class TestProbeNetwork(unittest.TestCase):
 class TestGetEngineParallel(unittest.TestCase):
     """H-8: parallel enters the fp via `lms ps --json`; primary instance wins."""
 
+    def setUp(self):
+        # Pretend the CLI is installed so these run on hosts (and CI) without LM Studio.
+        which = mock.patch.object(lmstudio_mod.shutil, "which", return_value="/usr/local/bin/lms")
+        which.start()
+        self.addCleanup(which.stop)
+
     def _ps(self, entries):
         return mock.patch.object(
             lmstudio_mod.subprocess, "run",
