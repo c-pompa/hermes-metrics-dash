@@ -164,6 +164,14 @@
       .then(function (d) { cb(d); })
       .catch(function () { /* transient — the 60s refresh retries */ });
   }
+  // fp, label, host, thermal and prompt_class come from /ingest senders and
+  // /api/harness/mark, so they are data, never markup.
+  function esc(v) {
+    return String(v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
   function postJson(path, body, cb) {
     fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body) })
@@ -340,15 +348,15 @@
       var m = meta[fp] || {}, st = stats[fp];
       var th = String(therm[fp] || "").toLowerCase();
       var bcls = th === "nominal" ? "ok" : (th === "fair" ? "warn" : (th ? "hot" : ""));
-      return '<tr data-fp="' + fp + '"' + (i === 0 ? ' class="top"' : "") + ">" +
+      return '<tr data-fp="' + esc(fp) + '"' + (i === 0 ? ' class="top"' : "") + ">" +
         "<td>" + (i + 1) + "</td>" +
-        "<td><code>" + fp + "</code></td>" +
-        '<td class="lbl-cell">' + (m.label || "—") + "</td>" +
+        "<td><code>" + esc(fp) + "</code></td>" +
+        '<td class="lbl-cell">' + (m.label ? esc(m.label) : "—") + "</td>" +
         "<td>" + fmt(st.medianTps, 1) + "</td>" +
         "<td>" + fmt(st.avgTtft, 2) + "</td>" +
         "<td>" + st.n + "</td>" +
-        "<td>" + (therm[fp] ? '<span class="badge ' + bcls + '">' + therm[fp] + "</span>" : "—") + "</td>" +
-        "<td>" + (m.host || "—") + "</td>" +
+        "<td>" + (therm[fp] ? '<span class="badge ' + bcls + '">' + esc(therm[fp]) + "</span>" : "—") + "</td>" +
+        "<td>" + (m.host ? esc(m.host) : "—") + "</td>" +
         "<td>" + (m.newestTs ? fmtAge(now - m.newestTs) : "—") + "</td></tr>";
     }).join("");
     tbody.querySelectorAll("tr[data-fp]").forEach(function (tr) {
@@ -411,7 +419,7 @@
         tip.style.opacity = 0; return;
       }
       var c = cell[fps[i] + "|" + classes[j]];
-      tip.innerHTML = "<b>" + fps[i] + "</b> · " + classes[j] + "\n" +
+      tip.innerHTML = "<b>" + esc(fps[i]) + "</b> · " + esc(classes[j]) + "\n" +
         (c && finite(c.v) ? c.v.toFixed(1) + " tok/s" : "no data") +
         " · n=" + (c ? c.n : 0);
       tip.style.left = ev.clientX + "px";
