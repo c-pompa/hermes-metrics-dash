@@ -956,6 +956,7 @@ function renderBetaBadge() {
         body: JSON.stringify({ id: "agent-loop-detector", decision: b.dataset.betaDecide }),
       });
       if (res.ok) { betaWidgets = (await res.json()).widgets || betaWidgets; render(); }
+      else alert((await res.json().catch(() => ({}))).error || "decision not saved");
     });
   }
 }

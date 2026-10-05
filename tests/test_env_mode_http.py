@@ -56,7 +56,7 @@ def post_json(url, payload):
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Authorization": "Bearer test-admin-token"},
         method="POST",
     )
     try:
@@ -89,6 +89,7 @@ class EnvModeHttpSmokeTest(unittest.TestCase):
                     "ENV_MODE_STATE_DIR": str(state),
                     "ENV_MODE_BACKUP_ROOT": str(backups),
                     "ENV_MODE_MBP_SSH": "skip@invalid",
+                    "METRICS_ADMIN_TOKEN": "test-admin-token",
                 }
             )
             process = subprocess.Popen(

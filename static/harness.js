@@ -361,7 +361,8 @@
     var meta = fpMeta(state.samples);
     var label = window.prompt("Label config " + fp + ":", (meta[fp] && meta[fp].label) || "");
     if (label === null) return;
-    postJson("/api/harness/mark", { fp: fp, label: label }, function () {
+    postJson("/api/harness/mark", { fp: fp, label: label }, function (d) {
+      if (!d.ok) { window.alert(d.error || "label not saved"); return; }
       state.samples.forEach(function (s) { if (s.fp === fp) s.label = label; });
       renderHeader(); renderBoard();
     });

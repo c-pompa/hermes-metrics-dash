@@ -28,7 +28,7 @@
       "GET /api/recent?hours=H&limit=N": "raw records (kinds: api, error, host_stats, pool_status, moa_*); limit cap 20000",
       "GET /api/session-names": "{session_id: title} from ~/.hermes/state.db + ~/.hermes/profiles/*/state.db, last 14d, 30s cache, read-only; cron titles include the cron job name",
       "GET /events": "SSE stream of new records",
-      "POST /ingest": "forwarder input (trusted LAN, unauthenticated)"
+      "POST /ingest": "forwarder input (per-sender bearer token; METRICS_INGEST_AUTH warn|enforce)"
     },
     "tests": {
       "python": "cd ~/hermes-metrics-dash && python3 -m pytest tests/",

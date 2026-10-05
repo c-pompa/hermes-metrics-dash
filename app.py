@@ -751,6 +751,96 @@ def webhook_secret():
     return os.environ.get(WEBHOOK_SECRET_ENV) or _hermes_env_value(WEBHOOK_SECRET_ENV)
 
 
+# ---------------------------------------------------------------------------
+# Write and ingest auth
+#
+# Dashboard writes (env-mode, usage map, marks, beta decisions) need the admin
+# token. Browsers never hold it: the metrics-dashboard Hermes plugin does, and
+# Hermes' session auth guards the plugin, so writes go through Hermes Desktop.
+# /ingest senders each hold their own token, bound to the host labels they may
+# report as (ingest-tokens.json stores only its sha256). auth_tokens.py issues
+# both.
+# ---------------------------------------------------------------------------
+
+ADMIN_TOKEN_ENV = "METRICS_ADMIN_TOKEN"
+ADMIN_WRITE_PATHS = ("/api/env-mode", "/api/usage-map", "/api/beta-widgets/decision",
+                     "/api/benchmark/mark", "/api/harness/mark")
+WRITE_VIA_PLUGIN = ("This page is read-only. Make changes from Hermes Desktop > Metrics "
+                    "(the metrics-dashboard plugin).")
+INGEST_AUTH_MODE = os.environ.get("METRICS_INGEST_AUTH", "warn")  # warn | enforce
+INGEST_WARN_INTERVAL_S = 3600
+_ingest_warned = {}
+
+
+def _metrics_home():
+    return Path(os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"), "metrics")
+
+
+def admin_token():
+    """$METRICS_ADMIN_TOKEN, else $HERMES_HOME/metrics/admin.token. "" = writes disabled."""
+    tok = os.environ.get(ADMIN_TOKEN_ENV, "").strip()
+    if tok:
+        return tok
+    try:
+        return (_metrics_home() / "admin.token").read_text().strip()
+    except OSError:
+        return ""
+
+
+def _bearer(header):
+    return header[len("Bearer "):].strip() if header and header.startswith("Bearer ") else ""
+
+
+def admin_write_problem(header):
+    """None when the Authorization header carries the admin token, else (code, message)."""
+    expected = admin_token()
+    if not expected:
+        return 503, "dashboard writes are disabled: no admin token is configured. " + WRITE_VIA_PLUGIN
+    if not hmac.compare_digest(_bearer(header).encode("utf-8"), expected.encode("utf-8")):
+        return 401, WRITE_VIA_PLUGIN
+    return None
+
+
+def ingest_token_hosts(token):
+    """Host labels an ingest token may report as, or None for a missing/unknown token.
+    Re-read per request so issuing or revoking needs no restart."""
+    if not token:
+        return None
+    path = Path(os.environ.get("METRICS_INGEST_TOKENS") or _metrics_home() / "ingest-tokens.json")
+    try:
+        entries = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    for sender, entry in entries.items():
+        if hmac.compare_digest(str(entry.get("sha256", "")), digest):
+            return set(entry.get("hosts") or [sender])
+    return None
+
+
+def ingest_auth_problem(header, host):
+    """None when the bearer token may report as ``host``, else the reason."""
+    hosts = ingest_token_hosts(_bearer(header))
+    if hosts is None:
+        return "missing or unknown ingest token"
+    if host not in hosts:
+        return "ingest token may not report as %r" % host
+    return None
+
+
+def warn_ingest_once(host, client, problem, now=None):
+    """Log an unauthenticated ingest at most hourly per (host, problem), so a
+    sender posting every 2 s does not flood the log in warn mode."""
+    now = time.time() if now is None else now
+    key = (host, problem)
+    if now - _ingest_warned.get(key, 0) < INGEST_WARN_INTERVAL_S:
+        return False
+    _ingest_warned[key] = now
+    print("ingest auth (%s mode): host=%r from=%s: %s" % (INGEST_AUTH_MODE, host, client, problem),
+          file=sys.stderr, flush=True)
+    return True
+
+
 def verify_webhook_signature(secret, body, header):
     """GitHub-style ``sha256=<hex>`` HMAC over the raw body, constant-time.
 
@@ -1513,6 +1603,11 @@ class Handler(BaseHTTPRequestHandler):
         except BodyRejected as exc:
             self._json({"ok": False, "error": str(exc)}, exc.code)
             return
+        if parsed.path in ADMIN_WRITE_PATHS:
+            problem = admin_write_problem(self.headers.get("Authorization"))
+            if problem:
+                self._json({"ok": False, "error": problem[1]}, problem[0])
+                return
         if parsed.path == "/api/beta-widgets/decision":
             try:
                 result = record_beta_decision(payload.get("id"), payload.get("decision"))
@@ -1569,8 +1664,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 500)
             return
         # /ingest
+        host = payload.get("host") or "unknown"
+        problem = ingest_auth_problem(self.headers.get("Authorization"), host)
+        if problem:
+            warn_ingest_once(host, self.client_address[0], problem)
+            if INGEST_AUTH_MODE == "enforce":
+                self._json({"ok": False, "error": problem}, 401)
+                return
         try:
-            host = payload.get("host") or "unknown"
             raw = payload.get("records") or []
             metric_rows = []
             bench_rows = []
@@ -1811,7 +1912,9 @@ def retention_loop(store: "Store", days: float) -> None:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=int(os.environ.get("METRICS_PORT", "8899")))
-    ap.add_argument("--bind", default=os.environ.get("METRICS_BIND", "0.0.0.0"))
+    ap.add_argument("--bind", default=os.environ.get("METRICS_BIND", "127.0.0.1"),
+                    help="comma-separated addresses; the first must bind, later ones "
+                         "(e.g. the Tailscale address, up after boot) are retried")
     ap.add_argument("--db", default=os.environ.get("METRICS_DB", DEFAULT_DB))
     args = ap.parse_args()
 
@@ -1833,9 +1936,36 @@ def main():
         threading.Thread(
             target=health_snapshot_loop, args=(Handler.store,), daemon=True
         ).start()
-    server = ThreadingHTTPServer((args.bind, args.port), Handler)
+    if not admin_token():
+        print("warning: no admin token (METRICS_ADMIN_TOKEN or ~/.hermes/metrics/admin.token) "
+              "— dashboard writes are disabled; run auth_tokens.py admin-init",
+              file=sys.stderr, flush=True)
+    print(f"ingest auth mode: {INGEST_AUTH_MODE}", flush=True)
+    addresses = [a.strip() for a in args.bind.split(",") if a.strip()]
+    server = _serve(addresses[0], args.port)  # the first address must bind
+    for addr in addresses[1:]:
+        threading.Thread(target=_serve_when_up, args=(addr, args.port), daemon=True).start()
+    print(f"hermes-metrics-dash db={args.db}", flush=True)
+    server.serve_forever()
+
+
+def _serve(addr, port):
+    server = ThreadingHTTPServer((addr, port), Handler)
     server.daemon_threads = True
-    print(f"hermes-metrics-dash listening on {args.bind}:{args.port} db={args.db}", flush=True)
+    print(f"hermes-metrics-dash listening on {addr}:{port}", flush=True)
+    return server
+
+
+def _serve_when_up(addr, port):
+    """Bind an address that may not exist yet (Tailscale comes up after launchd
+    starts us), retrying every 30 s, then serve on it."""
+    while True:
+        try:
+            server = _serve(addr, port)
+            break
+        except OSError as exc:
+            print(f"bind {addr}:{port} failed ({exc}); retrying in 30s", file=sys.stderr, flush=True)
+            time.sleep(30)
     server.serve_forever()
 
 

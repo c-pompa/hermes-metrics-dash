@@ -152,6 +152,23 @@ def acquire_lock(path=LOCK_PATH):
     return fd
 
 
+def ingest_headers() -> dict:
+    """JSON headers plus this sender's /ingest token ($METRICS_INGEST_TOKEN, else
+    ~/.hermes/metrics/ingest.token, issued by auth_tokens.py on the collector).
+    Read per send so a rotated token is picked up without a restart."""
+    headers = {"Content-Type": "application/json"}
+    token = os.environ.get("METRICS_INGEST_TOKEN", "").strip()
+    if not token:
+        try:
+            with open(os.path.expanduser("~/.hermes/metrics/ingest.token")) as f:
+                token = f.read().strip()
+        except OSError:
+            pass
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return headers
+
+
 def _post(url, obj):
     """POST one JSON object to an ingest endpoint.
 
@@ -160,7 +177,7 @@ def _post(url, obj):
     """
     data = json.dumps(obj).encode("utf-8")
     req = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"})
+        url, data=data, headers=ingest_headers())
     with urllib.request.urlopen(req, timeout=POST_TIMEOUT_S) as r:
         raw = r.read()
     try:

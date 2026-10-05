@@ -128,7 +128,7 @@ def _get_json(url):
 def _post_json(url, payload):
     request = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST")
+        headers={"Content-Type": "application/json", "Authorization": "Bearer test-admin-token"}, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.status, json.load(response)
@@ -162,6 +162,7 @@ class TestHarnessAppApi(unittest.TestCase):
         cls.port = _allocate_local_port()
         env = dict(os.environ)
         env["METRICS_RETENTION_DAYS"] = "0"  # disable prune thread in tests
+        env["METRICS_ADMIN_TOKEN"] = "test-admin-token"
         cls._process = subprocess.Popen(
             [sys.executable, "app.py", "--bind", "127.0.0.1",
              "--port", str(cls.port),
