@@ -456,6 +456,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 </style>
 <link rel="stylesheet" href="/static/benchmark.css">
 <link rel="stylesheet" href="/static/workspace.css">
+<link rel="stylesheet" href="/static/icons.css">
 </head>
 <body>
 <nav class="topnav" id="topnav" aria-label="Primary">
@@ -487,7 +488,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
         <a href="#/benchmark" title="Infra benchmark runs">▤ <span>Benchmark</span></a>
       </div>
       <div class="ws-rg"><h6>History</h6>
-        <a data-cat="conv" href="#/" title="Conversations in the selected range">❏ <span>Convos</span></a>
+        <a data-cat="conv" href="#/" title="Conversations in the selected range"><span class="ico ico-convos" aria-hidden="true"></span> <span>Convos</span></a>
         <a href="#/events" title="Live event topology">≣ <span>Events</span></a>
         <a href="/static/compression.html" title="Compression &amp; memory deep-dive">◷ <span>Compression</span></a>
         <a href="/static/demo-widget-lab.html" title="Widget Lab carry-over demos for this plugin">◎ <span>Widget lab</span></a>
@@ -506,7 +507,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   </aside>
   <div class="ws-main">
     <div class="ws-topbar">
-      <button type="button" id="wsham" aria-label="Open navigation">☰</button>
+      <button type="button" id="wsham" aria-label="Open navigation"><span class="ico ico-menu" aria-hidden="true"></span></button>
       <span class="ws-crumb" id="wscrumb">Overview</span>
       <span class="spacer"></span>
       <span class="seg" id="rangesel" role="group" aria-label="Time range">
@@ -710,7 +711,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   <div class="diagnostic-body"><div class="card">
     <h2>Context growth
       <button type="button" class="help-btn" data-help="context" aria-label="What does context growth show?">ⓘ</button>
-      <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation · ▼ compaction · ✕ error</span></h2>
+      <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation · ▼ compaction · <span class="ico ico-x" aria-hidden="true"></span> error</span></h2>
     <div id="ctxwrap">
       <svg id="ctxchart" role="group" aria-labelledby="ctxchart-title ctxchart-desc" style="width:100%;height:220px;display:block"><title id="ctxchart-title">Context growth by conversation</title><desc id="ctxchart-desc">Input tokens per call over time, with one line per recent conversation.</desc></svg>
       <div id="ctxtip" class="tipbox"></div>
@@ -756,7 +757,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 </div>
 <div class="ws-scrim" id="wsscrim"></div>
 <aside class="ws-panel" id="wspanel" aria-label="Router analysis and role usage">
-  <header><h3>Recent changes &amp; usage</h3><button type="button" class="ws-x" id="wspclose" aria-label="Close panel">✕</button></header>
+  <header><h3>Recent changes &amp; usage</h3><button type="button" class="ws-x" id="wspclose" aria-label="Close panel"><span class="ico ico-x" aria-hidden="true"></span></button></header>
   <div class="ws-tabs" role="tablist">
     <button type="button" class="on" data-pane="notes" role="tab">Analysis &amp; notes</button>
     <button type="button" data-pane="usage" role="tab">Role usage</button>

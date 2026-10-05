@@ -1275,7 +1275,7 @@ test("feed marks truncated completions and cloud-served rows", () => {
   `);
   const output = harness.run('$("feed").innerHTML');
 
-  assert.equal((output.match(/⚠trunc/g) || []).length, 1, "only finish_reason=length is marked");
+  assert.equal((output.match(/ico-warn" aria-hidden="true"><\/span>trunc/g) || []).length, 1, "only finish_reason=length is marked");
   assert.match(output, /chip cloud">cloud</, "model without device renders the cloud pill");
   assert.match(output, /chip host">mini</, "device value wins when present");
 });

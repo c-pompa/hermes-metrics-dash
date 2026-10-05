@@ -8,7 +8,7 @@ const WIDGET_HELP = {
   feed: "Sortable live request table. Use focus to filter the dashboard to one conversation.",
   waterfall: "Each MoA turn shows proposer bars in parallel, then the aggregator segment after the slowest proposer.",
   host: "Host telemetry sampled about every 30 seconds. CPU is 1-minute load; memory is used GB on each machine.",
-  context: "Input tokens per call for recent conversations. Rising lines usually mean growing prompt context. Green ▼ marks a compaction (context shrank between calls); red ✕ marks a failed request.",
+  context: "Input tokens per call for recent conversations. Rising lines usually mean growing prompt context. Green ▼ marks a compaction (context shrank between calls); a red cross marks a failed request.",
   compression: "Tokens in flight simultaneously per model — every parallel slot shares one KV pool of the loaded context length, so requests fail when the combined line crosses the dashed cap.",
   efficiency: "Duration versus output tokens on a log-x axis. Dashed curves are constant tok/s guides.",
   variance: "Per-model spread for the selected metric: grey band is min–max, tick is median, dot is latest call.",

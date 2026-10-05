@@ -76,7 +76,7 @@ drops the polyline of raw requests. Three encodings of the same buckets:
 **IQR band + median** on a shared y, **one row per model** (`#lanes`),
 and a **median heatmap** (`#heat`) that maps value to color so idle
 buckets stay empty. Pin a model to see raw requests as dots on the
-shared-axis chart. Isolation hover, `{title, meta}` tips, failed ✕ on
+shared-axis chart. Isolation hover, `{title, meta}` tips, failed-request cross on
 the baseline. Live `/api/recent` on :8899; mock otherwise. Overview is
 not patched. Helpers `static/speed-lab.js`, tests `tests/speed-lab.test.js`.
 
@@ -97,7 +97,7 @@ Isolated lab at `/static/demo-context.html#/range=6h` (rail: **context-v1 lab**)
 Shows a cleaner Context growth treatment than Overview's eight same-color
 polylines: **step lines** (tokens hold until the next call), color per
 conversation, isolation hover with `{title, meta}` tips, compaction ▼ /
-error ✕, and a Widget Lab fill gauge for the selected session vs that
+error cross, and a Widget Lab fill gauge for the selected session vs that
 model's loaded ctx (`MODEL_POOL_CAPS`). Live `/api/recent` when served from
 :8899; mock sessions otherwise. Overview Memory & KV is not patched yet.
 Helpers `static/context-lab.js`, tests `tests/context-lab.test.js`.
@@ -538,7 +538,7 @@ Repo commits: `3efae43`, `9e137ef`, `d5c2d75`
     name (or "no name recorded") plus the full id.
   - Events-table rows expand on click into the session's **request chain**:
     every api call (`#N time · in tok · out tok · duration · finish_reason`)
-    with compaction ▼ and error ✕ entries interleaved chronologically, plus
+    with compaction ▼ and error entries interleaved chronologically, plus
     the full error text and `api_request_id`. Metrics only — prompt/response
     content is NOT captured in this DB (it lives in Hermes transcripts).
 - **`9e137ef`** — Re-skinned `static/compression.html` in the **Hermes Agent
@@ -565,7 +565,7 @@ Repo commits: `c0fbc21`, `9c77f6e`
 - **`9c77f6e`** — Integrated the same widgets **into the Overview page**
   (add-on, nothing replaced): "Peak pool pressure" KPI tile + sparkline
   (warn ≥85%, critical ≥100%), new "Compression & KV pool" diagnostic
-  (`renderKv` in `charts.js`), compaction ▼ / error ✕ markers on the existing
+  (`renderKv` in `charts.js`), compaction ▼ / error-cross markers on the existing
   Context-growth chart, help text in `tips.js`.
 - **Key derived metric — KV pool pressure**: sum of `input_tokens` across
   requests whose `[ts - duration_s, ts]` intervals overlap, per model,
