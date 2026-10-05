@@ -200,8 +200,8 @@ Writes need the admin token (see "Write and ingest auth" below); the
 :8899 page is read-only and points to Hermes Desktop > Metrics. Optional env overrides: `ENV_MODE_MBP_SSH`, `ENV_MODE_MBP_CONFIG`,
 `ENV_MODE_MBP_IDENTITY` (default `~/.ssh/homelab_ed25519` on Mini),
 `ENV_MODE_MINI_CONFIG`, `ENV_MODE_STATE_DIR`, `ENV_MODE_BACKUP_ROOT`.
-First `GET /api/env-mode` seeds the restore baseline from the live Mini config
-if missing (no gateway restart).
+The first applied mode seeds the restore baseline from the live Mini config,
+captured before that mode's changes. `GET /api/env-mode` writes nothing.
 
 ## Operational assumptions and limits
 
