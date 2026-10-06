@@ -339,6 +339,9 @@ class DeviceMap:
     def __init__(self):
         self._map = {}
         self._polled = 0.0
+        # Last good id -> name map. `lms link status` fails now and then while `lms ps`
+        # still answers; starting from empty then recorded raw device ids and the host label.
+        self._names, self._local_name = {}, HOST_LABEL
 
     def snapshot(self) -> dict:
         """Refresh (if stale) and return the model -> device map."""
@@ -351,16 +354,16 @@ class DeviceMap:
             self._polled = now
             try:
                 # id -> friendly name (`lms link status` knows every peer)
-                names, local_name = {}, HOST_LABEL
                 try:
                     link = json.loads(subprocess.check_output(
                         [LMS_BIN, "link", "status", "--json"], timeout=10, stderr=subprocess.DEVNULL))
                     for p in link.get("peers") or []:
                         if p.get("deviceIdentifier"):
-                            names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
-                    local_name = link.get("deviceName") or HOST_LABEL
+                            self._names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
+                    self._local_name = link.get("deviceName") or self._local_name
                 except Exception:
                     pass
+                names, local_name = self._names, self._local_name
                 out = subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10, stderr=subprocess.DEVNULL)
                 self._map = {}
                 for e in json.loads(out):
