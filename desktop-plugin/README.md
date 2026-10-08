@@ -54,8 +54,8 @@ The backend half picks its data source per call, in this order:
 
 1. `METRICS_BACKEND` env (`http` default; `sqlite` is a documented stub).
 2. `METRICS_DASH_URL` env — pinned HTTP, never falls back.
-3. Loopback `:8899` when it answers (the plugin runs on the mini itself).
-4. `http://100.73.11.35:8899` (the mini over Tailscale) when it answers.
+3. Loopback `:8899` when it answers (the plugin runs on the dashboard host).
+4. Each `METRICS_DASH_REMOTES` URL (comma-separated) when it answers.
 5. **Local-file mode**: read `~/.hermes/metrics/requests.jsonl` (the file the
    `metrics-emit.py` hook writes) directly — the single-instance mode, no
    server needed. Only used when the file exists; otherwise the backend stays
@@ -117,8 +117,8 @@ Walk this checklist top to bottom; each step is the most common miss:
    should return JSON (find the port via
    `lsof -iTCP -sTCP:LISTEN -P | grep hermes`). 404 = step 1/2 missed;
    503 or `"available": false` = the plugin is fine but the dashboard
-   **server** is unreachable — check the mini (`app.py` on
-   `100.73.11.35:8899`) and LAN/VPN.
+   **server** is unreachable — check the dashboard host (`app.py` on
+   `:8899`) and LAN/VPN.
 4. **Desktop half loaded?** ⌘K → **Reload desktop plugins**, then
    **Settings → Plugins** — `Metrics` must be toggled on. The folder name
    `~/.hermes/desktop-plugins/metrics-dashboard/` must match the plugin id
@@ -140,7 +140,7 @@ Walk this checklist top to bottom; each step is the most common miss:
 - Backend selection seam: `METRICS_BACKEND=http` (default); `sqlite` is a
   documented stub for the later "fold app.py into the gateway" phase.
 - "Open full dashboard" link target: `ctx.storage` key `dashboardUrl`
-  (default `http://100.73.11.35:8899`), e.g. in the app's devtools console:
+  (default `http://127.0.0.1:8899`), e.g. in the app's devtools console:
   `hermes.plugin.metrics-dashboard.dashboardUrl` — set via the plugin
   storage API or by editing localStorage directly.
 - Pane section collapse states persist in `ctx.storage` keys

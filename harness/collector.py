@@ -40,9 +40,9 @@ except ImportError:  # script context (launchd runs this file directly)
 MODEL = "qwen3.8-27b-hermes"
 HOST = "mbp"
 
-# LM Studio server + dashboard ingest endpoint (Tailscale; loopback-only there).
+# LM Studio server + dashboard ingest endpoint (METRICS_DASH_URL overrides).
 LMS_BASE = lmstudio.BASE
-DASH_URL = "http://100.73.11.35:8899/ingest"
+DASH_URL = os.environ.get("METRICS_DASH_URL", "http://127.0.0.1:8899").rstrip("/") + "/ingest"
 
 # Sampling cadence + shape of one suite.
 DEFAULT_INTERVAL_S = 300   # every N seconds (env HARNESS_INTERVAL overrides)

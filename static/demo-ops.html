@@ -195,7 +195,7 @@ const CURRENT = [
     series:[14,16,15,17,16,18,17,16,15,16,17,19,18,16,17,16,15,16,18,17,16,15,14,16], rgb:"18,181,165", median:16.5 },
   { model:"nomic-embed-v1.5", usage:"embeddings", host:"mini", tps:null, gb:0.3, yield:null, age:"never measured",
     series:null, rgb:"167,139,250" },
-  { model:"qwen3.6-27b-aggr.", usage:"deriver", host:"Pomps", tps:null, gb:16.1, yield:null, age:"stale 6h",
+  { model:"qwen3.6-27b-aggr.", usage:"deriver", host:"WinPC", tps:null, gb:16.1, yield:null, age:"stale 6h",
     series:null, rgb:"240,160,79", stale:true },
 ];
 CURRENT.forEach(c => {
@@ -214,7 +214,7 @@ const SAMPLES = [];
 for (let i=0;i<48;i++){
   SAMPLES.push({ t:i, y:1.8+Math.sin(i/5)*.5+Math.random()*.3, c:"79,124,240", m:"qwen" });
   if (i%2) SAMPLES.push({ t:i+.3, y:.9+Math.sin(i/6)*.3+Math.random()*.2, c:"18,181,165", m:"gemma" });
-  if (i%6===0) SAMPLES.push({ t:i+.5, y:.3+Math.random()*.15, c:"240,160,79", m:"pomps" });
+  if (i%6===0) SAMPLES.push({ t:i+.5, y:.3+Math.random()*.15, c:"240,160,79", m:"winpc" });
 }
 const sc = document.getElementById("scatter");
 const scState = { hover:-1, domain:[0,48], brush:null, brushing:false };
@@ -348,7 +348,7 @@ spark(document.getElementById("moaspark"), MOA_TURNS, "167,139,250", { median: 2
 const TURN = {
   id:"tui · Jul 18 22:41", preset:"test", total:22.6, out:"1.1k",
   props: [
-    { model:"qwen3.6-27b-aggr. (Pomps)", dur:18.4, tps:11.2, rgb:"240,160,79" },
+    { model:"qwen3.6-27b-aggr. (WinPC)", dur:18.4, tps:11.2, rgb:"240,160,79" },
     { model:"supergemma4-26b", dur:12.1, tps:16.8, rgb:"18,181,165" },
     { model:"supergemma4-26b (2)", dur:9.8, tps:21.3, rgb:"18,181,165" },
   ],

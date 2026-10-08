@@ -22,7 +22,7 @@ LOAD_SETTINGS = {
 COMPACT_DROP_RATIO = 0.85   # next < 85% of prev → compaction
 COMPACT_MIN_TOKENS = 4000   # …and at least this many tokens freed
 # Hermes compression config mirrored for health checks (mini config.yaml +
-# hitl-v1 profile as of 2026-07-25): summarizer model and trigger threshold.
+# research profile as of 2026-07-25): summarizer model and trigger threshold.
 COMPRESSION_SUMMARIZER = "supergemma4-26b-uncensored-mlx-v2"
 COMPRESSION_THRESHOLD_TOKENS = 40000
 

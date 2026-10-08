@@ -13,6 +13,8 @@
   <dict>
     <!-- seconds between full suites; the code default is also 300 -->
     <key>HARNESS_INTERVAL</key><string>300</string>
+    <!-- dashboard ingest base; the code default is loopback -->
+    <key>METRICS_DASH_URL</key><string>http://&lt;dashboard-host&gt;:8899</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

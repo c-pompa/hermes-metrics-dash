@@ -57,14 +57,10 @@ import urllib.request
 
 LOOPBACK_BASE_URL = "http://127.0.0.1:8899"
 
-# Remote candidate URLs, probed in order after loopback. These are the fleet's
-# known topologies — Tailscale mesh first (encrypted), then the legacy plain
-# LAN. This is a convenience fallback for auto-discovery only; to PIN an
-# explicit source set METRICS_DASH_URL (skips all probing), and to override
-# the probe list set METRICS_DASH_REMOTES to a comma-separated list of URLs.
-REMOTE_BASE_URLS = [
-    "http://100.73.11.35:8899",  # Tailscale (the mini binds only loopback + Tailscale)
-]
+# Remote candidate URLs, probed in order after loopback. Empty by default:
+# to PIN an explicit source set METRICS_DASH_URL (skips all probing), and to
+# add probe candidates set METRICS_DASH_REMOTES to a comma-separated list.
+REMOTE_BASE_URLS = []
 
 REQUEST_TIMEOUT_S = 3.0
 LOOPBACK_PROBE_TIMEOUT_S = 0.5

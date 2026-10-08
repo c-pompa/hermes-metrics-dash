@@ -10,11 +10,12 @@ noise until the sample count accumulates (see docs/HARNESS.md).
 """
 import argparse
 import json
+import os
 import statistics
 import sys
 import urllib.request
 
-DEFAULT_BASE = "http://100.73.11.35:8899"
+DEFAULT_BASE = os.environ.get("METRICS_DASH_URL", "http://127.0.0.1:8899")
 
 
 def fetch(hours, base=DEFAULT_BASE):

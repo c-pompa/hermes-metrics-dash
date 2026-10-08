@@ -14,7 +14,7 @@ locally and forwards them to a single server (the mini, `:8899`). There is
 (`METRICS_HOST_LABEL`, else the short hostname — `forwarder.py:55`).
 
 ```
- per machine (MBP, mini, pomps, …)                     mini
+ per machine (MBP, mini, winpc, …)                     mini
  ┌──────────────────────────────────┐
  │ hermes shell hooks (config.yaml) │
  │  └─ hooks/metrics-emit.py        │  append-only JSONL, one line/event

@@ -77,9 +77,9 @@ USAGE_MAP_FILE = HERMES_HOME / "metrics" / "usage-map.json"
 EXPERIMENT_FILE = HERMES_HOME / "metrics" / "active-experiment"
 CONFIG_FILE = HERMES_HOME / "config.yaml"
 
-# Dashboard URL — override via METRICS_DASH_URL env. Default is the Tailscale
-# address (the mini's dashboard is loopback-only now).
-DASH_URL = os.environ.get("METRICS_DASH_URL", "http://100.73.11.35:8899").rstrip("/")
+# Dashboard URL — override via METRICS_DASH_URL env (set it on every host
+# that is not the dashboard host).
+DASH_URL = os.environ.get("METRICS_DASH_URL", "http://127.0.0.1:8899").rstrip("/")
 HOST_LABEL = os.environ.get("METRICS_HOST_LABEL", socket.gethostname().split(".")[0])
 POLL_SECONDS = float(os.environ.get("METRICS_POLL_SECONDS", "2"))
 BATCH_MAX = 500
@@ -318,16 +318,19 @@ def sample_gateway_status(last: dict) -> list:
     return out
 
 
+# LM Link device-name substring -> metrics host label, first match wins.
+# METRICS_LINK_LABELS overrides, e.g. "studio=studio,mini=mini,mbp=mbp".
+LINK_LABELS = [pair.split("=", 1) for pair in os.environ.get(
+    "METRICS_LINK_LABELS", "mini=mini,mbp=mbp,macbook=mbp").split(",") if "=" in pair]
+
+
 def short_host_label(name: str) -> str:
-    """Normalize LM Link device names to metrics host labels (mini/mbp/Pomps)."""
+    """Normalize LM Link device names to metrics host labels (LINK_LABELS)."""
     n = (name or "").strip()
     low = n.lower()
-    if "pomp" in low:
-        return "Pomps"
-    if "mini" in low:
-        return "mini"
-    if "mbp" in low or "macbook" in low:
-        return "mbp"
+    for sub, label in LINK_LABELS:
+        if sub.strip().lower() in low:
+            return label.strip()
     return n or HOST_LABEL
 
 
@@ -357,7 +360,7 @@ def sample_benchmark_records() -> list:
     """Lean benchmark_sample per loaded LMS model across the LM Link pool.
 
     Local models get this machine's CPU/mem/power + Hermes knobs.
-    Remote peers (e.g. Pomps seen from Mini/MBP) are included with host set to
+    Remote peers (e.g. WinPC seen from Mini/MBP) are included with host set to
     the serving device name so the Benchmark page covers all machines even when
     a peer has no metrics forwarder installed.
     """

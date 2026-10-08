@@ -1,7 +1,8 @@
+import os
 import sqlite3
 
 def solve():
-    conn = sqlite3.connect('/Users/christianpompa/.hermes/metrics/metrics.db')
+    conn = sqlite3.connect(os.path.expanduser('~/.hermes/metrics/metrics.db'))
     cursor = conn.cursor()
 
     query = """

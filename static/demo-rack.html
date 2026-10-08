@@ -100,12 +100,12 @@ const MACHINES = [
     x:.56, y:.70, w:120, h:36, color:"#9dffb0", cpu:0.8, ram:[17.1,24], req:94,
     specs:["Apple silicon · 24 GB unified","primary interactive agent","3 models resident"],
     models:[["qwen3.6-35b-distill","19.8 GB · aggregator"],["supergemma4-26b","15.2 GB · dialectic"],["nomic-embed","0.3 GB · embeddings"]] },
-  { id:"Pomps", name:"POMPS", role:"GPU WORKER · WINDOWS · STALE 6H",
+  { id:"WinPC", name:"WINPC", role:"GPU WORKER · WINDOWS · STALE 6H",
     x:.78, y:.48, w:100, h:78, color:"#ffcf7a", stale:true, cpu:null, ram:null, req:0,
     specs:["RTX 5080 · 16 GB VRAM","CUDA worker via LM Link federation","1 model resident"],
     models:[["qwen3.6-27b-aggressive","16.1 GB · deriver"]] },
 ];
-const FLOWS = [ ["mbp","mini"], ["mini","Pomps"], ["mbp","Pomps"] ];
+const FLOWS = [ ["mbp","mini"], ["mini","WinPC"], ["mbp","WinPC"] ];
 const TICKS = [
   ["12:06:11","mbp","supergemma4-26b","18.2 t/s"], ["11:58:44","mbp","supergemma4-26b","16.9 t/s"],
   ["11:52:03","mini","qwen3.6-35b-distill","45.4 t/s"], ["11:41:37","cloud","kimi-k2-thinking","31.0s"],

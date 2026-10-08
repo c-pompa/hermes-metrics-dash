@@ -83,15 +83,15 @@ const NODES = [
     models:["qwen3.6-35b-distill","supergemma4-26b","nomic-embed"] },
   { id:"mbp",   x:.62, y:.60, color:"#ffd479", stale:false, cpu:0.8, ram:[17.1,24], reqs:94,
     models:["qwen3.6-35b-distill","supergemma4-26b","nomic-embed"] },
-  { id:"Pomps", x:.80, y:.22, color:"#ffb454", stale:true, cpu:null, ram:null, reqs:0,
+  { id:"WinPC", x:.80, y:.22, color:"#ffb454", stale:true, cpu:null, ram:null, reqs:0,
     models:["qwen3.6-27b-aggressive"] },
   { id:"cloud", x:.12, y:.74, color:"#e8e8ff", stale:false, cloud:true, cpu:null, ram:null, reqs:1,
     models:["kimi-k2-thinking"] },
 ];
-const LINKS = [ ["mini","mbp"], ["mini","Pomps"], ["mbp","cloud"] ];
+const LINKS = [ ["mini","mbp"], ["mini","WinPC"], ["mbp","cloud"] ];
 const ROUTES = [
   ["supergemma4-26b","mini + mbp"], ["qwen3.6-35b-distill","mini + mbp"],
-  ["nomic-embed","mini + mbp"], ["qwen3.6-27b-aggressive","Pomps"], ["kimi-k2-thinking","cloud"],
+  ["nomic-embed","mini + mbp"], ["qwen3.6-27b-aggressive","WinPC"], ["kimi-k2-thinking","cloud"],
 ];
 const TICKS = [
   ["12:06:11","mbp","supergemma4-26b",18.2,"9.1s"], ["11:58:44","mbp","supergemma4-26b",16.9,"12.4s"],
@@ -154,7 +154,7 @@ for (let i=0;i<340;i++) bg.push({ x:Math.random(), y:Math.random(), r:Math.rando
 // packets
 const packets = [];
 function spawnPacket(){
-  const cands = [ ["mbp","mini",.75], ["mbp","mbp",.1], ["mini","mini",.1], ["mbp","Pomps",.05] ];
+  const cands = [ ["mbp","mini",.75], ["mbp","mbp",.1], ["mini","mini",.1], ["mbp","WinPC",.05] ];
   const r = Math.random(); let acc = 0, pick = cands[0];
   for (const c of cands){ acc += c[2]; if (r <= acc){ pick = c; break; } }
   const from = NODES.find(n => n.id===pick[0]), to = NODES.find(n => n.id===pick[1]);

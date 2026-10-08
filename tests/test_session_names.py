@@ -29,7 +29,7 @@ class SessionNamesTests(unittest.TestCase):
                 ("blank_1", "", "", now - 60),
                 ("old_1", "Ancient", None, now - 90 * 86400),
             ])
-            _make_state_db(base / "profiles" / "hitl-v1" / "state.db", [
+            _make_state_db(base / "profiles" / "research" / "state.db", [
                 ("desk_1", "Development Plan Progress #9", None, now - 60),
                 ("disp_1", "title", "Display Wins", now - 60),
             ])

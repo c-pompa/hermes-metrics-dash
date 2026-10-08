@@ -101,9 +101,9 @@ class TestProbeNetwork(unittest.TestCase):
 
         with mock.patch("harness.lmstudio.urllib.request.urlopen",
                         side_effect=fake_urlopen):
-            payload = get_models_payload("http://10.88.15.168:1234/")
+            payload = get_models_payload("http://192.0.2.20:1234/")
 
-        self.assertEqual(seen["url"], "http://10.88.15.168:1234/api/v0/models")
+        self.assertEqual(seen["url"], "http://192.0.2.20:1234/api/v0/models")
         self.assertEqual(payload["data"][0]["id"], "qwen3.8-27b-hermes")
 
     def test_list_models_extracts_ids(self):

@@ -1,24 +1,25 @@
 # Metrics forwarder (Windows)
 # Installs/runs the forwarder so the dashboard gets native CPU/mem/power from
-# any Windows machine running LM Studio (Pomps, homelab-pc, ...).
+# any Windows machine running LM Studio.
 #
 # Easiest: the Ops Timeline plugin's "Find machines" button shows a command
 # to run on the mini; it copies these files over SSH and runs -Install -Start.
 #
 # By hand (PowerShell as the LM Studio user, from the repo root):
-#   .\scripts\pomps-forwarder.ps1 -Install -Start -HostLabel <name>
+#   .\scripts\pomps-forwarder.ps1 -Install -Start -DashUrl http://<dashboard-host>:8899 [-HostLabel <name>]
 
 param(
   [switch]$Install,
   [switch]$Start,
   [switch]$Stop,
-  [string]$DashUrl = "http://100.73.11.35:8899",
-  [string]$HostLabel = "Pomps",
+  [string]$DashUrl = "",
+  [string]$HostLabel = $env:COMPUTERNAME,
   # Flat zip layout puts this script next to forwarder.py; repo layout uses scripts/.
   [string]$RepoRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
+if (($Install -or $Start) -and -not $DashUrl) { throw "-DashUrl is required (e.g. http://<dashboard-host>:8899)" }
 if (-not $RepoRoot) {
   if (Test-Path (Join-Path $PSScriptRoot "forwarder.py")) {
     $RepoRoot = $PSScriptRoot

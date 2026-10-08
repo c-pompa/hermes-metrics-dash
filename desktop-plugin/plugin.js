@@ -21,7 +21,7 @@
  *
  * ctx.storage keys this plugin reads:
  *   dashboardUrl       — where the footer's "dashboard ↗" action points
- *                        (default http://100.73.11.35:8899)
+ *                        (default http://192.0.2.10:8899)
  *   g1MetricsCollapsed — '1' collapses the "Metrics" section
  *   g1LastSeenTs       — unix seconds of the newest api record this pane has
  *                        seen (survives idle hours so "last request" can
@@ -56,7 +56,7 @@ const ROUTER_VIEW_KEY = [ID, 'router-view']
 // Last-resort fallback for the "dashboard ↗" link when neither the
 // storage['dashboardUrl'] override nor the backend-resolved /health base_url
 // is available. The real source is resolved by metrics_core (env → probe).
-const DEFAULT_DASHBOARD_URL = 'http://100.73.11.35:8899'
+const DEFAULT_DASHBOARD_URL = 'http://127.0.0.1:8899'
 
 // Semantic colors: the desktop theme is not guaranteed to define success/
 // error vars, so each var() carries a hex fallback (green/red/grey dots,

@@ -17,7 +17,6 @@
 
   const API = "/api/plugins/metrics-dashboard";
   const POLL_MS = 10000;
-  const FULL_DASHBOARD_URL = "http://100.73.11.35:8899";
 
   // -------------------------------------------------------------------------
   // Pure helpers (no SDK/window dependencies — unit-tested under node).
@@ -1293,7 +1292,7 @@
     return h("div", null,
       h("a", {
         className: "text-sm text-primary hover:underline",
-        href: FULL_DASHBOARD_URL,
+        href: d.base_url,
         target: "_blank",
         rel: "noopener noreferrer",
       }, "Open full dashboard ↗"));
