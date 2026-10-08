@@ -238,9 +238,9 @@ td.bad { color: var(--red); }
 const HOSTS = {
   mini: { label: "mini",  color: "var(--mid)" },
   mbp:  { label: "mbp",   color: "var(--green)" },
-  pomps:{ label: "pomps", color: "var(--amber)" },
 };
-const DEVICE_HOST = { "Christians-Mini": "mini", "Christians-MBP": "mbp", "Pomps": "pomps" };
+// LM Link device name -> host label (same defaults as forwarder.py LINK_LABELS).
+const deviceHost = d => /mini/i.test(d) ? "mini" : /mbp|macbook/i.test(d) ? "mbp" : d;
 // Load settings snapshot (2026-07-24): update when models are reloaded differently.
 // Mirrored in health_rules.py (server-side snapshots) — keep the two in sync.
 const LOAD_SETTINGS = {
@@ -252,7 +252,7 @@ const COMPACT_DROP_RATIO = 0.85;   // next < 85% of prev → compaction
 const COMPACT_MIN_TOKENS = 4000;   // …and at least this many tokens freed
 const REFRESH_MS = 30000;
 // Hermes compression config mirrored for health checks (mini config.yaml +
-// hitl-v1 profile as of 2026-07-25): summarizer model and trigger threshold.
+// research profile as of 2026-07-25): summarizer model and trigger threshold.
 const COMPRESSION_SUMMARIZER = "supergemma4-26b-uncensored-mlx-v2";
 const COMPRESSION_THRESHOLD_TOKENS = 40000;
 // Hover descriptions per rule id — shown as tooltips on the findings rows
@@ -863,7 +863,7 @@ function render() {
   resWrap.innerHTML = "";
   if (!live.size) resWrap.innerHTML = '<div class="empty">no pool_status data</div>';
   for (const [device, models] of live) {
-    const host = DEVICE_HOST[device];
+    const host = deviceHost(device);
     const mem = host && memSeries[host] ? memSeries[host][memSeries[host].length - 1] : null;
     const card = document.createElement("div");
     card.className = "panel";

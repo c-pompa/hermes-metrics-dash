@@ -148,7 +148,7 @@
     { id: "R12", eval: "guardrail_halt", note: "execute_code blocked · 3× this hour" },
     { id: "R13", eval: "empty_response", note: "reasoning-only reply · dialectic" },
     { id: "R1", eval: "tps_drop", note: "flash 12 t/s → 4.1 t/s on mini" },
-    { id: "R5", eval: "error_spike", note: "api_request_error on pomps · nvidia" },
+    { id: "R5", eval: "error_spike", note: "api_request_error on winpc · nvidia" },
     { id: "R12", eval: "guardrail_halt", note: "read_file path outside workspace" },
   ];
 
@@ -189,7 +189,7 @@
       tokens: 124800,
       errors: 2,
       spark: [2, 3, 1, 4, 6, 5, 8, 7, 9, 6, 4, 3],
-      source: "http://100.73.11.35:8899",
+      source: "http://192.0.2.10:8899",
       newestAgo: "4s",
     };
   }
@@ -199,7 +199,7 @@
       { ts: "15:48:12", host: "mbp", model: "deepseek-v4-flash", kind: "api", out: 842, duration_s: 2.1, tps: 41.2 },
       { ts: "15:47:58", host: "mini", model: "deepseek-v4-flash", kind: "api", out: 1204, duration_s: 3.4, tps: 36.8 },
       { ts: "15:47:41", host: "mbp", model: "qwen3-coder", kind: "api", out: 2106, duration_s: 8.9, tps: 22.1 },
-      { ts: "15:47:22", host: "pomps", model: "deepseek-v4-pro", kind: "error", out: 0, duration_s: 12.0, tps: null },
+      { ts: "15:47:22", host: "winpc", model: "deepseek-v4-pro", kind: "error", out: 0, duration_s: 12.0, tps: null },
       { ts: "15:46:55", host: "mini", model: "deepseek-v4-flash", kind: "moa_turn", out: 640, duration_s: 6.2, tps: 31.4 },
     ];
   }
@@ -229,7 +229,7 @@
       { model: "deepseek-v4-flash", host: "mbp", duration_s: 1.8, tps: 38.1 },
       { model: "qwen3-coder", host: "mbp", duration_s: 2.6, tps: 22.0 },
       { model: "glm-4.5", host: "mini", duration_s: 2.1, tps: 28.4 },
-      { model: "deepseek-v4-flash", host: "pomps", duration_s: 1.9, tps: 36.0 },
+      { model: "deepseek-v4-flash", host: "winpc", duration_s: 1.9, tps: 36.0 },
       { model: "deepseek-v4-pro", host: "mini", duration_s: 3.4, tps: 18.2 },
       { model: "qwen3-coder", host: "mini", duration_s: 2.9, tps: 19.5 },
       { model: "deepseek-v4-flash", host: "mbp", duration_s: 1.6, tps: 41.0 },
@@ -255,7 +255,7 @@
         kind: "subagent",
         role: "delegate_task",
         label: "web_fetch",
-        host: i % 2 ? "pomps" : "mbp",
+        host: i % 2 ? "winpc" : "mbp",
         duration_s: 62,
         tps: null,
         status: "stuck",
@@ -265,7 +265,7 @@
       });
     }
     const tools = ["web_search", "read_file", "execute_code", "delegate_task"];
-    const hosts = ["mbp", "mini", "pomps"];
+    const hosts = ["mbp", "mini", "winpc"];
     let n = 0;
     while (calls.length < 190) {
       const r = rand();

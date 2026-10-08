@@ -100,7 +100,7 @@ const HW = [
     meters:[["memory", 21.4, 32],["load", 1.2, 8]], req:41 },
   { name:"MACBOOK PRO", st:"ONLINE", spec:"Apple silicon · 24 GB unified · daily agent",
     meters:[["memory", 17.1, 24],["load", 0.8, 8]], req:94 },
-  { name:"POMPS", st:"STALE 6H", spec:"Windows · RTX 5080 · 16 GB VRAM · CUDA worker",
+  { name:"WINPC", st:"STALE 6H", spec:"Windows · RTX 5080 · 16 GB VRAM · CUDA worker",
     meters:[["memory", 0, 16],["load", 0, 8]], req:0, bad:true },
 ];
 const FLOWS = [ // [from, to, value, color] — sample shares (30d)
@@ -111,7 +111,7 @@ const FLOWS = [ // [from, to, value, color] — sample shares (30d)
   ["supergemma4-26b","mini + mbp",1629,"#a78bfa"],
   ["qwen3.6-35b-distill","mini + mbp",1629,"#6ea8ff"],
   ["nomic-embed-v1.5","mini + mbp",1630,"#4ade9d"],
-  ["qwen3.6-27b-aggr.","Pomps",112,"#f5b45c"],
+  ["qwen3.6-27b-aggr.","WinPC",112,"#f5b45c"],
 ];
 const LEADERS = [ ["qwen3.6-35b-distill",2.29,"#6ea8ff"],["supergemma4-26b",1.11,"#a78bfa"],["qwen3.6-27b-aggr.",0.31,"#f5b45c"] ];
 const TICKS = [
@@ -163,17 +163,17 @@ addEventListener("resize", size);
 
 const COLS = [ ["dialectic","aggregator","embeddings","deriver"],
                ["supergemma4-26b","qwen3.6-35b-distill","nomic-embed-v1.5","qwen3.6-27b-aggr."],
-               ["mini + mbp","Pomps"] ];
+               ["mini + mbp","WinPC"] ];
 const COLCOLOR = { dialectic:"#a78bfa", aggregator:"#6ea8ff", embeddings:"#4ade9d", deriver:"#f5b45c",
   "supergemma4-26b":"#a78bfa", "qwen3.6-35b-distill":"#6ea8ff", "nomic-embed-v1.5":"#4ade9d",
-  "qwen3.6-27b-aggr.":"#f5b45c", "mini + mbp":"#8b95ad", Pomps:"#f5b45c" };
+  "qwen3.6-27b-aggr.":"#f5b45c", "mini + mbp":"#8b95ad", WinPC:"#f5b45c" };
 const nodes = {}; // name -> {x,y,w,h,col,c}
 function layout(){
   const padX = 16, colW = (W - padX*2) / 3, total = 1629*3 + 112;
   COLS.forEach((col, ci) => {
     let y = 24;
     col.forEach(name => {
-      const val = name === "mini + mbp" ? 1629*3 : (name === "Pomps" ? 112 :
+      const val = name === "mini + mbp" ? 1629*3 : (name === "WinPC" ? 112 :
         (name.includes("27b") ? 112 : 1629 + (name==="embeddings"||name==="nomic-embed-v1.5")));
       const h = Math.max(18, val/total*(H-70));
       nodes[name] = { x: padX + ci*colW + (ci===2?colW-96:0), y, w: 96, h, ci };
@@ -212,7 +212,7 @@ function ribbon(a, b, val, color, t){
   // nodes
   COLS.forEach((col, ci) => col.forEach(name => {
     const n = nodes[name]; if (!n) return;
-    const stale = name === "Pomps";
+    const stale = name === "WinPC";
     ctx.beginPath(); ctx.roundRect(n.x, n.y, n.w, n.h, 5);
     ctx.fillStyle = "#161c2a"; ctx.fill();
     ctx.strokeStyle = (COLCOLOR[name]||"#8b95ad") + (stale?"55":"aa");

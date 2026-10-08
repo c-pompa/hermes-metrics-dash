@@ -32,20 +32,20 @@ class NormalizeBenchmarkTests(unittest.TestCase):
                 "tps": 38.2,
                 "vram_gb": 14.1,
             },
-            "Pomps",
+            "WinPC",
         )
-        self.assertEqual(row["host"], "Pomps")
+        self.assertEqual(row["host"], "WinPC")
         self.assertEqual(row["experiment"], "auto")
         self.assertEqual(row["named"], 0)
         self.assertEqual(row["yield"], 2.7092)
 
     def test_named_experiment_flag(self):
         row = benchmark.normalize_benchmark_sample(
-            {"model": "x", "tps": 1, "model_gb": 1, "parallel": 1, "experiment": "pomps-45k-p1"},
-            "Pomps",
+            {"model": "x", "tps": 1, "model_gb": 1, "parallel": 1, "experiment": "winpc-45k-p1"},
+            "WinPC",
         )
         self.assertEqual(row["named"], 1)
-        self.assertEqual(row["experiment"], "pomps-45k-p1")
+        self.assertEqual(row["experiment"], "winpc-45k-p1")
 
 
 class InferUsageTests(unittest.TestCase):
@@ -61,18 +61,18 @@ class InferUsageTests(unittest.TestCase):
 class BestAggregationTests(unittest.TestCase):
     def test_best_and_current_per_usage_host(self):
         rows = [
-            {"ts": 1, "usage": "deriver", "host": "Pomps", "yield": 0.5, "model": "a"},
-            {"ts": 2, "usage": "deriver", "host": "Pomps", "yield": 0.9, "model": "b"},
-            {"ts": 3, "usage": "deriver", "host": "Pomps", "yield": 0.4, "model": "c"},
+            {"ts": 1, "usage": "deriver", "host": "WinPC", "yield": 0.5, "model": "a"},
+            {"ts": 2, "usage": "deriver", "host": "WinPC", "yield": 0.9, "model": "b"},
+            {"ts": 3, "usage": "deriver", "host": "WinPC", "yield": 0.4, "model": "c"},
             {"ts": 4, "usage": "dialectic", "host": "Mini", "yield": 0.6, "model": "d"},
         ]
         best = benchmark.best_by_usage_host(rows)
         self.assertEqual([(r["usage"], r["host"], r["model"]) for r in best], [
-            ("deriver", "Pomps", "b"),
+            ("deriver", "WinPC", "b"),
             ("dialectic", "Mini", "d"),
         ])
         current = benchmark.current_by_usage_host(rows)
-        self.assertEqual(current[("deriver", "Pomps")]["model"], "c")
+        self.assertEqual(current[("deriver", "WinPC")]["model"], "c")
 
 
 class BenchmarkStoreTests(unittest.TestCase):
@@ -92,7 +92,7 @@ class BenchmarkStoreTests(unittest.TestCase):
                     "model_gb": 10,
                     "parallel": 1,
                 },
-                "Pomps",
+                "WinPC",
             ),
             benchmark.normalize_benchmark_sample(
                 {
@@ -104,7 +104,7 @@ class BenchmarkStoreTests(unittest.TestCase):
                     "parallel": 1,
                     "experiment": "win",
                 },
-                "Pomps",
+                "WinPC",
             ),
         ])
         self.assertEqual(len(rows), 2)
@@ -112,11 +112,11 @@ class BenchmarkStoreTests(unittest.TestCase):
         samples = store.benchmark_samples(since=0, until=100, limit=10)
         self.assertEqual([r["model"] for r in samples], ["qwen-a", "qwen-b"])
 
-        store.set_benchmark_mark("sprint-1", host="Pomps")
+        store.set_benchmark_mark("sprint-1", host="WinPC")
         attached = store.insert_benchmark([
             benchmark.normalize_benchmark_sample(
                 {"ts": 30.0, "usage": "deriver", "model": "qwen-c", "tps": 5, "model_gb": 10, "parallel": 1},
-                "Pomps",
+                "WinPC",
             )
         ])
         self.assertEqual(attached[0]["experiment"], "sprint-1")

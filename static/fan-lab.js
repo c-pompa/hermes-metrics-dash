@@ -386,7 +386,7 @@
       { model: "deepseek-v4-flash", host: "mbp", duration_s: 1.8, tps: 38.1 },
       { model: "qwen3-coder", host: "mbp", duration_s: 2.6, tps: 22.0 },
       { model: "glm-4.5", host: "mini", duration_s: 2.1, tps: 28.4 },
-      { model: "deepseek-v4-flash", host: "pomps", duration_s: 1.9, tps: 36.0 },
+      { model: "deepseek-v4-flash", host: "winpc", duration_s: 1.9, tps: 36.0 },
       { model: "deepseek-v4-pro", host: "mini", duration_s: 3.4, tps: 18.2 },
       { model: "qwen3-coder", host: "mini", duration_s: 2.9, tps: 19.5 },
       { model: "deepseek-v4-flash", host: "mbp", duration_s: 1.6, tps: 41.0 },
@@ -429,11 +429,11 @@
         duration_s: 62,
         model: "web_fetch",
         label: "delegate_task",
-        host: i % 2 ? "pomps" : "mbp",
+        host: i % 2 ? "winpc" : "mbp",
       });
     }
     const tools = ["web_search", "read_file", "execute_code", "delegate_task"];
-    const hosts = ["mbp", "mini", "pomps"];
+    const hosts = ["mbp", "mini", "winpc"];
     const rand = fanRand(42);
     for (let n = 0; n < 168; n++) {
       const r = rand();

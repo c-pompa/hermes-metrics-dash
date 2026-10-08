@@ -72,7 +72,7 @@
     const counts = {};
     for (const e of S.entries) if (e.app === "llm") counts[e.lane] = (counts[e.lane] || 0) + 1;
     const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([h]) => h);
-    return top.length ? top : ["mini", "mbp", "Pomps"];
+    return top.length ? top : ["mini", "mbp"];
   }
   function llmModels() {
     const counts = {};

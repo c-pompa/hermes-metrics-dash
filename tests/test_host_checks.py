@@ -156,13 +156,13 @@ class HostChecksTest(unittest.TestCase):
         self.server.server_close()
         r = self.results()["tunnel-answers"]
         self.assertEqual((r["status"], r["value"]), ("fail", "no answer"))
-        self.assertEqual(host_checks.check_port({"url": "http://10.88.15.208:9119/"})[:2], (False, "not loopback"))
+        self.assertEqual(host_checks.check_port({"url": "http://192.0.2.10:9119/"})[:2], (False, "not loopback"))
 
     def test_roles_decide_what_applies_and_unknown_hosts_are_unclassified(self):
         r = self.results("mini")
         self.assertEqual(r["tunnel-answers"]["status"], "na")
         self.assertEqual(r["role-jobs-loaded"]["value"], "0 of 0")
-        r = self.results("pomps")
+        r = self.results("winpc")
         self.assertEqual(list(r), ["unclassified"])
         self.assertEqual(r["unclassified"]["status"], "warn")
 

@@ -281,7 +281,7 @@ test("ingestFeed lists newest api/error/moa rows and skips pool_status", () => {
       { kind: "pool_status", model: "x", ts: now, host: "mini" },
       { kind: "api", model: "glm", ts: now - 10, host: "mbp", duration_s: 2.1, tps: 40, output_tokens: 80 },
       { kind: "error", model: "flash", ts: now - 5, host: "mini", duration_s: 12, error: "fail" },
-      { kind: "moa_turn", model: "flash", ts: now - 20, host: "pomps", duration_s: 6.2, tps: 31 },
+      { kind: "moa_turn", model: "flash", ts: now - 20, host: "winpc", duration_s: 6.2, tps: 31 },
     ],
   }, 8);
   assert.equal(feed.length, 3);
@@ -343,8 +343,8 @@ test("noteText / notesOf normalize string and object notes", () => {
 });
 
 test("sourceLabel labels http URLs and local-file mode", () => {
-  assert.equal(sourceLabel({ source: "http", base_url: "http://100.73.11.35:8899" }),
-    "http://100.73.11.35:8899");
+  assert.equal(sourceLabel({ source: "http", base_url: "http://192.0.2.10:8899" }),
+    "http://192.0.2.10:8899");
   assert.equal(sourceLabel({ source: "local-file", path: "/home/u/.hermes/metrics/requests.jsonl" }),
     "local file /home/u/.hermes/metrics/requests.jsonl");
   // The local-file health() payload carries mode instead of source.

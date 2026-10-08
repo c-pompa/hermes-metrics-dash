@@ -181,6 +181,28 @@ class EnvModeUnitTests(unittest.TestCase):
             self.assertIn("optimized-moa", remote_cmd)
             self.assertEqual(calls[1].count("user@host"), 1)
 
+    def test_apply_without_an_mbp_target_skips_the_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config.yaml"
+            cfg.write_text(yaml.safe_dump(SAMPLE))
+            runner = mock.Mock()
+            with mock.patch.object(env_mode, "DEFAULT_MBP_SSH", ""):
+                result = env_mode.apply_mode(
+                    env_mode.MODE_OPTIMIZED, env_mode.MODE_OPTIMIZED, config_path=cfg,
+                    state_dir=root / "state", backup_root=root / "backups",
+                    restart_gateway=False, runner=runner)
+            self.assertEqual((result["ok"], result["partial"]), (True, False))
+            self.assertIn("skipped", result["hosts"]["mbp"])
+            runner.assert_not_called()
+
+    def test_sync_without_an_mbp_target_fails_before_running_anything(self):
+        runner = mock.Mock()
+        with self.assertRaisesRegex(RuntimeError, "ENV_MODE_MBP_SSH"):
+            env_mode.sync_mode_to_mbp(env_mode.MODE_OPTIMIZED, baseline={}, mbp_ssh="",
+                                      mbp_config="~/.hermes/config.yaml", runner=runner)
+        runner.assert_not_called()
+
     def test_status_does_not_write_state(self):
         # GET /api/env-mode is unauthenticated; the baseline is seeded by apply.
         with tempfile.TemporaryDirectory() as tmp:

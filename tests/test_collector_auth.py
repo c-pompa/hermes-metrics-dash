@@ -87,7 +87,7 @@ class IngestAuthTest(EnvCase):
         self.write_tokens({"mini": ("tok-mini", ["mini", "mbp"])})
         self.assertIsNone(app.ingest_auth_problem("Bearer tok-mini", "mini"))
         self.assertIsNone(app.ingest_auth_problem("Bearer tok-mini", "mbp"))
-        self.assertIn("may not report as", app.ingest_auth_problem("Bearer tok-mini", "pomps"))
+        self.assertIn("may not report as", app.ingest_auth_problem("Bearer tok-mini", "winpc"))
 
     def test_missing_unknown_or_no_tokens_file(self):
         self.assertEqual(app.ingest_auth_problem("Bearer x", "mini"), "missing or unknown ingest token")

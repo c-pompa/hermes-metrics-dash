@@ -158,26 +158,26 @@ class RoutedDeviceTests(unittest.TestCase):
     def test_routed_call_gets_device_of_served_model(self):
         store, _ = self._store()
         store.insert([
-            app.normalize({"ts": 1.0, "event": "pool_status", "model": "qwen", "device": "Christians-MBP"}, "mini"),
+            app.normalize({"ts": 1.0, "event": "pool_status", "model": "qwen", "device": "host-a"}, "mini"),
             self._api(2.0, response_model="qwen"),
             self._api(3.0, response_model="hosted-model"),
-            self._api(4.0, response_model="qwen", device="Pomps"),
+            self._api(4.0, response_model="qwen", device="WinPC"),
         ])
         rows = [r for r in store.recent(0, 10, 10) if r["kind"] == "api"]
         self.assertEqual([r["response_model"] for r in rows], ["qwen", "hosted-model", "qwen"])
-        self.assertEqual([r["device"] for r in rows], ["Christians-MBP", None, "Pomps"])
+        self.assertEqual([r["device"] for r in rows], ["host-a", None, "WinPC"])
 
     def test_latest_pool_snapshot_survives_restart(self):
         store, path = self._store()
         store.insert([
-            app.normalize({"ts": 1.0, "event": "pool_status", "model": "qwen", "device": "Christians-Mini"}, "mini"),
-            app.normalize({"ts": 5.0, "event": "pool_status", "model": "qwen", "device": "Christians-MBP"}, "mini"),
+            app.normalize({"ts": 1.0, "event": "pool_status", "model": "qwen", "device": "host-b"}, "mini"),
+            app.normalize({"ts": 5.0, "event": "pool_status", "model": "qwen", "device": "host-a"}, "mini"),
         ])
         reopened = app.Store(path)
         self.addCleanup(reopened._conn.close)
         reopened.insert([self._api(6.0, response_model="qwen")])
         rows = [r for r in reopened.recent(0, 10, 10) if r["kind"] == "api"]
-        self.assertEqual(rows[0]["device"], "Christians-MBP")
+        self.assertEqual(rows[0]["device"], "host-a")
 
 
 class ForwarderTailingTests(unittest.TestCase):

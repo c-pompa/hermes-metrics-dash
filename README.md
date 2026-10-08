@@ -1,10 +1,10 @@
 # hermes-metrics-dash
 
-Live per-request LLM metrics for the Hermes homelab: tokens, duration, and
+Live per-request LLM metrics for a Hermes fleet: tokens, duration, and
 tokens/sec for every request, grouped per conversation per agent/model —
 including subagents (delegate_task) and MoA proposer/aggregator calls.
 
-**Dashboard:** http://100.73.11.35:8899 (mini, over Tailscale)
+**Dashboard:** `http://<dashboard-host>:8899` (loopback by default; see `METRICS_BIND`)
 
 Design specs and plans live in `docs/superpowers/`; the 2026-07-18 full-repo
 review (findings + prioritized fixes) is in `2026-07-18-dashboard-review.md`.
@@ -54,18 +54,18 @@ proven.
 
 ## Infra Benchmark
 
-Hash route: `http://100.73.11.35:8899/#/benchmark`
+Hash route: `http://<dashboard-host>:8899/#/benchmark`
 
 Lean forever-retained LMS/Hermes/host samples (`benchmark_samples`) for comparing
 setups by **resource yield** (`t/s ÷ (resource_GB × parallel)`), grouped by usage
 (deriver, dialectic, aggregator, MoA ref, embeddings).
 
 - Forwarders emit `benchmark_sample` on the host-stats interval (`lms ps` + CPU/mem).
-  Federated LM Link peers (e.g. Pomps) are included even without a local forwarder.
+  Federated LM Link peers (e.g. a Windows GPU box) are included even without a local forwarder.
 - Optional: `~/.hermes/metrics/usage-map.json` and `active-experiment`
 - Mark via UI or `POST /api/benchmark/mark` `{"label":"…"}`
-- Pomps-native CPU/mem/power: on the Windows host run
-  `scripts/pomps-forwarder.ps1 -Install` (then `-Start` / logon task).
+- Windows-native CPU/mem/power: on the Windows host run
+  `scripts/pomps-forwarder.ps1 -Install -Start -DashUrl http://<dashboard-host>:8899`.
 
 See `docs/superpowers/specs/2026-07-13-infra-benchmark-design.md`.
 
@@ -110,7 +110,7 @@ See `desktop-plugin/README.md` for manual install and configuration.
     metrics do not depend on it.
   - `dashboard.show_token_analytics: true` (unlocks Hermes' own token/cost
     analytics pages — separate from this dashboard)
-- Fork patch (in FORK_CHANGELOG.md of `cpompa/hermes-agent`): MoA
+- Fork patch (in a Hermes fork's FORK_CHANGELOG.md): MoA
   writes an always-on compact record to `~/.hermes/metrics/moa-refs.jsonl`
   every MoA turn, including per-reference `duration_s`.
 
@@ -125,22 +125,22 @@ hook events in `~/.hermes/config.yaml`:
 
 Mini (dashboard + forwarder):
 
-    rsync -a --delete app.py env_mode.py forwarder.py benchmark.py host_checks.py hooks/ static/ scripts/ launchd/ docs/ christianpompa@100.73.11.35:hermes-metrics-dash/
-    ssh christianpompa@100.73.11.35 '
+    rsync -a --delete app.py env_mode.py forwarder.py benchmark.py host_checks.py hooks/ static/ scripts/ launchd/ docs/ <user>@<dashboard-host>:hermes-metrics-dash/
+    ssh <user>@<dashboard-host> '
       mkdir -p ~/.hermes/hooks
       cp ~/hermes-metrics-dash/hooks/metrics-emit.py ~/.hermes/hooks/metrics-emit.py
       chmod +x ~/.hermes/hooks/metrics-emit.py
       cp ~/hermes-metrics-dash/launchd/ai.hermes.metricsdash.mini.plist ~/Library/LaunchAgents/ai.hermes.metricsdash.plist
       cp ~/hermes-metrics-dash/launchd/ai.hermes.metricsfwd.mini.plist ~/Library/LaunchAgents/ai.hermes.metricsfwd.plist
-      launchctl bootstrap gui/501 ~/Library/LaunchAgents/ai.hermes.metricsdash.plist
-      launchctl bootstrap gui/501 ~/Library/LaunchAgents/ai.hermes.metricsfwd.plist'
+      launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.hermes.metricsdash.plist
+      launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.hermes.metricsfwd.plist'
 
 Mac (forwarder only):
 
     cp launchd/ai.hermes.metricsfwd.mac.plist ~/Library/LaunchAgents/ai.hermes.metricsfwd.plist
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.hermes.metricsfwd.plist
 
-Restart after code changes: `launchctl kickstart -k gui/501/ai.hermes.metricsdash`
+Restart after code changes: `launchctl kickstart -k gui/$(id -u)/ai.hermes.metricsdash`
 (and `.metricsfwd` respectively).
 
 ## Health findings history & weekly digest
@@ -166,7 +166,7 @@ warnings outlive the browser tab (`METRICS_HEALTH_SNAPSHOTS=0` disables).
   Sundays 18:00 via launchd `ai.hermes.healthdigest`.
 - Manual digest: `cd ~/hermes-metrics-dash && /usr/bin/python3 scripts/health_weekly_digest.py`
   (on the mini; `--days N`, `--deepdives N`, `--out PATH` to override).
-- Force the scheduled job now: `launchctl kickstart gui/501/ai.hermes.healthdigest`
+- Force the scheduled job now: `launchctl kickstart gui/$(id -u)/ai.hermes.healthdigest`
 - One session on demand: `/usr/bin/python3 scripts/session_deepdive.py --session <id-or-prefix> --days 1`
 
 **Logs & raw data** (all on the mini)
@@ -220,7 +220,7 @@ Overview controls include three **Env mode** buttons that patch Hermes
 Apply flow: preview diff → type the exact mode id → POST `/api/env-mode`.
 Writes need the admin token (see "Write and ingest auth" below); the
 :8899 page is read-only and points to Hermes Desktop > Metrics. Optional env overrides: `ENV_MODE_MBP_SSH`, `ENV_MODE_MBP_CONFIG`,
-`ENV_MODE_MBP_IDENTITY` (default `~/.ssh/homelab_ed25519` on Mini),
+`ENV_MODE_MBP_IDENTITY` (default `~/.ssh/id_ed25519`); `ENV_MODE_MBP_SSH` (`user@host`) is required for MBP sync,
 `ENV_MODE_MINI_CONFIG`, `ENV_MODE_STATE_DIR`, `ENV_MODE_BACKUP_ROOT`.
 The first applied mode seeds the restore baseline from the live Mini config,
 captured before that mode's changes. `GET /api/env-mode` writes nothing.
@@ -228,7 +228,7 @@ captured before that mode's changes. `GET /api/env-mode` writes nothing.
 ## Operational assumptions and limits
 
 - Write and ingest auth. `--bind` / `METRICS_BIND` is a comma-separated list
-  (default `127.0.0.1`; the mini plist uses `127.0.0.1,100.73.11.35`, loopback
+  (default `127.0.0.1`; e.g. `127.0.0.1,<tailscale-ip>` for loopback
   plus Tailscale). An address that is not up yet (Tailscale after boot) is
   retried every 30 s. This is no longer a trusted LAN service, but reads are
   still unauthenticated and responses still send

@@ -121,8 +121,8 @@
   </div>
 
   <div class="mockbanner" style="background:color-mix(in srgb, var(--warn) 10%, var(--surface-1)); border-color:color-mix(in srgb, var(--warn) 40%, var(--line))">
-    <b>Warning: Pomps is stale</b> — no host stats for 6h (forwarder down or box asleep). Requests still accepted from other hosts.
-    <span class="tag new" data-tip="N15 — Health banner: one rule per host/forwarder — no host_stats for >5 min = stale, show a single dismissible banner. The data (host_stats ts per host) is already here; today a dead forwarder is invisible until you notice missing charts. This mock shows it in its active state because Pomps really is stale right now.">N15</span>
+    <b>Warning: WinPC is stale</b> — no host stats for 6h (forwarder down or box asleep). Requests still accepted from other hosts.
+    <span class="tag new" data-tip="N15 — Health banner: one rule per host/forwarder — no host_stats for >5 min = stale, show a single dismissible banner. The data (host_stats ts per host) is already here; today a dead forwarder is invisible until you notice missing charts. This mock shows it in its active state because WinPC really is stale right now.">N15</span>
   </div>
 
   <header class="top">
@@ -150,10 +150,10 @@
       <div class="models"><span class="chip m">qwen3.6-35b…distilled <span class="dev">· mbp</span></span><span class="chip m">supergemma4-26b…v2 <span class="dev">· mbp</span></span><span class="chip m">nomic-embed <span class="dev">· mbp</span></span></div>
     </div>
     <div class="hostcard">
-      <div class="hh"><span class="dot stale"></span><b>Pomps</b><span class="age">last sample 6h ago</span></div>
-      <div class="meters"><span class="meter">CPU <b>—</b></span><span class="meter">RAM <b>—</b></span><span class="meter">power <b>no data</b> <span class="tag new" data-tip="N9 — Pomps power is broken today: 0/5000 samples have power_w — nvidia-smi output never lands in the forwarder. Debug the sampling path first; then the yield table gains t/s per watt.">N9</span></span></div>
+      <div class="hh"><span class="dot stale"></span><b>WinPC</b><span class="age">last sample 6h ago</span></div>
+      <div class="meters"><span class="meter">CPU <b>—</b></span><span class="meter">RAM <b>—</b></span><span class="meter">power <b>no data</b> <span class="tag new" data-tip="N9 — WinPC power is broken today: 0/5000 samples have power_w — nvidia-smi output never lands in the forwarder. Debug the sampling path first; then the yield table gains t/s per watt.">N9</span></span></div>
       <div class="bar"><i style="width:0%"></i></div>
-      <div class="models"><span class="chip m">qwen3.6-27b…aggressive <span class="dev">· Pomps</span></span></div>
+      <div class="models"><span class="chip m">qwen3.6-27b…aggressive <span class="dev">· WinPC</span></span></div>
     </div>
   </div>
 
@@ -209,7 +209,7 @@
         identical consecutive errors collapse into one row <span class="tag new" data-tip="N6 — Error run grouping: consecutive identical errors collapse into one row with an ×N count (expandable). One flaky stretch stops drowning the feed.">N6</span> ·
         detail tooltip shows ttft/native-tps/spec-decode <i>only when populated</i>
         <span class="tag" data-tip="R4 — ttft_s / tps_native / spec_accept_rate are 0% populated and will stay that way on LM Studio 0.4.x (empty stats object). Hide them by default; they reappear automatically if a future build fills them in.">R4</span>
-        <span class="tag" data-tip="R5 — The serving device (mini/mbp/Pomps/cloud) becomes a first-class pill in the feed — your single cloud request (kimi-k2-thinking) is currently invisible among local rows.">R5</span>
+        <span class="tag" data-tip="R5 — The serving device (mini/mbp/WinPC/cloud) becomes a first-class pill in the feed — your single cloud request (kimi-k2-thinking) is currently invisible among local rows.">R5</span>
         <span class="tag new" data-tip="N1 — Heartbeat-aware retention (backend, no visual): pool_status is 75% of DB volume with near-zero historical value — prune it after 48h, downsample host_stats to 1-per-5min after 48h. Together with the R7 query filter, the 30d window becomes genuinely useful for requests.">N1</span>
       </div>
     </section>
@@ -230,12 +230,12 @@
   <section class="card">
     <h2>Hardware yield <span class="note">was #/benchmark <span class="tag" data-tip="R2 — Today's benchmark page leads with 'best by usage' tiles that are literally empty (0 entries: yield only populates when requests flow — 39/5000 samples). Redesign: lead with Current (what's loaded, latest measurement + its age), demote Best, and say the quiet part out loud with honest empty states instead of blank tiles.">R2</span></span></h2>
     <table>
-      <thead><tr><th>Usage</th><th>Host</th><th>Model</th><th>Ctx</th><th>∥</th><th>GB</th><th>Last t/s</th><th>t/s per GB</th><th>t/s per W <span class="tag new" data-tip="N9 — t/s per watt: once Pomps power sampling is fixed, the efficiency column this whole page exists for. Shown here with mock values to preview the layout.">N9</span></th><th>Measured</th></tr></thead>
+      <thead><tr><th>Usage</th><th>Host</th><th>Model</th><th>Ctx</th><th>∥</th><th>GB</th><th>Last t/s</th><th>t/s per GB</th><th>t/s per W <span class="tag new" data-tip="N9 — t/s per watt: once WinPC power sampling is fixed, the efficiency column this whole page exists for. Shown here with mock values to preview the layout.">N9</span></th><th>Measured</th></tr></thead>
       <tbody>
         <tr><td>aggregator</td><td>mini</td><td class="m">qwen3.6-35b…distilled</td><td>64k</td><td>1</td><td>19.8</td><td><b>45.4</b></td><td>2.29</td><td>—</td><td class="m">2h ago</td></tr>
         <tr><td>dialectic</td><td>mbp</td><td class="m">supergemma4-26b…v2</td><td>64k</td><td>1</td><td>15.2</td><td><b>16.9</b></td><td>1.11</td><td>—</td><td class="m">18m ago</td></tr>
         <tr><td>embeddings</td><td>mini</td><td class="m">nomic-embed-v1.5</td><td>2k</td><td>4</td><td>0.3</td><td>—</td><td>—</td><td>—</td><td class="m">never</td></tr>
-        <tr><td>deriver</td><td>Pomps</td><td class="m">qwen3.6-27b…aggressive</td><td>43k</td><td>1</td><td>16.1</td><td><b>—</b></td><td>—</td><td><b>0.31</b> <span style="font-size:var(--fs-xs); color:var(--ink-3)">(mock)</span></td><td class="m">6h ago (stale)</td></tr>
+        <tr><td>deriver</td><td>WinPC</td><td class="m">qwen3.6-27b…aggressive</td><td>43k</td><td>1</td><td>16.1</td><td><b>—</b></td><td>—</td><td><b>0.31</b> <span style="font-size:var(--fs-xs); color:var(--ink-3)">(mock)</span></td><td class="m">6h ago (stale)</td></tr>
         <tr style="color:var(--ink-3)"><td><i>loaded</i></td><td>mini</td><td class="m">some-future-model</td><td>?</td><td>?</td><td>?</td><td>—</td><td>—</td><td>—</td><td class="m">— <span class="pill" style="border-style:dashed">set usage →</span> <span class="tag new" data-tip="N11 — Model-agnostic by construction: every section renders from records/pool data, so any newly loaded model appears automatically (feed row, fleet chip, chart color, yield row). The ONE manual step left: usage categorization for the yield page comes from infer_usage heuristics + usage-map.json — an unmapped model lands in 'loaded'. Add a 'set usage' affordance that writes usage-map.json so classifying a new model is a click, not an SSH session.">N11</span></td></tr>
       </tbody>
     </table>
@@ -250,7 +250,7 @@
     <div style="font-size:var(--fs-md); color:var(--ink-2)">
       <b>N1</b> — heartbeat-aware retention: prune pool_status after 48h, downsample host_stats to 1-per-5min after 48h
       (~10 lines in retention_loop; pairs with R7's query filter).<br>
-      <b>N9</b> — fix the Pomps power sampling path (nvidia-smi → forwarder → samples), prerequisite for t/s per watt.<br>
+      <b>N9</b> — fix the WinPC power sampling path (nvidia-smi → forwarder → samples), prerequisite for t/s per watt.<br>
       <b>R3</b> — forwarder enriches with session <i>source</i> + started_at from state.db instead of the always-NULL title.
     </div>
   </section>

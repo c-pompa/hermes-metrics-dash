@@ -463,7 +463,7 @@ test("text, event kind, and errors-only filters compose and clear together", () 
     getWindow = () => [now - 10, now + 10];
     records = [
       { id: 1, ts: now, host: "mini", kind: "api", model: "gemma", session_id: "alpha", session_title: "Deploy" },
-      { id: 2, ts: now, host: "pomps", kind: "error", model: "qwen", session_id: "beta", error: "CUDA exhausted" },
+      { id: 2, ts: now, host: "winpc", kind: "error", model: "qwen", session_id: "beta", error: "CUDA exhausted" },
       { id: 3, ts: now, host: "mini", kind: "error", model: "gemma", session_id: "gamma", error: "timeout" }
     ];
     textFilter = "mini";
@@ -1343,7 +1343,7 @@ test("fleet strip renders liveness, meters, models, and load uptime", () => {
         { id: 5, ts: now - 10, kind: "pool_status", host: "mini", model: "qwen", device: "mini" },
         { id: 6, ts: now - 30, kind: "host_stats", host: "mini", cpu_load: 1.0, mem_used_gb: 9, mem_total_gb: 32 },
         { id: 7, ts: now - 5, kind: "host_stats", host: "mini", cpu_load: 1.5, mem_used_gb: 10, mem_total_gb: 32 },
-        { id: 8, ts: now - 4000, kind: "host_stats", host: "pomps", cpu_load: 0.5 }
+        { id: 8, ts: now - 4000, kind: "host_stats", host: "winpc", cpu_load: 0.5 }
       ];
       records = [{ id: 9, ts: now - 20, kind: "api", host: "mini", model: "gemma" }];
       renderFleet(filteredRecords());
@@ -1361,7 +1361,7 @@ test("fleet strip renders liveness, meters, models, and load uptime", () => {
 
   const banner = harness.run('$("healthbanner")');
   assert.equal(banner.hidden, false, "stale host raises the banner");
-  assert.match(banner.innerHTML, /pomps/i);
+  assert.match(banner.innerHTML, /winpc/i);
   assert.match(banner.innerHTML, /healthdismiss/);
 });
 
@@ -1370,13 +1370,13 @@ test("health banner dismissal hides it until the stale set changes", () => {
   harness.run(`
     (() => {
       const now = Date.now()/1000;
-      telemetry = [{ id: 1, ts: now - 4000, kind: "host_stats", host: "pomps", cpu_load: 1 }];
+      telemetry = [{ id: 1, ts: now - 4000, kind: "host_stats", host: "winpc", cpu_load: 1 }];
       renderHealthBanner();
     })()
   `);
   assert.equal(harness.run('$("healthbanner").hidden'), false);
 
-  harness.run('dismissedHealthKey = "pomps"; renderHealthBanner();');
+  harness.run('dismissedHealthKey = "winpc"; renderHealthBanner();');
   assert.equal(harness.run('$("healthbanner").hidden'), true);
 
   harness.run(`

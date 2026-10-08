@@ -83,7 +83,7 @@ document.getElementById("tickerInner").innerHTML = TICKS.concat(TICKS).map(([t,h
 
 const LAYERS = [
   { name:"USAGE", color:0x7ff0c8, y:4.4, desc:"What the compute is for: Hermes agent sessions, MoA proposers/aggregators, Honcho deriver + dialectic, and embeddings.",
-    items:["aggregator — 36 req · med 22.4 t/s","dialectic — 98 req · med 16.5 t/s","deriver — Pomps worker","embeddings — nomic v1.5"] },
+    items:["aggregator — 36 req · med 22.4 t/s","dialectic — 98 req · med 16.5 t/s","deriver — WinPC worker","embeddings — nomic v1.5"] },
   { name:"AGENTS", color:0xb18cff, y:3.3, desc:"Software that drives the models: the Hermes agent (fork), the metrics pipeline, and scheduled Honcho jobs.",
     items:["hermes-agent (TUI + gateway)","MoA orchestration · preset 'test'","metrics hooks + forwarders","cron pipelines"] },
   { name:"MODELS", color:0x8fb4ff, y:2.2, desc:"Resident model weights — card height is proportional to on-disk size. 7 models across 3 hosts, plus cloud APIs on demand.",
@@ -91,7 +91,7 @@ const LAYERS = [
   { name:"RUNTIME", color:0xffd479, y:1.1, desc:"LM Studio on each host, federated by LM Link — any host can serve models from the others. MLX + CUDA backends.",
     items:["LM Studio (local inference)","LM Link federation","MLX (Apple silicon)","CUDA (RTX 5080)"] },
   { name:"HARDWARE", color:0xff9d7a, y:0.0, desc:"Three machines: an always-on Mac mini (32 GB, gateway + dashboard), a MacBook Pro (24 GB, daily agent), and a Windows RTX 5080 worker.",
-    items:["mac mini · 32 GB unified","macbook pro · 24 GB unified","pomps · RTX 5080 · 16 GB VRAM"] },
+    items:["mac mini · 32 GB unified","macbook pro · 24 GB unified","winpc · RTX 5080 · 16 GB VRAM"] },
 ];
 
 let THREE;
@@ -139,7 +139,7 @@ if (THREE) {
   });
 
   // hardware boxes on the bottom slab
-  const hw = [["MINI",-2.2,0x7fd4ff],["MBP",0,0x9dffb0],["POMPS",2.2,0xffcf7a]];
+  const hw = [["MINI",-2.2,0x7fd4ff],["MBP",0,0x9dffb0],["WINPC",2.2,0xffcf7a]];
   hw.forEach(([name,x,color]) => {
     const b = new THREE.Mesh(new THREE.BoxGeometry(1.5,.5,.9),
       new THREE.MeshStandardMaterial({ color, transparent:true, opacity:.75, roughness:.3 }));

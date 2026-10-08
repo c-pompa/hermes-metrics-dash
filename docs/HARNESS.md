@@ -2,7 +2,7 @@
 
 Continuous, config-fingerprinted performance monitoring for the local
 Qwen3.8-27b Hermes model, running on LM Studio on the MBP and streaming into
-the metrics dashboard on the mini (`http://100.73.11.35:8899`, Tailscale).
+the metrics dashboard on the mini (`http://<dashboard-host>:8899`, Tailscale).
 
 ## What it does (one loop, every 5 min by default)
 
@@ -27,7 +27,7 @@ dashboard unreachable, `vm_stat` glitch). A `flock` on
 
 ## Where to look (Task 9 live deployment)
 
-- **Dashboard page:** `http://100.73.11.35:8899/static/harness.html`
+- **Dashboard page:** `http://<dashboard-host>:8899/static/harness.html`
   (Tailscale; the dashboard is loopback-only on the mini — plain LAN is
   blocked). KPIs, tok/s + TTFT charts, per-fingerprint leaderboard (with
   `n` and labels), thermal/swap context.
@@ -77,9 +77,9 @@ launchctl print gui/$(id -u)/ai.hermes.lmharness | grep -E "state|pid"
 # expected: state = running and a pid
 
 # 3. Verify end-to-end on the dashboard side:
-curl -s 'http://100.73.11.35:8899/api/harness/samples?hours=0.5&limit=5' \
+curl -s 'http://<dashboard-host>:8899/api/harness/samples?hours=0.5&limit=5' \
   | python3 -m json.tool | head -30   # fresh ts, non-null tps, host "mbp"
-curl -s http://100.73.11.35:8899/health
+curl -s http://<dashboard-host>:8899/health
 ```
 
 ### The A/B / optimize loop (Task 9)
@@ -88,7 +88,7 @@ Compare two runtime configurations via their fingerprints:
 
 ```bash
 # 1. Baseline — note the current fp (all recent samples share it):
-curl -s 'http://100.73.11.35:8899/api/harness/samples?hours=1' | python3 -m json.tool
+curl -s 'http://<dashboard-host>:8899/api/harness/samples?hours=1' | python3 -m json.tool
 
 # 2. Change ONE lever in LM Studio (context length, KV quant, flash
 #    attention, draft model) — one at a time; the collector picks up the new
@@ -96,10 +96,10 @@ curl -s 'http://100.73.11.35:8899/api/harness/samples?hours=1' | python3 -m json
 
 # 3. Compare: median tok/s + p95 TTFT overall and per prompt class, plus
 #    the delta:
-python3 -m harness.ab <fpA> <fpB> --hours 6 [--base http://100.73.11.35:8899]
+python3 -m harness.ab <fpA> <fpB> --hours 6 [--base http://<dashboard-host>:8899]
 
 # 4. Label the winner for the leaderboard (it keeps the name):
-curl -X POST http://100.73.11.35:8899/api/harness/mark \
+curl -X POST http://<dashboard-host>:8899/api/harness/mark \
   -d '{"fp": "<fp>", "label": "ctx32k-kvq8-fa-on"}'
 ```
 
@@ -115,7 +115,8 @@ medians — that is a model-behavior fact worth its own note, not a bug.
 | Env | Default | Meaning |
 | --- | --- | --- |
 | `HARNESS_INTERVAL` | 300 | seconds between full suites (unparseable values fall back to the default) |
-| `LMSTUDIO_BASE` | — | *not read by the collector yet* — LM Studio base is `http://127.0.0.1:1234` in `harness/lmstudio.py`; the dashboard ingest URL is pinned to Tailscale `http://100.73.11.35:8899/ingest` |
+| `METRICS_DASH_URL` | `http://127.0.0.1:8899` | dashboard base; the collector posts to `<base>/ingest` |
+| `LMSTUDIO_BASE` | — | *not read by the collector yet* — LM Studio base is `http://127.0.0.1:1234` in `harness/lmstudio.py` |
 
 Each interval gets a ±20% jitter so restarts desynchronize. Logs land in
 `~/.hermes/logs/harness-collector.{log,err.log}` (plist config).

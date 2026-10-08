@@ -2,7 +2,11 @@
 # plugin's "Find machines" command does the same over SSH).
 # Usage:
 #   Expand the zip, then:
-#   powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\INSTALL.ps1 -DashUrl http://<dashboard-host>:8899
+param(
+  [Parameter(Mandatory = $true)][string]$DashUrl,
+  [string]$HostLabel = $env:COMPUTERNAME
+)
 $ErrorActionPreference = "Stop"
 $root = Join-Path $env:USERPROFILE "hermes-metrics-dash"
 New-Item -ItemType Directory -Force -Path $root | Out-Null
@@ -10,13 +14,11 @@ Copy-Item -Force "$PSScriptRoot\forwarder.py" $root
 Copy-Item -Force "$PSScriptRoot\benchmark.py" $root
 Copy-Item -Force "$PSScriptRoot\pomps-forwarder.ps1" (Join-Path $root "pomps-forwarder.ps1")
 Set-Location $root
-$env:METRICS_DASH_URL = "http://100.73.11.35:8899"
-$env:METRICS_HOST_LABEL = "Pomps"
 $lms = Join-Path $env:USERPROFILE ".lmstudio\bin\lms.exe"
 if (Test-Path $lms) { $env:LMS_BIN = $lms }
 
 Write-Host "Installing from $root"
-& powershell -NoProfile -ExecutionPolicy Bypass -File .\pomps-forwarder.ps1 -Install -Start
+& powershell -NoProfile -ExecutionPolicy Bypass -File .\pomps-forwarder.ps1 -Install -Start -DashUrl $DashUrl -HostLabel $HostLabel
 Start-Sleep -Seconds 2
 $log = Join-Path $env:USERPROFILE ".hermes\logs\metricsfwd.log"
 $err = Join-Path $env:USERPROFILE ".hermes\logs\metricsfwd.err.log"

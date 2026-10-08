@@ -48,11 +48,11 @@ MOA_MAX_TOKENS = 4096
 SINGLE_MAX_TURNS = 150
 MOA_MAX_TURNS = SINGLE_MAX_TURNS
 
-DEFAULT_MBP_SSH = os.environ.get("ENV_MODE_MBP_SSH", "cpompa-mac@10.88.5.87")
+DEFAULT_MBP_SSH = os.environ.get("ENV_MODE_MBP_SSH", "")
 DEFAULT_MBP_CONFIG = os.environ.get("ENV_MODE_MBP_CONFIG", "~/.hermes/config.yaml")
 DEFAULT_MBP_IDENTITY = os.environ.get(
     "ENV_MODE_MBP_IDENTITY",
-    os.path.expanduser("~/.ssh/homelab_ed25519"),
+    os.path.expanduser("~/.ssh/id_ed25519"),
 )
 DEFAULT_MINI_CONFIG = os.environ.get(
     "ENV_MODE_MINI_CONFIG", os.path.expanduser("~/.hermes/config.yaml")
@@ -392,12 +392,15 @@ def _apply_mode(
         "partial": False,
     }
 
-    if sync_mbp:
+    mbp_ssh = mbp_ssh or DEFAULT_MBP_SSH
+    if sync_mbp and not mbp_ssh:
+        result["hosts"]["mbp"] = {"ok": True, "skipped": "ENV_MODE_MBP_SSH not set"}
+    elif sync_mbp:
         try:
             sync_result = sync_mode_to_mbp(
                 mode,
                 baseline=baseline,
-                mbp_ssh=mbp_ssh or DEFAULT_MBP_SSH,
+                mbp_ssh=mbp_ssh,
                 mbp_config=mbp_config or DEFAULT_MBP_CONFIG,
                 runner=runner,
             )
@@ -430,6 +433,8 @@ def sync_mode_to_mbp(
 ) -> dict:
     """SSH to MBP and run scripts/env_mode_remote_apply.py against its config."""
     run = runner or subprocess.run
+    if not mbp_ssh:
+        raise RuntimeError("no MBP SSH target: set ENV_MODE_MBP_SSH (user@host)")
     if not REMOTE_APPLY_SCRIPT.is_file():
         raise FileNotFoundError(f"missing remote apply script: {REMOTE_APPLY_SCRIPT}")
 
