@@ -363,7 +363,7 @@ _EVENT_STREAM_LIMIT = 500
 
 def _ws_upgrade_authorized(ws):
     """Authorize a WebSocket upgrade by delegating to the dashboard's canonical
-    WS auth gate (``hermes_cli.web_server._ws_auth_ok``) — the same pattern the
+    WS auth gate (``hermes_cli.web_server_chat._ws_auth_ok``) — the same pattern the
     upstream kanban plugin uses. The HTTP routes above sit behind the
     dashboard's session-token middleware, but that middleware does not cover
     WS upgrades, so this endpoint checks the query-string credential
@@ -371,16 +371,16 @@ def _ws_upgrade_authorized(ws):
     assembles it.
 
     Imported lazily so this module still loads in test contexts where the
-    dashboard ``web_server`` module isn't importable (the bare-FastAPI test
+    dashboard ``web_server_chat`` module isn't importable (the bare-FastAPI test
     harness); there we accept so the tail loop stays testable.
     """
     try:
-        from hermes_cli import web_server as _web_server
+        from hermes_cli import web_server_chat as _web_server
     except ImportError:
         # hermes_cli is absent only in the bare-FastAPI test harness. Fail-open
         # is scoped to this metrics stream (it mirrors session-authed REST
         # data, never anything more sensitive) and is logged so a production
-        # miss is not silent. Any OTHER import-time error in web_server now
+        # miss is not silent. Any OTHER import-time error in web_server_chat now
         # propagates (fail-closed) instead of silently opening the upgrade.
         log.warning(
             "metrics WS auth: hermes_cli not importable — accepting upgrade "

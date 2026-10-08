@@ -5,11 +5,14 @@ import importlib.util
 import json
 import os
 import socket
+import sys
 import threading
+import types
 import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_API_PATH = ROOT / "plugin" / "dashboard" / "plugin_api.py"
@@ -17,6 +20,7 @@ PLUGIN_API_PATH = ROOT / "plugin" / "dashboard" / "plugin_api.py"
 try:
     import fastapi
     from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
 
     HAVE_FASTAPI = True
 except ImportError:
@@ -163,6 +167,11 @@ class EventStreamTest(unittest.TestCase):
         # Fast tail ticks keep the streaming tests quick.
         self._poll_s = self.plugin_api._EVENT_STREAM_POLL_S
         self.plugin_api._EVENT_STREAM_POLL_S = 0.05
+        # Accept by default, so a host with hermes_cli installed runs these too.
+        self.gate = types.SimpleNamespace(_ws_auth_ok=lambda ws: True)
+        patcher = mock.patch.dict(sys.modules, {"hermes_cli.web_server_chat": self.gate})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self.plugin_api._EVENT_STREAM_POLL_S = self._poll_s
@@ -204,6 +213,13 @@ class EventStreamTest(unittest.TestCase):
         self.assertFalse(frame["available"])
         self.assertEqual(frame["records"], [])
         self.assertIn("error", frame)
+
+    def test_upgrade_is_refused_when_the_dashboard_gate_says_no(self):
+        self.gate._ws_auth_ok = lambda ws: False
+        with self.assertRaises(WebSocketDisconnect) as cm:
+            with self.client.websocket_connect("/events") as ws:
+                ws.receive_json()
+        self.assertEqual(cm.exception.code, 1008)
 
 
 if __name__ == "__main__":
