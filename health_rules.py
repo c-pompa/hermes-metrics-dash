@@ -21,9 +21,10 @@ LOAD_SETTINGS = {
 }
 COMPACT_DROP_RATIO = 0.85   # next < 85% of prev → compaction
 COMPACT_MIN_TOKENS = 4000   # …and at least this many tokens freed
-# Hermes compression config mirrored for health checks (mini config.yaml +
-# research profile as of 2026-07-25): summarizer model and trigger threshold.
-COMPRESSION_SUMMARIZER = "supergemma4-26b-uncensored-mlx-v2"
+# Hermes compression config mirrored for health checks: the summarizer is the
+# router role in auxiliary.compression.model (its candidates live in the
+# router, read at check time), and the trigger threshold.
+COMPRESSION_ROLE = "hermes/compressor"
 COMPRESSION_THRESHOLD_TOKENS = 40000
 
 # Short human labels per rule id, for the API and the weekly digest.
@@ -239,7 +240,7 @@ def detect_empty_responses(s):
 # Health rules (port of healthFindings()). Each finding carries its evidence
 # in the text so a reader never has to trust a bare verdict.
 
-def compute_findings(records, now, window_hours, beta_enabled=True, beta_widgets=None):
+def compute_findings(records, now, window_hours, beta_enabled=True, beta_widgets=None, router=None):
     """Run R1-R13 over `records` (records-table row dicts) as of `now`
     (epoch seconds) for a window of `window_hours`. Returns a list of
     {"rule", "sev", "text", "action", "beta"} dicts, severity-sorted; when
@@ -251,6 +252,8 @@ def compute_findings(records, now, window_hours, beta_enabled=True, beta_widgets
     honor their own per-widget keep/delete state (widget ids
     guardrail-halt-detector / empty-response-detector) — a missing entry
     means enabled, matching the client-side convention.
+
+    `router` is the model router's /router/status; R1 is skipped without it.
     """
     findings = []
 
@@ -268,12 +271,18 @@ def compute_findings(records, now, window_hours, beta_enabled=True, beta_widgets
         for m in models:
             live_models.setdefault(m)
 
-    # R1 — compression summarizer must be resident, or compactions silently
-    # no-op (the 2026-07-24 outage mode).
-    if live_models and COMPRESSION_SUMMARIZER not in live_models:
-        add("R1", "crit",
-            f"compression summarizer {short_model(COMPRESSION_SUMMARIZER)} is not loaded in the pool",
-            "load it (or repoint agents.compression) — compactions will fail as silent no-ops")
+    # R1 — the compression role must resolve to a loaded model, or compactions
+    # silently no-op (the 2026-07-24 outage mode).
+    if router and not router.get("error"):
+        role = (router.get("roles") or {}).get(COMPRESSION_ROLE)
+        if role is None:
+            add("R1", "crit", f"compression role {COMPRESSION_ROLE} is not defined in the model router",
+                "add it with rolectl — compactions will fail as silent no-ops")
+        elif not any(c.get("live") and c.get("fit") is not False for c in role.get("candidates_detail") or []):
+            add("R1", "crit",
+                f"compression role {COMPRESSION_ROLE} has no loaded model "
+                f"(candidates: {', '.join(short_model(m) for m in role.get('candidates') or []) or 'none'})",
+                "load a candidate or point the role at a loaded model — compactions will fail as silent no-ops")
 
     for sid, s in a["sessions"].items():
         pts = s["points"]

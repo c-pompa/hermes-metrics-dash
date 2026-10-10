@@ -251,9 +251,10 @@ const LOAD_SETTINGS = {
 const COMPACT_DROP_RATIO = 0.85;   // next < 85% of prev → compaction
 const COMPACT_MIN_TOKENS = 4000;   // …and at least this many tokens freed
 const REFRESH_MS = 30000;
-// Hermes compression config mirrored for health checks (mini config.yaml +
-// research profile as of 2026-07-25): summarizer model and trigger threshold.
-const COMPRESSION_SUMMARIZER = "supergemma4-26b-uncensored-mlx-v2";
+// Hermes compression config mirrored for health checks: the summarizer is the
+// router role in auxiliary.compression.model (its candidates live in the
+// router, read at check time), and the trigger threshold.
+const COMPRESSION_ROLE = "hermes/compressor";
 const COMPRESSION_THRESHOLD_TOKENS = 40000;
 // Hover descriptions per rule id — shown as tooltips on the findings rows
 // (live list + Health Trends). Rule ids mirror health_rules.py RULE_LABELS
@@ -280,6 +281,7 @@ let records = [];
 let sessionNames = {};   // id -> title (from /api/session-names; cron titles carry the job name)
 let betaWidgets = {};    // /api/beta-widgets — lifecycle state for experimental rules
 let findingsHistory = null; // /api/findings?days=7 — null until history is available
+let routerStatus = null; // /api/router-status — null until the router answers; R1 waits for it
 let lastSessions = null; // sessions map from the latest analyse(), for event drill-downs
 let lastEvents = [];     // events table rows, for click-to-expand
 
@@ -318,11 +320,12 @@ function hideTip() { tooltip.style.display = "none"; }
 
 // ---------------------------------------------------------------- data
 async function fetchData() {
-  const [recRes, nameRes, betaRes, findRes] = await Promise.all([
+  const [recRes, nameRes, betaRes, findRes, routerRes] = await Promise.all([
     fetch(`/api/recent?hours=${hours}&limit=20000`),
     fetch("/api/session-names").catch(() => null),
     fetch("/api/beta-widgets").catch(() => null),
     fetch("/api/findings?days=7").catch(() => null),
+    fetch("/api/router-status").catch(() => null),
   ]);
   const body = await recRes.json();
   records = (body.records || []).slice().sort((a, b) => a.ts - b.ts);
@@ -334,6 +337,9 @@ async function fetchData() {
   }
   if (findRes && findRes.ok) {
     try { findingsHistory = await findRes.json(); } catch (e) { /* keep previous */ }
+  }
+  if (routerRes && routerRes.ok) {
+    try { routerStatus = await routerRes.json(); } catch (e) { /* keep previous */ }
   }
   render();
 }
@@ -433,10 +439,15 @@ function healthFindings(A, now) {
   const F = [];
   const liveModels = new Set([...A.live.values()].flat());
 
-  // R1 — compression summarizer must be resident, or compactions silently no-op
-  // (the 2026-07-24 outage mode).
-  if (liveModels.size && !liveModels.has(COMPRESSION_SUMMARIZER)) {
-    F.push({ rule: "R1", sev: "crit", text: `compression summarizer ${shortModel(COMPRESSION_SUMMARIZER)} is not loaded in the pool`, action: "load it (or repoint agents.compression) — compactions will fail as silent no-ops" });
+  // R1 — the compression role must resolve to a loaded model, or compactions
+  // silently no-op (the 2026-07-24 outage mode).
+  if (routerStatus && !routerStatus.error) {
+    const role = (routerStatus.roles || {})[COMPRESSION_ROLE];
+    if (!role) {
+      F.push({ rule: "R1", sev: "crit", text: `compression role ${COMPRESSION_ROLE} is not defined in the model router`, action: "add it with rolectl — compactions will fail as silent no-ops" });
+    } else if (!(role.candidates_detail || []).some(c => c.live && c.fit !== false)) {
+      F.push({ rule: "R1", sev: "crit", text: `compression role ${COMPRESSION_ROLE} has no loaded model (candidates: ${(role.candidates || []).map(shortModel).join(", ") || "none"})`, action: "load a candidate or point the role at a loaded model — compactions will fail as silent no-ops" });
+    }
   }
 
   // R2 — sessions past the compression threshold with no compaction yet.
