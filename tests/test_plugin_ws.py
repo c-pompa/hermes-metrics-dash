@@ -169,7 +169,9 @@ class EventStreamTest(unittest.TestCase):
         self.plugin_api._EVENT_STREAM_POLL_S = 0.05
         # Accept by default, so a host with hermes_cli installed runs these too.
         self.gate = types.SimpleNamespace(_ws_auth_ok=lambda ws: True)
-        patcher = mock.patch.dict(sys.modules, {"hermes_cli.web_server_chat": self.gate})
+        # The parent package too: CI has no hermes_cli, and the gate imports it with from-import.
+        patcher = mock.patch.dict(sys.modules, {"hermes_cli": types.SimpleNamespace(web_server_chat=self.gate),
+                                                "hermes_cli.web_server_chat": self.gate})
         patcher.start()
         self.addCleanup(patcher.stop)
 
