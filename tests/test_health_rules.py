@@ -17,7 +17,7 @@ import health_rules
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = 1_800_000_000.0  # fixed "now" for the rule unit tests
-GEMMA = health_rules.COMPRESSION_SUMMARIZER  # ctx 64000, parallel 1
+GEMMA = "supergemma4-26b-uncensored-mlx-v2"  # ctx 64000, parallel 1
 QWEN = "qwen3.6-35b-a3b-uncensored-genesis-hermes-v5"  # ctx 103424, parallel 2
 
 
@@ -73,17 +73,24 @@ class HealthRuleTests(unittest.TestCase):
         self.assertEqual(findings[0]["sev"], "ok")
         self.assertIn("all health checks passing", findings[0]["text"])
 
-    def test_r1_summarizer_not_resident_is_crit(self):
-        records = [pool_status(NOW - 30, QWEN)]
-        findings = health_rules.compute_findings(records, NOW, 1)
-        r1 = by_rule(findings, "R1")
+    def test_r1_compression_role_without_a_loaded_candidate_is_crit(self):
+        router = {"roles": {"hermes/compressor": {"candidates": [QWEN, GEMMA], "candidates_detail": [
+            {"id": QWEN, "live": False, "fit": True}, {"id": GEMMA, "live": True, "fit": False}]}}}
+        r1 = by_rule(health_rules.compute_findings([], NOW, 1, router=router), "R1")
         self.assertEqual(len(r1), 1)
         self.assertEqual(r1[0]["sev"], "crit")
-        self.assertIn("supergemma4-26b is not loaded", r1[0]["text"])
+        self.assertIn("hermes/compressor has no loaded model (candidates: q35-genesis-hermes-v5, supergemma4-26b)",
+                      r1[0]["text"])
 
-    def test_r1_quiet_when_summarizer_loaded(self):
-        records = [pool_status(NOW - 30, GEMMA)]
-        self.assertEqual(by_rule(health_rules.compute_findings(records, NOW, 1), "R1"), [])
+    def test_r1_compression_role_missing_from_the_router_is_crit(self):
+        r1 = by_rule(health_rules.compute_findings([], NOW, 1, router={"roles": {}}), "R1")
+        self.assertIn("hermes/compressor is not defined", r1[0]["text"])
+
+    def test_r1_quiet_when_a_candidate_is_loaded_or_the_router_is_unknown(self):
+        router = {"roles": {"hermes/compressor": {"candidates": [QWEN], "candidates_detail": [
+            {"id": QWEN, "live": True, "fit": True}]}}}
+        for r in (router, None, {"error": "connection refused"}):
+            self.assertEqual(by_rule(health_rules.compute_findings([], NOW, 1, router=r), "R1"), [])
 
     def test_r2_warn_and_crit_by_pool_fraction(self):
         # unknown model (no ctx) -> plain warn
@@ -314,11 +321,11 @@ class HealthRuleTests(unittest.TestCase):
 
     def test_findings_sorted_crit_first(self):
         records = [
-            pool_status(NOW - 30, QWEN),                       # R1 crit
+            pool_status(NOW - 30, QWEN),
             {"kind": "host_stats", "ts": NOW - 10, "host": "mini",
              "mem_used_gb": 15.0, "mem_total_gb": 16, "cpu_load": 2.0},  # R7 warn
         ]
-        findings = health_rules.compute_findings(records, NOW, 1)
+        findings = health_rules.compute_findings(records, NOW, 1, router={"roles": {}})  # R1 crit
         self.assertEqual([f["rule"] for f in findings], ["R1", "R7"])
 
 

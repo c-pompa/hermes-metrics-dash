@@ -1855,7 +1855,8 @@ def run_health_snapshot(store: "Store", now: float = None) -> int:
     findings = health_rules.compute_findings(
         records, now, HEALTH_SNAPSHOT_WINDOW_H,
         beta_enabled=widget.get("status") != "deleted",
-        beta_widgets=widgets)
+        beta_widgets=widgets,
+        router=fetch_router_status())
     rows = [dict(f, ts=now, window_hours=HEALTH_SNAPSHOT_WINDOW_H) for f in findings]
     return store.insert_health_findings(rows)
 
