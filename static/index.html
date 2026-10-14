@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hermes LLM Metrics</title>
+<title>LLM Dashboard</title>
 <style>
 :root {
-  --surface-1: #ffffff; --page: #f7f7f4;
+  --surface-1: #ffffff; --page: #f4f4f0;
   --ink-1: #1c1c1a; --ink-2: #52514e; --ink-3: #82806f;
   --grid: #efeee8; --axis: #b5b3a6; --ring: #e7e6e0;
   --good: #006300; --critical: #e05c5c; --warn: #8a6300;
@@ -14,7 +14,7 @@
   --s5: #7a6d00; --s6: #e34948; --s7: #e87ba4; --s8: #eb6834;
   --other: #898781;
   --fs-xs: 10.5px; --fs-sm: 11.5px; --fs-md: 12.5px; --fs-lg: 14px;
-  --radius: 12px;
+  --radius: 3px;
   --card-shadow: 0 1px 2px rgba(0,0,0,.03);
   /* Stacking order — every tooltip layer sits above the sticky controls bar. */
   --z-table-head: 2;
@@ -25,18 +25,20 @@
 }
 /* Theme override: explicit dark always wins; "auto" (or no attribute) follows the OS below. */
 html[data-theme="dark"] {
-  --surface-1: #1d1d1a; --page: #141412;
+  color-scheme: dark;
+  --surface-1: #22221f; --page: #1a1a18;
   --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
-  --grid: #262622; --axis: #5c5a50; --ring: #2c2c27;
+  --grid: #2d2d29; --axis: #5f5d53; --ring: #373732;
   --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
   --s1: #7b9bf5; --s2: #2dd4c3; --s3: #f5b567; --s4: #008300;
   --s5: #d6c53a; --s6: #e66767; --s7: #d55181; --s8: #d95926;
 }
 @media (prefers-color-scheme: dark) {
   html[data-theme="auto"] {
-    --surface-1: #1d1d1a; --page: #141412;
+    color-scheme: dark;
+    --surface-1: #22221f; --page: #1a1a18;
     --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
-    --grid: #262622; --axis: #5c5a50; --ring: #2c2c27;
+    --grid: #2d2d29; --axis: #5f5d53; --ring: #373732;
     --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
     --s1: #7b9bf5; --s2: #2dd4c3; --s3: #f5b567; --s4: #008300;
     --s5: #d6c53a; --s6: #e66767; --s7: #d55181; --s8: #d95926;
@@ -51,6 +53,7 @@ html[data-theme="dark"] {
 @font-face { font-family: "Collapse"; src: url("/static/hermes-Collapse-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
 @font-face { font-family: "Mondwest"; src: url("/static/hermes-Mondwest-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 html[data-theme="hermes"] {
+  color-scheme: dark;
   --surface-1: #06282a; --page: #041c1c;
   --ink-1: #ffffff; --ink-2: rgba(255,230,203,.9); --ink-3: rgba(255,230,203,.55);
   --grid: rgba(255,230,203,.12); --axis: rgba(255,230,203,.45); --ring: rgba(255,230,203,.16);
@@ -128,52 +131,29 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 #custrange.show { display: inline-flex; }
 #custerror { color: var(--critical); flex-basis: 100%; font-size: var(--fs-sm); }
 #custerror:empty { display: none; }
-.envmode-badge {
-  font-size: var(--fs-sm); color: var(--ink-2); padding: 4px 9px;
-  border: 1px solid var(--ring); border-radius: 8px; background: var(--surface-1);
-}
-.envmode-badge strong { color: var(--ink-1); font-weight: 600; }
-#envmodesel button.on {
-  background: color-mix(in srgb, var(--s1) 12%, var(--surface-1));
-  color: var(--ink-1); font-weight: 600;
-}
-#envmode-dialog, #bmmark-dialog {
-  border: 1px solid var(--ring); border-radius: 12px; padding: 0;
+#bmmark-dialog {
+  border: 1px solid var(--ring); border-radius: 3px; padding: 0;
   background: var(--surface-1); color: var(--ink-1); max-width: min(560px, 94vw);
   box-shadow: 0 12px 40px rgba(0,0,0,.22);
 }
-#envmode-dialog::backdrop, #bmmark-dialog::backdrop { background: rgba(0,0,0,.35); }
-#envmode-dialog .dlg-body, #bmmark-dialog .dlg-body { padding: 16px 18px 18px; }
-#envmode-dialog h2, #bmmark-dialog h2 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
-#envmode-dialog .dlg-lead, #bmmark-dialog .dlg-lead { font-size: var(--fs-md); color: var(--ink-2); margin-bottom: 12px; }
-#envmode-diff {
-  list-style: none; padding: 0; margin: 0 0 14px; max-height: 220px; overflow: auto;
-  border: 1px solid var(--ring); border-radius: 8px; font-size: var(--fs-sm);
-}
-#envmode-diff li {
-  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--grid);
-  font-variant-numeric: tabular-nums;
-}
-#envmode-diff li:last-child { border-bottom: 0; }
-#envmode-diff .path { color: var(--ink-1); font-weight: 600; word-break: break-all; }
-#envmode-diff .from { color: var(--ink-3); word-break: break-all; }
-#envmode-diff .to { color: var(--good); word-break: break-all; }
-#envmode-diff .empty { padding: 12px; color: var(--ink-3); }
-#envmode-confirm, #bmmark-label {
+#bmmark-dialog::backdrop { background: rgba(0,0,0,.35); }
+#bmmark-dialog .dlg-body { padding: 16px 18px 18px; }
+#bmmark-dialog h2 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
+#bmmark-dialog .dlg-lead { font-size: var(--fs-md); color: var(--ink-2); margin-bottom: 12px; }
+#bmmark-label {
   width: 100%; background: var(--page); color: var(--ink-1); border: 1px solid var(--ring);
   border-radius: 8px; padding: 7px 10px; font: inherit; font-size: var(--fs-md); margin-top: 6px;
 }
-#envmode-dialog .dlg-actions, #bmmark-dialog .dlg-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
-#envmode-dialog .dlg-actions button, #bmmark-dialog .dlg-actions button {
+#bmmark-dialog .dlg-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+#bmmark-dialog .dlg-actions button {
   border: 1px solid var(--ring); background: var(--page); color: var(--ink-1);
   border-radius: 8px; padding: 6px 12px; font: inherit; font-size: var(--fs-md); cursor: pointer;
 }
-#envmode-dialog .dlg-actions #envmode-apply, #bmmark-dialog .dlg-actions #bmmark-confirm {
+#bmmark-dialog .dlg-actions #bmmark-confirm {
   background: var(--ink-1); color: var(--surface-1); border-color: var(--ink-1); font-weight: 600;
 }
-#envmode-dialog .dlg-actions #envmode-apply:disabled, #bmmark-dialog .dlg-actions #bmmark-confirm:disabled { opacity: .4; cursor: default; }
-#envmode-error, #bmmark-error { color: var(--critical); font-size: var(--fs-sm); margin-top: 10px; min-height: 1.2em; }
+#bmmark-dialog .dlg-actions #bmmark-confirm:disabled { opacity: .4; cursor: default; }
+#bmmark-error { color: var(--critical); font-size: var(--fs-sm); margin-top: 10px; min-height: 1.2em; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .tiles.secondary { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
 .tile { background: var(--surface-1); border: 1px solid var(--ring); border-radius: var(--radius); padding: 12px 14px 8px; box-shadow: var(--card-shadow); }
@@ -186,6 +166,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .card h2 { font-size: var(--fs-md); font-weight: 600; color: var(--ink-2); margin-bottom: 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cols { display: grid; grid-template-columns: minmax(380px, 5fr) minmax(420px, 7fr); gap: 14px; align-items: start; }
 .cols > * { min-width: 0; max-width: 100%; }
+details.card { display: block; }
+details.card > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 10px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::before { content: "▸"; font-size: var(--fs-xs); color: var(--ink-3); transition: transform .15s ease; }
+details.card[open] > summary::before { transform: rotate(90deg); }
+details.card > summary h2 { flex: 1; margin-bottom: 0; }
+details.card[open] > summary { margin-bottom: 8px; }
 @media (max-width: 1050px) { .cols { grid-template-columns: minmax(0, 1fr); } }
 .section-title { margin: 18px 0 8px; font-size: var(--fs-xs); color: var(--ink-3); letter-spacing: .08em; text-transform: uppercase; }
 .diagnostic {
@@ -194,7 +181,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 }
 .diagnostic > summary { cursor: pointer; padding: 11px 14px; font-weight: 600; color: var(--ink-2); display: flex; align-items: baseline; }
 .diagnostic > summary .diagsum { margin-left: auto; font-weight: 400; font-size: var(--fs-xs); color: var(--ink-3); border: 1px solid var(--ring); border-radius: 999px; padding: 1px 8px; }
+.diagnostic > summary .diagwhy { font-weight: 400; font-size: var(--fs-xs); color: var(--ink-3); text-transform: none; letter-spacing: 0; }
 .diagnostic > summary .diagsum.has-data { color: var(--s2); border-color: color-mix(in srgb, var(--s2) 40%, var(--ring)); }
+.diagnostic > summary .diagsum.warn { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 40%, var(--ring)); }
 .diagnostic > .diagnostic-body { padding: 2px 14px 14px; }
 .diagnostic .card { border: 0; padding: 0; margin: 0; border-radius: 0; }
 #legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--ink-2); font-weight: 400; }
@@ -209,11 +198,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 #poolnow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: var(--fs-sm); color: var(--ink-3); }
 #poolnow .pool-now { font-weight: 600; color: var(--ink-2); }
 #poolnow .pool-dev { color: var(--ink-3); }
+.pool-changes { margin-top: 8px; font-size: var(--fs-xs); color: var(--ink-3); display: flex; gap: 10px; flex-wrap: wrap; flex-basis: 100%; }
+.pool-changes .up { color: var(--s2); }
+.pool-changes .down { color: var(--critical); }
 #chartwrap, #volwrap, #cpuwrap, #memwrap, #ctxwrap, #effwrap, #kvwrap { position: relative; }
 #chart { width: 100%; height: 260px; display: block; }
 .tipbox {
   position: absolute; pointer-events: none; display: none; z-index: var(--z-chart-tip);
-  background: var(--surface-1); border: 1px solid var(--ring); border-radius: 8px;
+  background: var(--surface-1); border: 1px solid var(--ring); border-radius: 3px;
   box-shadow: 0 4px 14px rgba(0,0,0,.18); padding: 8px 10px; font-size: var(--fs-sm); min-width: 170px;
 }
 .tipbox .t-model { font-weight: 600; margin-bottom: 3px; }
@@ -257,7 +249,7 @@ button.chip { font-family: inherit; line-height: inherit; }
 .convo.focused { box-shadow: 0 0 0 1px var(--s1) inset; }
 .vname[data-model] { cursor: pointer; }
 .msw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: baseline; }
-.convo { border: 1px solid var(--ring); border-radius: 9px; padding: 9px 11px; margin-bottom: 9px; }
+.convo { border: 1px solid var(--ring); border-radius: 3px; padding: 9px 11px; margin-bottom: 9px; }
 .convo-controls { display: flex; gap: 8px; align-items: baseline; }
 .convo .head {
   display: flex; flex: 1; gap: 8px; align-items: baseline; flex-wrap: wrap; cursor: pointer;
@@ -268,7 +260,7 @@ button.chip { font-family: inherit; line-height: inherit; }
 .convo table { margin-top: 7px; }
 .convo .sub-sess td:first-child { padding-left: 22px; }
 .empty { color: var(--ink-3); padding: 18px 6px; text-align: center; font-size: var(--fs-md); }
-.wturn { border: 1px solid var(--ring); border-radius: 9px; padding: 8px 11px; margin-bottom: 9px; }
+.wturn { border: 1px solid var(--ring); border-radius: 3px; padding: 8px 11px; margin-bottom: 9px; }
 .whead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--ink-3); margin-bottom: 4px; }
 .whead b { color: var(--ink-1); font-weight: 600; }
 .wrow { display: grid; grid-template-columns: minmax(120px, 240px) 1fr minmax(120px, auto); gap: 10px; align-items: center; padding: 2px 0; }
@@ -291,12 +283,17 @@ button.vname {
 .vdot { position: absolute; top: 3px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--surface-1); transform: translateX(-5px); }
 .vstats { font-size: var(--fs-sm); color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .vstats b { color: var(--ink-1); font-weight: 600; }
+.vstats .drift { color: var(--critical); font-weight: 600; }
+.vstats .drift.better { color: var(--s2); }
 .scroll-x { width: 100%; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch; }
 .scroll-x table { min-width: 720px; }
-#feedwrap { max-height: 560px; overflow-y: auto; }
+#feedwrap { max-height: 360px; overflow-y: auto; }
 #convos { max-height: 560px; overflow-y: auto; }
 .feed-meta { color: var(--ink-3); font-size: var(--fs-sm); font-weight: 400; }
 .error-list { max-height: 300px; overflow: auto; }
+/* Thin, theme-colored scrollbars; inner lists reserve a gutter so the bar never sits on content. */
+* { scrollbar-width: thin; scrollbar-color: var(--axis) transparent; }
+#feedwrap, #convos, .error-list { scrollbar-gutter: stable; padding-right: 6px; }
 .error-item { padding: 8px 0; border-bottom: 1px solid var(--grid); }
 .error-item:last-child { border-bottom: 0; }
 .error-item .message { color: var(--critical); margin-top: 2px; overflow-wrap: anywhere; }
@@ -309,21 +306,16 @@ kbd {
   border-radius: 4px; padding: 0 4px;
 }
 .kbd-hint { font-size: var(--fs-xs); color: var(--ink-3); white-space: nowrap; }
-/* R6: env-mode badge in the page header */
-.envbadge {
-  font-size: var(--fs-sm); color: var(--ink-2); border: 1px solid var(--ring);
-  background: var(--surface-1); border-radius: 999px; padding: 3px 10px; white-space: nowrap;
-}
-.envbadge b { color: var(--s4); font-weight: 600; }
 
 /* N15: health banner (one dismissible banner for stale hosts) */
 .healthbanner {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   background: color-mix(in srgb, var(--warn) 10%, var(--surface-1));
   border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--ring));
-  border-radius: 10px; padding: 8px 12px; font-size: var(--fs-md); color: var(--ink-2);
+  border-radius: 3px; padding: 8px 12px; font-size: var(--fs-md); color: var(--ink-2);
   margin-bottom: 10px;
 }
+.healthbanner[hidden] { display: none; }
 .healthbanner b { color: var(--ink-1); }
 .healthbanner .dismiss {
   margin-left: auto; border: 0; background: none; color: var(--ink-3);
@@ -344,12 +336,6 @@ kbd {
 .bar i { display: block; height: 100%; background: var(--s1); }
 .models { display: flex; flex-wrap: wrap; gap: 4px; }
 .models .chip .dev { color: var(--s1); }
-
-/* model stats strip under the speed chart (N2/N3/N12/N13) */
-.modelstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin-top: 8px; }
-.modelstat { border: 1px solid var(--ring); border-radius: 8px; padding: 6px 10px; font-size: var(--fs-sm); color: var(--ink-2); }
-.modelstat .m { color: var(--ink-1); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-xs); }
-.modelstat .lat { color: var(--ink-3); }
 
 /* feed additions: R5 device pill, N12 trunc marker, N6 error groups, N5/N7 controls */
 .chip.cloud { color: var(--s5); border-style: dashed; }
@@ -383,8 +369,6 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 #volchart .volbin { transition: opacity .12s; }
 #volchart.has-hover .volbin { opacity: .3; }
 #volchart.has-hover .volbin.hover { opacity: 1; }
-.latplot { margin-top: 4px; }
-.latplot svg { display: block; width: 100%; height: 12px; }
 .fleetspark { width: 100%; height: 30px; display: block; margin: 4px 0 6px; cursor: crosshair; }
 
 /* ops-sections pass (P3–P6): host resources rows, convo + MoA sparklines,
@@ -447,6 +431,11 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   .vstats { text-align: left; white-space: normal; }
   .convo-controls { align-items: stretch; }
 }
+/* Theme switch (filters.js wireThemeToggle): the new theme fades in over the
+   old one, slow at first then accelerating, like a dimmer being turned. */
+::view-transition-old(root) { animation: none; }
+::view-transition-new(root) { animation: theme-dim 1.1s cubic-bezier(.7, 0, .84, .25) both; }
+@keyframes theme-dim { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .01ms !important; animation-iteration-count: 1 !important;
@@ -459,58 +448,65 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 <link rel="stylesheet" href="/static/icons.css">
 </head>
 <body>
-<nav class="topnav" id="topnav" aria-label="Primary">
-  <a href="#/" data-nav="overview" class="on">Overview</a>
-  <a href="#/benchmark" data-nav="benchmark">Benchmark</a>
-  <a href="/static/compression.html">Compression &amp; Memory</a>
-  <a href="#/events" data-nav="events">Events</a>
-  <!-- Hermes core web UI (loopback :9119 — on the mini directly, on the MBP via
-       hermes-tunnel.sh). Errors = api error store; Usage = per-model token
-       analytics (/api/analytics/models). Core owns these since 2026-08-02, so
-       the dashboard links out instead of duplicating them. -->
-  <a href="http://localhost:9119/errors" target="_blank" rel="noopener">Errors ↗</a>
-  <a href="http://localhost:9119/models" target="_blank" rel="noopener">Usage ↗</a>
-</nav>
 <section id="page-overview">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-grid" viewBox="0 0 16 16"><path d="M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 16 16"><path d="M2.5 2.5h11v4.5h-11zM2.5 9h11v4.5h-11zM5 4.75h1M5 11.25h1"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 16 16"><path d="M1.5 8.5h3l2-5 3 9 2-4h3"/></symbol>
+  <symbol id="i-route" viewBox="0 0 16 16"><path d="M3 2.5v11M3 8h4.5l3-4.5H13M7.5 8l3 4.5H13"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 16 16"><path d="M4 4h8v8H4zM6.5 1.5V4M9.5 1.5V4M6.5 12v2.5M9.5 12v2.5M1.5 6.5H4M1.5 9.5H4M12 6.5h2.5M12 9.5h2.5"/></symbol>
+  <symbol id="i-bars" viewBox="0 0 16 16"><path d="M2.5 13.5V8M6.5 13.5V3M10.5 13.5V6M14 13.5H1.5"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 16 16"><path d="M2.5 2.5h11v8h-6l-3 3v-3h-2z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h1M2.5 8h1M2.5 12h1"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 16 16"><path d="M2 5l6-3 6 3-6 3zM2 8.5l6 3 6-3M2 12l6 3 6-3"/></symbol>
+  <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2v8.5M4.5 7L8 10.5 11.5 7M2.5 13.5h11"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><path d="M8 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5L7 9M11.5 9.5v4h-9v-9h4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1.5 1.5h-11zM6.5 14.5h3"/></symbol>
+</svg>
 <div id="healthbanner" class="healthbanner" hidden></div>
 <div class="ws-layout">
   <aside class="ws-rail" id="wsrail">
-    <div class="ws-brand"><span class="ws-lg" aria-hidden="true"></span><h1>Hermes LLM Ops</h1><span id="envbadge" class="envbadge">env: <b id="envbadge-mode">…</b></span></div>
+    <div class="ws-brand"><span class="ws-lg" aria-hidden="true"></span><h1>LLM Dashboard</h1></div>
     <nav class="ws-nav" aria-label="Sections">
       <div class="ws-rg"><h6>Monitor</h6>
-        <a class="on" data-cat="overview" href="#/" title="KPIs, main chart, fleet health and live feed at a glance">▦ <span>Overview</span></a>
-        <a data-cat="fleet" href="#/" title="Host resources over time and the live model pool">▣ <span>Fleet</span></a>
-        <a data-cat="live" href="#/" title="MoA turn waterfall and per-model variance">↯ <span>Live ops</span></a>
+        <a class="on" data-cat="overview" href="#/" title="KPIs, main chart, fleet health and live feed at a glance"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg><span>Overview</span></a>
+        <a data-cat="fleet" href="#/" title="Host resources over time and the live model pool"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg><span>Fleet</span></a>
+        <a data-cat="live" href="#/" title="MoA turn waterfall and per-model variance"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg><span>Live ops</span></a>
       </div>
       <div class="ws-rg"><h6>Models</h6>
-        <a data-cat="routing" href="#/" title="Presence-aware role routing from the router service">⑂ <span>Routing &amp; roles</span></a>
-        <a data-cat="memory" href="#/" title="Context growth, KV pool pressure and request efficiency">◫ <span>Memory &amp; KV</span></a>
-        <a href="#/benchmark" title="Infra benchmark runs">▤ <span>Benchmark</span></a>
+        <a data-cat="routing" href="#/" title="Presence-aware role routing from the router service"><svg class="i" aria-hidden="true"><use href="#i-route"/></svg><span>Routing &amp; roles</span></a>
+        <a data-cat="memory" href="#/" title="Context growth, KV pool pressure and request efficiency"><svg class="i" aria-hidden="true"><use href="#i-chip"/></svg><span>Memory &amp; KV</span></a>
+        <a data-page="benchmark" href="#/benchmark" title="Infra benchmark runs"><svg class="i" aria-hidden="true"><use href="#i-bars"/></svg><span>Benchmark</span></a>
       </div>
-      <div class="ws-rg"><h6>History</h6>
-        <a data-cat="conv" href="#/" title="Conversations in the selected range"><span class="ico ico-convos" aria-hidden="true"></span> <span>Convos</span></a>
-        <a href="#/events" title="Live event topology">≣ <span>Events</span></a>
-        <a href="/static/compression.html" title="Compression &amp; memory deep-dive">◷ <span>Compression</span></a>
-        <a href="/static/demo-widget-lab.html" title="Widget Lab carry-over demos for this plugin">◎ <span>Widget lab</span></a>
-        <a href="/static/demo-usable.html" title="Usable Widget Lab set for plugin + full dashboard">◉ <span>Usable widgets</span></a>
-        <a href="/static/demo-runs.html#/range=6h" title="runs-v1 lab: live request volume vs errors">▧ <span>runs-v1 lab</span></a>
-        <a href="/static/demo-context.html#/range=6h" title="context-v1 lab: step-line growth + session gauge">◎ <span>context-v1 lab</span></a>
-        <a href="/static/demo-memory.html#/range=6h" title="memory-v1 lab: KV pool occupancy + efficiency scatter">▣ <span>memory-v1 lab</span></a>
-        <a href="/static/demo-speed.html#/range=6h" title="speed-v1 lab: tok/s isolation hover">⌁ <span>speed-v1 lab</span></a>
-        <a href="/static/demo-router.html#/range=6h" title="router-v1 lab: live role router lanes">⑂ <span>router-v1 lab</span></a>
+      <div class="ws-rg"><h6>Data</h6>
+        <a data-cat="conv" href="#/" title="Conversations in the selected range"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg><span>Convos</span></a>
+        <a data-page="events" href="#/events" title="Live event topology"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg><span>Events</span></a>
+        <a data-page="compression" href="#/compression" title="Compression &amp; memory deep-dive"><svg class="i" aria-hidden="true"><use href="#i-stack"/></svg><span>Compression</span></a>
+      </div>
+      <!-- Hermes core web UI (loopback :9119 — on the mini directly, on the MBP via
+           hermes-tunnel.sh). Core owns errors and per-model usage, so the
+           dashboard links out instead of duplicating them. -->
+      <div class="ws-rg"><h6>Hermes core</h6>
+        <a href="http://localhost:9119/" target="_blank" rel="noopener" title="Official Hermes dashboard (opens in a new tab)"><svg class="i" aria-hidden="true"><use href="#i-ext"/></svg><span>Hermes dashboard</span></a>
+        <a href="http://localhost:9119/errors" target="_blank" rel="noopener" title="Hermes API error store (opens in a new tab)"><svg class="i" aria-hidden="true"><use href="#i-ext"/></svg><span>Errors</span></a>
+        <a href="http://localhost:9119/models" target="_blank" rel="noopener" title="Per-model token usage (opens in a new tab)"><svg class="i" aria-hidden="true"><use href="#i-ext"/></svg><span>Usage</span></a>
+      </div>
+      <div class="ws-rg"><h6>History <button type="button" id="wshistclear">clear</button></h6>
+        <ul class="ws-hist" id="wshist" aria-label="Recently viewed pages"></ul>
       </div>
     </nav>
     <div class="ws-foot">
       <footer id="opsfooter" aria-label="About this deployment"></footer>
-      <a class="ws-classic" href="/static/classic.html" title="The previous stacked layout, frozen as-is">Classic view ›</a>
     </div>
   </aside>
   <div class="ws-main">
     <div class="ws-topbar">
       <button type="button" id="wsham" aria-label="Open navigation"><span class="ico ico-menu" aria-hidden="true"></span></button>
       <span class="ws-crumb" id="wscrumb">Overview</span>
+      <span class="ws-live"><span id="conn" role="status" aria-live="polite" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="connlabel">connecting…</span></span><button id="retryload" type="button" hidden>retry history</button></span>
       <span class="spacer"></span>
-      <span class="seg" id="rangesel" role="group" aria-label="Time range">
+      <span class="seg collapsed" id="rangesel" role="group" aria-label="Time range">
       <button type="button" data-h="1" aria-pressed="false">1h</button><button type="button" data-h="6" class="on" aria-pressed="true">6h</button><button type="button" data-h="12" aria-pressed="false">12h</button>
       <button type="button" data-h="24" aria-pressed="false">24h</button><button type="button" data-day="0" aria-pressed="false">today</button><button type="button" data-day="1" aria-pressed="false">yesterday</button>
       <button type="button" data-h="168" aria-pressed="false">7d</button><button type="button" data-h="custom" id="custbtn" aria-pressed="false" aria-expanded="false" aria-controls="custrange">custom</button>
@@ -523,7 +519,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     </span>
       <input id="searchfilter" type="search" placeholder="model, session, error, host">
       <div class="ws-popwrap" id="wsfilterwrap">
-        <button type="button" class="chip" id="wsfilterbtn" aria-expanded="false" aria-controls="wsfilterpop" title="Host / event filters, errors-only, env mode">Filters ▾</button>
+        <button type="button" class="chip" id="wsfilterbtn" aria-expanded="false" aria-controls="wsfilterpop" title="Host / event filters, errors-only">Filters ▾</button>
         <div class="ws-popover" id="wsfilterpop">
           <label class="control"><span>Host</span><select id="hostsel"><option value="">all hosts</option></select></label>
           <label class="control"><span>Event</span><select id="kindfilter">
@@ -532,44 +528,33 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
       <option value="subagent_stop">subagent</option><option value="host_stats">host stats</option><option value="pool_status">pool status</option>
     </select></label>
           <label class="control toggle"><input id="errorsonly" type="checkbox"> errors only</label>
-          <div class="ws-poplab">Env mode</div>
-          <span class="seg" id="envmodesel" role="group" aria-label="Hermes environment mode">
-      <button type="button" data-mode="optimized-moa" aria-pressed="false">Optimized MoA</button>
-      <button type="button" data-mode="single-model" aria-pressed="false">Single-model</button>
-      <button type="button" data-mode="restore-current" aria-pressed="false">Restore current</button>
-    </span>
-          <span id="envmode-badge" class="envmode-badge" role="status" aria-live="polite">mode: <strong id="envmode-active">…</strong></span>
         </div>
       </div>
-      <span class="seg" id="themesel" role="group" aria-label="Color theme">
+      <button type="button" class="chip ws-actbtn" id="wsact" title="Notifications" aria-label="Notifications"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg></button>
+      <div class="ws-popwrap" id="wssetwrap">
+        <button type="button" class="chip" id="wssetbtn" aria-expanded="false" aria-controls="wssetpop" aria-label="Display settings" title="Theme and shortcuts"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></button>
+        <div class="ws-popover" id="wssetpop">
+          <div class="ws-poplabel">Theme</div>
+          <span class="seg" id="themesel" role="group" aria-label="Color theme">
       <button type="button" data-theme="light" aria-pressed="false">Light</button>
       <button type="button" data-theme="dark" aria-pressed="false">Dark</button>
       <button type="button" data-theme="hermes" aria-pressed="false">Hermes</button>
       <button type="button" data-theme="auto" class="on" aria-pressed="true">Auto</button>
     </span>
+          <div class="ws-poplabel">Shortcuts</div>
+          <span class="kbd-hint" aria-hidden="true"><kbd>/</kbd> search · <kbd>j</kbd><kbd>k</kbd> feed · <kbd>e</kbd> errors</span>
+        </div>
+      </div>
       <span class="filter-actions"><span id="activefilters"></span><span id="filterstatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span><button id="clearfilters" type="button">clear all</button></span>
-      <span class="kbd-hint" aria-hidden="true"><kbd>/</kbd> search · <kbd>j</kbd><kbd>k</kbd> feed · <kbd>e</kbd> errors</span>
-    </div>
-    <div class="ws-cats" id="wscats" role="tablist" aria-label="Overview sections">
-      <button type="button" class="on" data-cat="overview" title="KPIs, main chart, fleet health and live feed at a glance">Overview</button>
-      <button type="button" data-cat="fleet" title="Host resources over time and the live model pool">Fleet</button>
-      <button type="button" data-cat="live" title="MoA turn waterfall and per-model variance">Live ops</button>
-      <button type="button" data-cat="routing" title="Presence-aware role routing from the router service">Routing &amp; roles</button>
-      <button type="button" data-cat="memory" title="Context growth, KV pool pressure and request efficiency">Memory &amp; KV</button>
-      <button type="button" data-cat="conv" title="Conversations in the selected range">Conversations</button>
-      <button type="button" class="ws-actbtn" id="wsact" title="Router analysis notes and role usage">◔ Recent changes</button>
     </div>
     <div class="ws-workspaces">
       <section class="workspace on" data-ws="overview" id="operations-summary" aria-label="Overview">
         <div class="ws-kchips">
 <div class="tiles">
-    <div class="tile tip-target" id="tile-conn" data-tip-scope="tile" data-tip-key="conn"><div class="k">Connection / service</div><div class="v status"><span id="conn" role="status" aria-live="polite" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="connlabel">connecting…</span></span></div><div class="sub"><button id="retryload" type="button" hidden>retry history</button></div></div>
     <div class="tile tip-target" id="tile-err" data-tip-scope="tile" data-tip-key="err"><div class="k">Errors</div><div class="v" id="t-err">–</div><div class="sub" id="t-err-sub">in selected range</div><canvas class="kspark" id="spark-err" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-latency" data-tip-scope="tile" data-tip-key="latency"><div class="k">Median latency</div><div class="v" id="t-latency">–</div><div class="sub">seconds per request</div><canvas class="kspark" id="spark-latency" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-tps" data-tip-scope="tile" data-tip-key="tps"><div class="k">Throughput / median speed</div><div class="v" id="t-tps">–</div><div class="sub">output tok/s per request</div><canvas class="kspark" id="spark-tps" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-req" data-tip-scope="tile" data-tip-key="req"><div class="k">Request volume</div><div class="v" id="t-req">–</div><div class="sub" id="t-req-sub"></div><canvas class="kspark" id="spark-req" aria-hidden="true"></canvas></div>
-  </div>
-  <div class="tiles secondary">
     <div class="tile tip-target" id="tile-tok" data-tip-scope="tile" data-tip-key="tok"><div class="k">Tokens</div><div class="v" id="t-tok">–</div><div class="sub" id="t-tok-sub"></div><canvas class="kspark" id="spark-tok" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-conv" data-tip-scope="tile" data-tip-key="conv"><div class="k">Conversations</div><div class="v" id="t-conv">–</div><div class="sub" id="t-conv-sub"></div><canvas class="kspark" id="spark-conv" aria-hidden="true"></canvas></div>
     <div class="tile tip-target" id="tile-cache" data-tip-scope="tile" data-tip-key="cache"><div class="k">Cache hit</div><div class="v" id="t-cache">–</div><div class="sub" id="t-cache-sub">share of prompt tokens (provider-reported)</div><canvas class="kspark" id="spark-cache" aria-hidden="true"></canvas></div>
@@ -577,43 +562,64 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   </div>
 
         </div>
-<div class="card">
+<div class="ws-row">
+<div class="card ws-chartcard">
   <h2>
-    <span id="charttitle">Speed over time</span>
+    <span id="charttitle">Output speed</span>
+    <span id="chartmeta" class="feed-meta"></span>
     <button type="button" class="help-btn" data-help="chart" aria-label="What does speed over time show?">ⓘ</button>
+    <span class="spacer"></span>
+    <span class="seg" id="chartview" role="group" aria-label="Chart style">
+      <button type="button" data-view="lines" class="on" aria-pressed="true">Lines</button>
+      <button type="button" data-view="points" aria-pressed="false">Points</button>
+      <button type="button" data-view="stacked" aria-pressed="false">Stacked</button>
+    </span>
     <span class="seg" id="metricsel" role="group" aria-label="Chart metric">
       <button type="button" data-m="tps" class="on" aria-pressed="true">tok/s</button>
       <button type="button" data-m="duration_s" aria-pressed="false">duration</button>
       <button type="button" data-m="output_tokens" aria-pressed="false">output tokens</button>
     </span>
+    <span class="seg" id="volmode" role="group" aria-label="Token volume mode" hidden>
+      <button type="button" data-v="out" class="on" aria-pressed="true">output</button>
+      <button type="button" data-v="total" aria-pressed="false">in + out</button>
+    </span>
     <button type="button" class="feedbtn" id="chartzoomreset" hidden>reset zoom</button>
-    <span class="spacer"></span>
-    <span id="legend"></span>
   </h2>
-  <div id="chartwrap">
-    <svg id="chart" role="group" aria-labelledby="chart-title chart-desc"><title id="chart-title">Request performance over time</title><desc id="chart-desc">Per-request metric over time, colored by model, with failed requests marked at the baseline.</desc></svg>
-    <div id="tooltip" class="tipbox"></div>
+  <div id="speedview">
+    <div id="legend"></div>
+    <div id="chartwrap">
+      <svg id="chart" data-view="lines" role="group" aria-labelledby="chart-title chart-desc"><title id="chart-title">Request performance over time</title><desc id="chart-desc">Per-request metric over time, colored by model, with failed requests marked at the baseline.</desc></svg>
+      <div id="tooltip" class="tipbox"></div>
+    </div>
+    <div id="brushhint">drag to zoom · hover for values · click legend chips or model rows to hide series</div>
   </div>
-  <div id="brushhint">drag to zoom · hover for values · click legend chips to hide series</div>
+  <div id="volview" hidden>
+    <div class="ws-volhead"><span id="vollegend"></span><button type="button" class="help-btn" data-help="volume" aria-label="What does token volume show?">ⓘ</button></div>
+    <div id="volwrap">
+      <svg id="volchart" role="group" aria-labelledby="volchart-title volchart-desc" style="width:100%;height:260px;display:block"><title id="volchart-title">Token volume over time</title><desc id="volchart-desc">Token totals in time buckets, stacked and colored by model.</desc></svg>
+      <div id="voltip" class="tipbox"></div>
+    </div>
+  </div>
+</div>
+<div class="card ws-modelscard">
+  <h2>Models <span class="feed-meta">click a row to hide its series</span></h2>
   <div id="modelstats" class="modelstats"></div>
 </div>
+</div>
 
-        <div class="card ws-fleetcard"><h2>Fleet</h2>
-          <div class="fleet" id="fleet" aria-label="Fleet status"></div>
-        </div>
 <div class="cols">
-  <div class="card">
-    <h2>Recent errors <span id="errorcount" class="feed-meta"></span>
+  <details class="card" open>
+    <summary><h2>Recent errors <span id="errorcount" class="feed-meta"></span>
       <button type="button" class="help-btn" data-help="errors" aria-label="What does recent errors show?">ⓘ</button>
-    </h2>
+    </h2></summary>
     <div id="errorsfeed" class="error-list"><div class="empty">waiting for error events…</div></div>
-  </div>
-  <div class="card">
-    <h2>Live request feed <span id="feedcount" class="feed-meta"></span>
+  </details>
+  <details class="card" open>
+    <summary><h2>Live request feed <span id="feedcount" class="feed-meta"></span>
       <button type="button" class="help-btn" data-help="feed" aria-label="What does the live request feed show?">ⓘ</button>
       <button type="button" class="feedbtn" id="hbtoggle" aria-pressed="false" title="Include pool_status / host_stats heartbeats in history and this feed">show heartbeats</button>
-      <button type="button" class="feedbtn" id="csvexport" title="Download the visible rows as CSV">⤓ CSV</button>
-    </h2>
+      <button type="button" class="feedbtn" id="csvexport" title="Download the visible rows as CSV"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>CSV</button>
+    </h2></summary>
     <div id="feedwrap" class="scroll-x">
       <table>
         <thead><tr>
@@ -625,34 +631,20 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
         <tbody id="feed"><tr><td colspan="8" class="empty">waiting for records…</td></tr></tbody>
       </table>
     </div>
-  </div>
+  </details>
 </div>
 
-        <details class="diagnostic ws-fold" open><summary>Token volume <span class="feed-meta">stacked by model</span></summary>
-          <div class="diagnostic-body">
-<div class="card">
-  <h2>
-    Token volume <span style="font-weight:400;color:var(--ink-3)">stacked by model</span>
-    <button type="button" class="help-btn" data-help="volume" aria-label="What does token volume show?">ⓘ</button>
-    <span class="seg" id="volmode" role="group" aria-label="Token volume mode">
-      <button type="button" data-v="out" class="on" aria-pressed="true">output</button>
-      <button type="button" data-v="total" aria-pressed="false">in + out</button>
-    </span>
-    <span class="spacer"></span>
-    <span id="vollegend"></span>
-  </h2>
-  <div id="volwrap">
-    <svg id="volchart" role="group" aria-labelledby="volchart-title volchart-desc" style="width:100%;height:190px;display:block"><title id="volchart-title">Token volume over time</title><desc id="volchart-desc">Token totals in time buckets, stacked and colored by model.</desc></svg>
-    <div id="voltip" class="tipbox"></div>
-  </div>
-</div>
-
-          </div>
-        </details>
+        <div class="card ws-fleetcard"><h2>Fleet <span id="fleetmeta" class="feed-meta"></span></h2>
+          <div class="fleet" id="fleet" aria-label="Fleet status"></div>
+        </div>
       </section>
       <section class="workspace" data-ws="fleet" aria-label="Fleet">
+<details class="diagnostic" data-diagnostic="hosts" open>
+  <summary>Hosts <span class="diagwhy">can every box serve right now — and what the cloud covers</span></summary>
+  <div class="diagnostic-body"><div class="fleet" id="fleetpage" aria-label="Fleet status"></div></div>
+</details>
 <details class="diagnostic" data-diagnostic="host">
-  <summary>Host resources</summary>
+  <summary>Host resources <span class="diagwhy">CPU/RAM per box — sustained high RAM evicts loaded models</span></summary>
   <div class="diagnostic-body"><div class="card">
     <h2>CPU and memory <span id="hostlegend"></span>
       <button type="button" class="help-btn" data-help="host" aria-label="What do host resources show?">ⓘ</button>
@@ -661,13 +653,29 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   </div>
 </div></details>
 <details class="diagnostic" data-diagnostic="pool" open>
-  <summary>Model pool</summary>
+  <summary>Model pool <span class="diagwhy">what's loaded where, and what just changed</span></summary>
   <div class="diagnostic-body"><div id="poolnow"></div></div>
 </details>
       </section>
       <section class="workspace" data-ws="live" aria-label="Live ops">
+<details class="diagnostic" data-diagnostic="guardrails">
+  <summary>Guardrails &amp; empty responses <span class="diagwhy">turns that produced nothing — tool halts and blank replies</span></summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2><span class="meta" style="font-weight:400;color:var(--ink-3)">tool-guardrail halts (agent.log) and reasoning-only replies — rules R12/R13</span></h2>
+    <div id="guardrails"><div class="empty">no guardrail events in range</div></div>
+  </div></div>
+</details>
+<details class="diagnostic" data-diagnostic="variance">
+  <summary>Per-model variance <span class="diagwhy">is a model drifting from its normal band?</span></summary>
+  <div class="diagnostic-body"><div class="card">
+    <h2><span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span>
+      <button type="button" class="help-btn" data-help="variance" aria-label="What does per-model variance show?">ⓘ</button>
+    </h2>
+    <div id="variance"><div class="empty">waiting for records…</div></div>
+  </div></div>
+</details>
 <details class="diagnostic" data-diagnostic="moa">
-  <summary>MoA execution</summary>
+  <summary>MoA execution <span class="diagwhy">who eats the latency — proposers or the aggregator</span></summary>
   <div class="diagnostic-body"><div class="card">
     <h2>Turn waterfall
       <button type="button" class="help-btn" data-help="waterfall" aria-label="What does the MoA turn waterfall show?">ⓘ</button>
@@ -676,23 +684,6 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
     <div id="waterfall"><div class="empty">no MoA turns in range</div></div>
   </div>
 </div></details>
-<details class="diagnostic" data-diagnostic="variance">
-  <summary>Per-model variance</summary>
-  <div class="diagnostic-body"><div class="card">
-    <h2>Per-model variance <span id="vartitle" style="font-weight:400;color:var(--ink-3)"></span>
-      <button type="button" class="help-btn" data-help="variance" aria-label="What does per-model variance show?">ⓘ</button>
-    </h2>
-    <div id="variance"><div class="empty">waiting for records…</div></div>
-  </div></div>
-</details>
-<details class="diagnostic" data-diagnostic="guardrails">
-  <summary>Guardrails &amp; empty responses</summary>
-  <div class="diagnostic-body"><div class="card">
-    <h2>Guardrails &amp; empty responses
-      <span class="meta" style="font-weight:400;color:var(--ink-3)">tool-guardrail halts (agent.log) and reasoning-only replies — rules R12/R13</span></h2>
-    <div id="guardrails"><div class="empty">no guardrail events in range</div></div>
-  </div></div>
-</details>
       </section>
       <section class="workspace" data-ws="routing" aria-label="Routing and roles">
 <details class="diagnostic" data-diagnostic="router" open>
@@ -709,8 +700,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 <details class="diagnostic" data-diagnostic="context">
   <summary>Context growth</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>Context growth
-      <button type="button" class="help-btn" data-help="context" aria-label="What does context growth show?">ⓘ</button>
+    <h2><button type="button" class="help-btn" data-help="context" aria-label="What does context growth show?">ⓘ</button>
       <span class="meta" style="font-weight:400;color:var(--ink-3)">input tokens per call, one line per conversation · ▼ compaction · <span class="ico ico-x" aria-hidden="true"></span> error</span></h2>
     <div id="ctxwrap">
       <svg id="ctxchart" role="group" aria-labelledby="ctxchart-title ctxchart-desc" style="width:100%;height:220px;display:block"><title id="ctxchart-title">Context growth by conversation</title><desc id="ctxchart-desc">Input tokens per call over time, with one line per recent conversation.</desc></svg>
@@ -733,8 +723,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 <details class="diagnostic" data-diagnostic="efficiency">
   <summary>Efficiency</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>Efficiency
-      <button type="button" class="help-btn" data-help="efficiency" aria-label="What does the efficiency chart show?">ⓘ</button>
+    <h2><button type="button" class="help-btn" data-help="efficiency" aria-label="What does the efficiency chart show?">ⓘ</button>
       <span class="meta" style="font-weight:400;color:var(--ink-3)">duration vs output tokens — guide curves are constant tok/s</span></h2>
     <div id="effwrap">
       <svg id="effchart" role="group" aria-labelledby="effchart-title effchart-desc" style="width:100%;height:220px;display:block"><title id="effchart-title">Request efficiency</title><desc id="effchart-desc">Request duration versus output tokens, colored by model, with constant tokens-per-second guide curves.</desc></svg>
@@ -747,41 +736,14 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 <details class="diagnostic" data-diagnostic="conversations">
   <summary>Conversations</summary>
   <div class="diagnostic-body"><div class="card">
-    <h2>Conversations <span class="meta" style="font-weight:400;color:var(--ink-3)">grouped per agent/model — MoA references, aggregator and subagents included</span></h2>
+    <h2><span class="meta" style="font-weight:400;color:var(--ink-3)">grouped per agent/model — MoA references, aggregator and subagents included</span></h2>
     <div id="convos"><div class="empty">waiting for records…</div></div>
   </div>
 </div></details>
       </section>
     </div>
-  </div>
-</div>
-<div class="ws-scrim" id="wsscrim"></div>
-<aside class="ws-panel" id="wspanel" aria-label="Router analysis and role usage">
-  <header><h3>Recent changes &amp; usage</h3><button type="button" class="ws-x" id="wspclose" aria-label="Close panel"><span class="ico ico-x" aria-hidden="true"></span></button></header>
-  <div class="ws-tabs" role="tablist">
-    <button type="button" class="on" data-pane="notes" role="tab">Analysis &amp; notes</button>
-    <button type="button" data-pane="usage" role="tab">Role usage</button>
-  </div>
-  <div class="ws-pane on" data-pane="notes">
-    <div class="card">
-      <h2>Analysis &amp; recommended-setup notes <span class="feed-meta">from the router service — see server/model-router/analysis/</span></h2>
-      <div id="routernotes"><div class="empty">Loading notes…</div></div>
-    </div>
-  </div>
-  <div class="ws-pane" data-pane="usage">
-    <div class="card">
-      <h2>Role usage <span class="feed-meta" id="routerusagemeta">last 24h · from the router execution log</span></h2>
-      <div id="routerusage"><div class="empty">Loading usage…</div></div>
-      <div id="routerdegrade"></div>
-    </div>
-  </div>
-</aside>
-<div id="contexttip" class="tipbox context-tip" role="tooltip" hidden></div>
-</section><!-- /page-overview -->
-
 <section id="page-benchmark" hidden>
   <header class="bm-page-header">
-    <h1>Infra Benchmark</h1>
     <p class="bm-blurb">
       <b>Current</b> shows what is loaded now per usage × host, with the latest measurement and its age.
       <b>Best</b> is the shareable “copy this config” reference — yield = <code>tokens/sec ÷ (resource_GB × parallel)</code>
@@ -844,7 +806,7 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
       <div class="bm-filter-actions"><button class="btn" type="button" id="bmClear">Clear</button></div>
     </div>
     <div class="bm-meta-row">
-      <div>Showing <b id="bmShown">0</b> of <b id="bmTotal">0</b> <span id="bmChips"></span></div>
+      <div role="status" aria-live="polite" aria-atomic="true">Showing <b id="bmShown">0</b> of <b id="bmTotal">0</b> <span id="bmChips"></span></div>
       <div class="bm-chip" id="bmSortLabel">Sort: ts ↓</div>
     </div>
     <div class="bm-scroll">
@@ -873,6 +835,14 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
         <tbody id="bmTbody"><tr><td colspan="17" class="bm-empty">Loading…</td></tr></tbody>
       </table>
     </div>
+    <nav class="bm-pager" aria-label="Setup samples pages">
+      <label for="bmPageSize">Rows per page</label>
+      <select id="bmPageSize"><option value="50">50</option><option value="100" selected>100</option><option value="250">250</option></select>
+      <span class="bm-pager-gap"></span>
+      <button class="btn" type="button" id="bmPrev">Previous</button>
+      <span id="bmPageInfo">Page 1 of 1</span>
+      <button class="btn" type="button" id="bmNext">Next</button>
+    </nav>
     <p class="bm-note">Hover column headers, usage tags, and truncated model names for context. Power and VRAM stay empty when the host cannot report them.</p>
   </div>
 
@@ -892,24 +862,12 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   <div id="bmUsageMenu" class="bm-usage-menu" hidden></div>
 </section>
 
-<dialog id="envmode-dialog" aria-labelledby="envmode-dlg-title">
-  <form method="dialog" class="dlg-body" id="envmode-form">
-    <h2 id="envmode-dlg-title">Apply environment mode</h2>
-    <p class="dlg-lead" id="envmode-dlg-lead">Review the proposed config changes, then type the mode id to confirm.</p>
-    <ul id="envmode-diff" aria-label="Proposed config diff"></ul>
-    <label for="envmode-confirm">Type <code id="envmode-confirm-hint">mode-id</code> to enable Apply</label>
-    <input id="envmode-confirm" name="confirm" type="text" autocomplete="off" spellcheck="false">
-    <div id="envmode-error" role="alert" aria-atomic="true"></div>
-    <div class="dlg-actions">
-      <button type="submit" value="cancel" id="envmode-cancel">Cancel</button>
-      <button type="button" id="envmode-apply" disabled>Apply</button>
-    </div>
-  </form>
-</dialog>
 
+<section id="page-compression" hidden>
+  <iframe title="Compression and memory" data-src="/static/compression.html?embed=1"></iframe>
+</section>
 <section id="page-events" hidden>
   <header class="bm-page-header">
-    <h1>Live Event Topology</h1>
     <p class="bm-blurb">
       Real-time event streams, selectable by app: <b>hitl-v1</b> (document-OCR lifecycle from :8010, via
       <code>hitl_forwarder.py</code> into the <code>hitl_events</code> table) and <b>hermes / LLM</b>
@@ -919,6 +877,31 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
   </header>
   <div id="hev-root"></div>
 </section>
+  </div>
+</div>
+<div class="ws-scrim" id="wsscrim"></div>
+<aside class="ws-panel" id="wspanel" aria-label="Notifications">
+  <header><h3>Notifications</h3><button type="button" class="ws-x" id="wspclose" aria-label="Close panel"><span class="ico ico-x" aria-hidden="true"></span></button></header>
+  <div class="ws-tabs" role="tablist">
+    <button type="button" class="on" data-pane="notes" role="tab">Notes</button>
+    <button type="button" data-pane="usage" role="tab">Role usage</button>
+  </div>
+  <div class="ws-pane on" data-pane="notes">
+    <div id="routernotes"><div class="empty">Loading notes…</div></div>
+    <p class="ntf-src">From the router service · server/model-router/analysis/</p>
+  </div>
+  <div class="ws-pane" data-pane="usage">
+    <div class="card">
+      <h2>Role usage <span class="feed-meta" id="routerusagemeta">last 24h · from the router execution log</span></h2>
+      <div id="routerusage"><div class="empty">Loading usage…</div></div>
+      <div id="routerdegrade"></div>
+    </div>
+  </div>
+</aside>
+<div id="contexttip" class="tipbox context-tip" role="tooltip" hidden></div>
+</section><!-- /page-overview -->
+
+
 
 <script src="/static/util.js"></script>
 <script src="/static/benchmark.js"></script>
@@ -928,7 +911,6 @@ button.errgroup { font-family: inherit; line-height: inherit; cursor: pointer; }
 <script src="/static/charts.js"></script>
 <script src="/static/fleet.js"></script>
 <script src="/static/filters.js"></script>
-<script src="/static/envmode.js"></script>
 <script src="/static/workspace.js"></script>
 <script src="/static/main.js"></script>
 </body>

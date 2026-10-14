@@ -324,7 +324,6 @@ def router_reload():
 # ---------------------------------------------------------------------------
 
 _WRITE_PATHS = {
-    "env-mode": "/api/env-mode",
     "usage-map": "/api/usage-map",
     "beta-widgets/decision": "/api/beta-widgets/decision",
     "benchmark/mark": "/api/benchmark/mark",

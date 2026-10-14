@@ -82,7 +82,7 @@ function fmtTick(ts) {
     : d.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
 }
 
-/* ---------- chart (scatter over time, one y axis, per-mark tooltip) ---------- */
+/* ---------- chart (per-model median lines or per-request scatter over time) ---------- */
 let chartPts = [];
 let chartScale = null;    // last render's { x, y, t0, t1, W, H, pads } for pointer math
 let chartSeries = [];     // last render's [{ model, color, points:[{ts,v,r}] }] for the crosshair
@@ -142,7 +142,12 @@ function renderChart(rs) {
   const inDomain = r => r.ts >= t0 && r.ts <= t1;
   const pts = sampled.filter(r => r.kind !== "error" && visible(r) && inDomain(r));
   const errors = sampled.filter(r => r.kind === "error" && inDomain(r));
-  const activeIndex = activeChartIndex("chart", pts.length + errors.length);
+  const bins = 48, bw = (t1 - t0) / bins;
+  const binOf = ts => Math.min(bins - 1, Math.floor((ts - t0) / bw));
+  const marks = chartView === "lines"
+    ? new Set(pts.map(r => (r.model || "?") + "|" + binOf(r.ts))).size
+    : pts.length;
+  const activeIndex = activeChartIndex("chart", marks + errors.length);
   const ymax = Math.max(1, ...pts.map(r => r[metric])) * 1.08;
   const axes = makeAxes({
     svg, W, H, pad: { l: 46, r: 12, t: 10, b: 22 }, x0: t0, x1: t1, ymax,
@@ -154,12 +159,8 @@ function renderChart(rs) {
   const { x, y, padT, padB } = axes;
   chartScale = { x, y, t0, t1, W, H, padL: 46, padR: 12, padT, padB };
   let g = axes.g;
-  // Regime markers (R6 + N16): env-mode changes redefine what "good" t/s is;
-  // experiment marks tie config changes to the t/s they produced.
+  // Regime markers (N16): experiment marks tie config changes to the t/s they produced.
   const regimeMarkers = [];
-  if (envModeStatus && Number(envModeStatus.active_mode_ts) >= t0 && Number(envModeStatus.active_mode_ts) <= t1) {
-    regimeMarkers.push({ ts: Number(envModeStatus.active_mode_ts), label: `env → ${envModeStatus.active_mode || "?"}`, color: "var(--warn)", dash: "5 4" });
-  }
   for (const mark of benchmarkMarks.slice(0, 6)) {  // API returns newest first
     const ts = Number(mark && mark.ts);
     if (Number.isFinite(ts) && ts >= t0 && ts <= t1) {
@@ -172,8 +173,9 @@ function renderChart(rs) {
     g += `<line x1="${mx.toFixed(1)}" y1="${padT}" x2="${mx.toFixed(1)}" y2="${y(0)}" stroke="${m.color}" stroke-width="1.5" stroke-dasharray="${m.dash}"/>`
        + `<text x="${(mx + 4).toFixed(1)}" y="${padT + 10}" font-size="10.5" fill="${m.color}" paint-order="stroke" stroke="var(--surface-1)" stroke-width="3">${esc(text)}</text>`;
   }
-  // Group by model: a 2px line connects each model's successive requests so
-  // progression over time is readable; dots stay as the per-request marks.
+  // Group by model. Points view: a 2px line connects each model's successive
+  // requests and dots stay as the per-request marks. Lines view: one median
+  // per time bin per model, so thousands of overlapping requests read as a trend.
   // Each model is one <g class="series"> so feed-row hover can dim the rest.
   const byModel = new Map();
   for (const r of pts) {
@@ -193,23 +195,50 @@ function renderChart(rs) {
   for (const [m, list] of byModel) {
     list.sort((a,b) => a.ts - b.ts);
     const col = colorFor(m, activeModels);
-    chartSeries.push({ model: m, color: col, points: list.map(r => ({ ts: r.ts, v: r[metric], r })) });
+    let line = list.map(r => ({ ts: r.ts, v: r[metric], r }));
+    if (chartView === "lines") {
+      const groups = new Map();
+      for (const p of line) {
+        const i = binOf(p.ts);
+        if (!groups.has(i)) groups.set(i, []);
+        groups.get(i).push(p);
+      }
+      // Each bin's median keeps the request closest to it, so focusing or
+      // hovering a median marker still opens a real request inspector.
+      line = [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([i, ps]) => {
+        const v = median(ps.map(p => p.v));
+        const near = ps.reduce((a, b) => Math.abs(b.v - v) < Math.abs(a.v - v) ? b : a);
+        return { ts: t0 + (i + 0.5) * bw, v, r: near.r, n: ps.length };
+      });
+    }
+    chartSeries.push({ model: m, color: col, points: line });
     const dimmed = chartHighlightModel && chartHighlightModel !== m;
     let sg = "";
-    if (list.length > 1) {
-      const path = list.map(r => `${x(r.ts).toFixed(1)},${y(r[metric]).toFixed(1)}`).join(" ");
-      sg += `<polyline points="${path}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" opacity="0.8"/>`;
+    if (line.length > 1) {
+      const path = line.map(p => `${x(p.ts).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+      sg += `<polyline points="${path}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" opacity="${chartView === "lines" ? 1 : 0.8}"/>`;
     }
-    for (const r of list) {
-      const cx = x(r.ts), cy = y(r[metric]);
-      const index = chartPts.length;
-      chartPts.push({ cx, cy, r });
-      sg += `<circle ${chartMarkAttributes("chart", index, activeIndex, requestPointLabel(r), `request:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="4" fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>`;
+    if (chartView === "lines") {
+      for (const p of line) {
+        const cx = x(p.ts), cy = y(p.v);
+        const index = chartPts.length;
+        chartPts.push({ cx, cy, r: p.r });
+        const fmtV = metric === "output_tokens" ? fmtTok : metric === "duration_s" ? fmtDuration : fmt1;
+        const label = `${m}: median ${fmtV(p.v)} ${metricLabel[metric]} over ${p.n} request${p.n === 1 ? "" : "s"}`;
+        sg += `<circle ${chartMarkAttributes("chart", index, activeIndex, label, `median:${m}:${p.ts}`)} cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3" fill="${col}"/>`;
+      }
+    } else {
+      for (const r of list) {
+        const cx = x(r.ts), cy = y(r[metric]);
+        const index = chartPts.length;
+        chartPts.push({ cx, cy, r });
+        sg += `<circle ${chartMarkAttributes("chart", index, activeIndex, requestPointLabel(r), `request:${stableRecordKey(r)}`)} cx="${cx}" cy="${cy}" r="4" fill="${col}" stroke="var(--surface-1)" stroke-width="2"/>`;
+      }
     }
     g += `<g class="series" data-model="${esc(m)}"${dimmed ? ' opacity="0.15"' : ""}>${sg}</g>`;
     if (labelable.includes(m)) {
-      const last = list[list.length - 1];
-      const lx = x(last.ts), ly = Math.max(y(last[metric]) - 8, padT + 8);
+      const last = line[line.length - 1];
+      const lx = x(last.ts), ly = Math.max(y(last.v) - 8, padT + 8);
       const anchor = lx > W - 170 ? "end" : "start";
       const tx = anchor === "start" ? lx + 7 : lx - 7;
       const name = m.length > 26 ? m.slice(0, 25) + "…" : m;
@@ -230,10 +259,16 @@ function renderChart(rs) {
   // the pointer handlers below; rebuilt empty on each render).
   g += `<rect class="brushsel" style="display:none" aria-hidden="true"></rect>`
      + `<g class="crosshair" style="display:none" aria-hidden="true"></g>`;
-  $("charttitle").textContent = metricLabel[metric] + " per request";
+  const names = { tps: "Output speed", duration_s: "Duration", output_tokens: "Output tokens" };
+  $("charttitle").textContent = chartView === "stacked" ? "Token volume" : names[metric];
+  $("chartmeta").textContent = chartView === "stacked" ? "stacked by model"
+    : chartView === "lines" ? `median ${metricLabel[metric]} per model, ${bw < 90 ? `${Math.max(1, Math.round(bw))} s` : `${Math.max(1, Math.round(bw / 60))} min`} bins`
+    : `${metricLabel[metric]} per request`;
   setSvgContent(
-    svg, "chart", $("charttitle").textContent,
-    "Per-request metric over time, colored by model, with failed requests marked at the baseline.", g
+    svg, "chart", $("charttitle").textContent + ": " + $("chartmeta").textContent,
+    chartView === "lines"
+      ? "Median metric per model in time bins, with failed requests marked at the baseline."
+      : "Per-request metric over time, colored by model, with failed requests marked at the baseline.", g
   );
   // Legend chips are visibility toggles (clean-design): .off hides the series
   // from the chart without touching the dashboard-wide model filter.
@@ -865,10 +900,11 @@ function attachEffHover() {
 }
 attachEffHover();
 
-/* ---------- model stats strip under the speed chart (N2/N3/N12/N13) ----------
+/* ---------- models table beside the speed chart (N2/N3/N12/N13) ----------
    Per model in the current window: request count, median t/s, p50/p95 duration,
-   summed session cost, prompt-cache hit rate (cache_read ÷ input tokens),
-   truncation count, and the reasoning/output token split. */
+   summed session cost, prompt-cache hit rate (cache_read ÷ (cache_read + input),
+   same as the Cache hit tile), truncation count, and the reasoning/output split.
+   Rows toggle the model's chart series like the legend chips. */
 function renderModelStats(rs) {
   const el = $("modelstats");
   if (!el) return;
@@ -900,36 +936,27 @@ function renderModelStats(rs) {
     return {
       m, n: list.length, medTps: median(tpss),
       p50: quantile(durs, 0.5), p95: quantile(durs, 0.95),
-      cost, cachePct: inTok > 0 && cacheTok > 0 ? cacheTok / inTok * 100 : null,
+      cost, cachePct: cacheTok > 0 ? cacheTok / (cacheTok + inTok) * 100 : null,
       reasoning, outTok, trunc, cloud,
     };
   }).sort((a, b) => b.n - a.n || a.m.localeCompare(b.m)).slice(0, 8);
-  // Shared scale for the latency dot-and-whisker rows (demo latency plot):
-  // filled dot = p50, whisker + hollow dot = p95, comparable across models.
-  const latMax = Math.max(0, ...stats.map(s => s.p95 || s.p50 || 0)) * 1.06 || 1;
-  const latplot = s => {
-    if (s.p50 == null) return "";
-    const X = v => Math.min(196, 2 + (v / latMax) * 194);
-    const col = colorFor(s.m);
-    const p95 = s.p95 != null && s.p95 > s.p50 ? s.p95 : null;
-    return `<div class="latplot"><svg viewBox="0 0 200 12" aria-hidden="true">`
-      + `<line x1="2" y1="6" x2="198" y2="6" stroke="var(--grid)" stroke-width="1"/>`
-      + (p95 ? `<line x1="${X(s.p50).toFixed(1)}" y1="6" x2="${X(p95).toFixed(1)}" y2="6" stroke="${col}" stroke-width="3" opacity="0.4" stroke-linecap="round"/>` : "")
-      + `<circle cx="${X(s.p50).toFixed(1)}" cy="6" r="3.5" fill="${col}"/>`
-      + (p95 ? `<circle cx="${X(p95).toFixed(1)}" cy="6" r="3.5" fill="var(--surface-1)" stroke="${col}" stroke-width="1.5"/>` : "")
-      + `</svg></div>`;
-  };
-  el.innerHTML = stats.map(s => {
-    const head = `<span class="m">${esc(s.m.length > 30 ? s.m.slice(0, 29) + "…" : s.m)}</span> · ${s.n} req${s.cloud ? " · cloud" : ""}${s.medTps != null ? ` · med <b>${fmt1(s.medTps)} t/s</b>` : ""}`;
-    const lat = [s.p50 != null ? `p50 ${fmtDuration(s.p50)}` : "", s.p95 != null ? `p95 ${fmtDuration(s.p95)}` : ""].filter(Boolean).join(" · ");
-    const line2 = [lat ? `<span class="lat">${lat}</span>` : "", s.cost > 0 ? esc(fmtCost(s.cost)) : ""].filter(Boolean).join(" · ");
-    const quality = [];
-    if (s.cachePct != null) quality.push(`cache hit ${Math.round(s.cachePct)}%`);
-    if (s.trunc) quality.push(`${s.trunc} truncated`);
-    const lines = [line2,
-      quality.length ? `<span class="lat">${quality.join(" · ")}</span>` : "",
-      s.reasoning > 0 ? `<span class="lat">reasoning ${fmtTok(s.reasoning)} / output ${fmtTok(s.outTok)} tok</span>` : "",
-    ].filter(Boolean);
-    return `<div class="modelstat">${head}${lines.length ? "<br>" + lines.join("<br>") : ""}${latplot(s)}</div>`;
+  // One line per model (template layout); secondary detail lives in the row tooltip.
+  const rows = stats.map(s => {
+    const off = hiddenSeries.has(s.m);
+    const detail = [
+      s.p50 != null ? `p50 ${fmtDuration(s.p50)}` : "",
+      s.p95 != null ? `p95 ${fmtDuration(s.p95)}` : "",
+      s.cloud ? "cloud" : "",
+      s.cost > 0 ? fmtCost(s.cost) : "",
+      s.trunc ? `${s.trunc} truncated` : "",
+      s.reasoning > 0 ? `reasoning ${fmtTok(s.reasoning)} / output ${fmtTok(s.outTok)} tok` : "",
+    ].filter(Boolean).join(" · ");
+    return `<tr${off ? ' class="off"' : ""} title="${esc(s.m + " · " + detail)}"><td><button type="button" class="mrow" data-model="${esc(s.m)}" ${focusKeyAttribute("modelstats-model", s.m)} aria-pressed="${!off}" aria-label="Toggle the ${esc(s.m)} series">`
+      + `<span class="sw" style="background:${colorFor(s.m)}"></span><span class="m">${esc(s.m)}</span></button></td>`
+      + `<td class="num">${s.n}</td><td class="num">${s.medTps != null ? fmt1(s.medTps) : "–"}</td>`
+      + `<td class="num">${s.p95 != null ? fmt1(s.p95) : "–"}</td>`
+      + `<td class="num">${s.cachePct != null ? Math.round(s.cachePct) + "%" : "–"}</td></tr>`;
   }).join("");
+  el.innerHTML = `<table class="modeltable"><thead><tr><th>model</th><th class="num">req</th><th class="num">med t/s</th>`
+    + `<th class="num" title="95th percentile request duration, seconds">p95 s</th><th class="num">cache</th></tr></thead><tbody>${rows}</tbody></table>`;
 }

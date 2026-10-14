@@ -18,5 +18,5 @@ test:
   script:
     # node runs the dashboard JS tests (tests/test_dashboard_js.py), which skip without it.
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends nodejs >/dev/null
-    - pip install --quiet --disable-pip-version-check pyyaml==6.0.2 fastapi==0.128.8 httpx==0.28.1
+    - pip install --quiet --disable-pip-version-check fastapi==0.128.8 httpx==0.28.1 pyyaml==6.0.2
     - python -m unittest discover -s tests -p "test_*.py"

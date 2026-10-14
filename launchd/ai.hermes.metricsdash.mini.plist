@@ -12,8 +12,6 @@
   <dict>
     <key>METRICS_PORT</key><string>8899</string>
     <key>METRICS_BIND</key><string>127.0.0.1,100.73.11.35</string>
-    <key>ENV_MODE_MBP_SSH</key><string>mbp</string>
-    <key>ENV_MODE_MBP_IDENTITY</key><string>/Users/christianpompa/.ssh/mini_to_mbp</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
