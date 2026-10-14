@@ -50,9 +50,7 @@ SVG/canvas charts measure their containers at render time.
 Themes: Light / Dark / **Hermes** / Auto. Hermes redefines the same CSS vars
 (`html[data-theme="hermes"]` in `index.html`) with the compression.html
 palette + fonts (`hermes-*.woff2`, `hermes-bg.jpg`), so charts pick it up
-with no JS changes. The previous stacked layout is frozen at
-`/static/classic.html` (linked in the rail footer) until the new layout is
-proven.
+with no JS changes.
 
 ## Infra Benchmark
 
@@ -127,7 +125,7 @@ hook events in `~/.hermes/config.yaml`:
 
 Mini (dashboard + forwarder):
 
-    rsync -a --delete app.py env_mode.py forwarder.py benchmark.py host_checks.py hooks/ static/ scripts/ launchd/ docs/ <user>@<dashboard-host>:hermes-metrics-dash/
+    rsync -a --delete app.py forwarder.py benchmark.py host_checks.py hooks/ static/ scripts/ launchd/ docs/ <user>@<dashboard-host>:hermes-metrics-dash/
     ssh <user>@<dashboard-host> '
       mkdir -p ~/.hermes/hooks
       cp ~/hermes-metrics-dash/hooks/metrics-emit.py ~/.hermes/hooks/metrics-emit.py
@@ -208,25 +206,6 @@ through so these light up automatically on builds that fill it in).
 Subagent grouping: records carry `parent_session_id` (enriched from
 state.db), and the UI nests those sessions under their root conversation.
 
-## Environment mode toggles
-
-Overview controls include three **Env mode** buttons that patch Hermes
-`config.yaml` on Mini and MBP, then restart the Mini gateway only:
-
-| Mode | Effect |
-|---|---|
-| `optimized-moa` | MoA `test` with tighter compression (`threshold=0.4`, `protect_last_n=10`, `moa.max_tokens=1024`); `agent.max_turns=30` |
-| `single-model` | Acting agent → host-local LM Studio 35B distill (`127.0.0.1:1234`); `agent.max_turns=90`; MoA block kept for restore. Mini is primary; MBP local gateway/model only if Mini is unavailable. |
-| `restore-current` | Restore frozen baseline snapshot under `~/.hermes/metrics/env-modes/` |
-
-Apply flow: preview diff → type the exact mode id → POST `/api/env-mode`.
-Writes need the admin token (see "Write and ingest auth" below); the
-:8899 page is read-only and points to Hermes Desktop > Metrics. Optional env overrides: `ENV_MODE_MBP_SSH`, `ENV_MODE_MBP_CONFIG`,
-`ENV_MODE_MBP_IDENTITY` (default `~/.ssh/id_ed25519`); `ENV_MODE_MBP_SSH` (`user@host`) is required for MBP sync,
-`ENV_MODE_MINI_CONFIG`, `ENV_MODE_STATE_DIR`, `ENV_MODE_BACKUP_ROOT`.
-The first applied mode seeds the restore baseline from the live Mini config,
-captured before that mode's changes. `GET /api/env-mode` writes nothing.
-
 ## Operational assumptions and limits
 
 - Write and ingest auth. `--bind` / `METRICS_BIND` is a comma-separated list
@@ -236,8 +215,8 @@ captured before that mode's changes. `GET /api/env-mode` writes nothing.
   still unauthenticated and responses still send
   `Access-Control-Allow-Origin: *`, so do not bind `0.0.0.0` or expose it
   beyond loopback and Tailscale.
-  - Dashboard writes (`/api/env-mode`, `/api/usage-map`,
-    `/api/beta-widgets/decision`, `/api/benchmark/mark`, `/api/harness/mark`)
+  - Dashboard writes (`/api/usage-map`, `/api/beta-widgets/decision`,
+    `/api/benchmark/mark`, `/api/harness/mark`)
     need `Authorization: Bearer <admin token>`, from `METRICS_ADMIN_TOKEN` or
     `~/.hermes/metrics/admin.token` (create it with `./auth_tokens.py admin-init`).
     With no token they return 503. Only the metrics-dashboard plugin holds it: its
@@ -262,7 +241,10 @@ captured before that mode's changes. `GET /api/env-mode` writes nothing.
 
 ## Widget Lab carry-over demos
 
-`static/demo-widget-lab.html` (linked from the overview rail) is a mock-data
+> Demo pages (`static/demo-*.html`) are gitignored — local-only. On a fresh
+> clone these URLs 404; ship one deliberately with `git add -f`.
+
+`static/demo-widget-lab.html` (not linked from the rail; open it directly) is a mock-data
 gallery of the Widget Lab frames that fit this plugin: findings, empty ingest,
 MoA fan-out and the other carry-over charts (hover points/lines for values), DSv4 role router, request volume, health-rule heatmap, duration
 ceiling, context + flash/pro, tool graph, cost + errors. Mapping and skip list:

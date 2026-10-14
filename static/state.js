@@ -48,6 +48,7 @@ let curWin = [0, 0];
 let metric = "tps";
 let feedSort = { key: "ts", direction: "desc" };
 let volMode = "out";
+let chartView = "lines";   // main chart: "lines" (binned medians) | "points" | "stacked" (token volume)
 /* Speed-chart view state (clean-design ports): brush-zoom domain (absolute
    ts, clamped to the window at render), legend-toggled hidden series, and the
    feed-row → series highlight. */
@@ -56,9 +57,8 @@ const hiddenSeries = new Set();
 let chartHighlightModel = null;
 const chartRovingIndex = new Map();
 
-/* Meta state for the redesign: env-mode marker (R6), experiment marks (N16),
+/* Meta state for the redesign: experiment marks (N16),
    ops footer (N17), health banner dismissal (N15). */
-let envModeStatus = null;
 let benchmarkMarks = [];
 let aboutInfo = null;
 let dismissedHealthKey = "";

@@ -1,5 +1,8 @@
 # Lab, then patch
 
+> The lab pages (`/static/demo-*.html`) are gitignored local files — this
+> flow assumes you have them on disk; a fresh clone does not.
+
 New Overview widgets land on an isolated demo page first. The live
 workspace (`index.html` + `workspace.css`) and frozen Classic stay
 untouched until the lab chart matches real `/api` data and the hash
@@ -21,7 +24,6 @@ flowchart LR
 
   subgraph live [Live dashboard]
     Overview["index.html Overview\nworkspace.css / main.js"]
-    Classic["classic.html\nfrozen — do not patch"]
   end
 
   API --> Page

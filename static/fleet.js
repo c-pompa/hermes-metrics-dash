@@ -71,9 +71,48 @@ function modelLoadTimes() {
   return result;
 }
 
+/* Pool churn: load/evict events from contiguous snapshot transitions (same
+   ≤10 min guard as modelLoadTimes), newest first. Powers the "what changed"
+   line under the pool chips — the pool panel's answer to "did anything move
+   in this range?", not just "what is loaded now?". */
+function poolChanges() {
+  const byHost = new Map(); // host -> Map(30s bucket -> Set(models))
+  for (const r of filteredTelemetry()) {
+    if (r.kind !== "pool_status" || !r.host || !r.model) continue;
+    let snaps = byHost.get(r.host);
+    if (!snaps) {
+      snaps = new Map();
+      byHost.set(r.host, snaps);
+    }
+    const bucket = Math.round(r.ts / 30);
+    if (!snaps.has(bucket)) snaps.set(bucket, new Set());
+    snaps.get(bucket).add(r.model);
+  }
+  const events = [];
+  for (const [host, snaps] of byHost) {
+    const buckets = [...snaps.keys()].sort((a, b) => a - b);
+    let prev = null, prevBucket = 0;
+    for (const bucket of buckets) {
+      const set = snaps.get(bucket);
+      if (prev && (bucket - prevBucket) * 30 <= 600) {
+        for (const m of set) if (!prev.has(m)) events.push({ ts: bucket * 30, host, model: m, kind: "load" });
+        for (const m of prev) if (!set.has(m)) events.push({ ts: bucket * 30, host, model: m, kind: "evict" });
+      }
+      prev = set;
+      prevBucket = bucket;
+    }
+  }
+  return events.sort((a, b) => b.ts - a.ts);
+}
+
 /* ---------- R1: fleet strip ---------- */
 function renderFleet(rs) {
-  const el = $("fleet");
+  // Overview card (with meta line) + the dedicated Fleet workspace panel
+  // render the same cards, cloud column included.
+  renderFleetInto(rs, $("fleet"), $("fleetmeta"));
+  renderFleetInto(rs, $("fleetpage"), null);
+}
+function renderFleetInto(rs, el, meta) {
   if (!el) return;
   const latest = latestHostStatsByHost();
   const pools = latestPoolByHost();
@@ -82,6 +121,7 @@ function renderFleet(rs) {
   const shown = hostFilter ? hosts.filter(h => h === hostFilter) : hosts;
   if (!shown.length) {
     el.innerHTML = `<div class="empty">no host telemetry yet — fleet cards appear with the first host_stats / pool_status heartbeats</div>`;
+    if (meta) meta.textContent = "";
     return;
   }
   const tel = filteredTelemetry();
@@ -106,12 +146,17 @@ function renderFleet(rs) {
       ram: sampled.map(([t, , v]) => [t, v]),
     });
   }
-  el.innerHTML = shown.map(host => {
+  const meterRow = (k, pct, val) => `<div class="mrow2"><span class="mk">${k}</span>`
+    + `<span class="mbar">${pct != null ? `<i class="${pct >= 85 ? "hot" : ""}" style="width:${pct.toFixed(0)}%"></i>` : ""}</span>`
+    + `<span class="mv">${val}</span></div>`;
+  let loaded = 0;
+  const cards = shown.map(host => {
     const stats = latest.get(host);
     const alive = stats != null && Date.now()/1000 - stats.ts < STALE_HOST_SECS;
     const memPct = stats && stats.mem_total_gb > 0 && stats.mem_used_gb != null
-      ? Math.min(100, stats.mem_used_gb / stats.mem_total_gb * 100) : 0;
+      ? Math.min(100, stats.mem_used_gb / stats.mem_total_gb * 100) : null;
     const pool = pools.get(host);
+    if (pool) loaded += pool.models.size;
     const chips = pool && pool.models.size
       ? [...pool.models.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([m, d]) => {
           const since = loadTimes.get(host + "\0" + m);
@@ -122,12 +167,31 @@ function renderFleet(rs) {
       : `<span class="chip">no pool data</span>`;
     return `<div class="hostcard">
       <div class="hh"><span class="dot${alive ? "" : " stale"}" aria-hidden="true"></span><b>${esc(host)}</b><span class="age">${stats ? "last stats " + esc(fmtAgo(stats.ts)) : "no host stats"}</span></div>
-      <div class="meters"><span class="meter">CPU <b>${stats && stats.cpu_load != null ? fmt1(stats.cpu_load) : "—"}</b></span><span class="meter">RAM <b>${stats && stats.mem_used_gb != null ? fmt1(stats.mem_used_gb) + "/" + fmt1(stats.mem_total_gb) + " GB" : "—"}</b></span><span class="meter">req ${esc(rangeLabel)} <b>${fmtInt(reqCounts.get(host) || 0)}</b></span></div>
+      ${meterRow("Mem", memPct, stats && stats.mem_used_gb != null ? `${fmt1(stats.mem_used_gb)}/${fmt1(stats.mem_total_gb)} GB` : "—")}
+      ${meterRow("CPU", null, stats && stats.cpu_load != null ? `load <b>${fmt1(stats.cpu_load)}</b>` : "—")}
+      ${meterRow(`Req ${esc(rangeLabel)}`, null, fmtInt(reqCounts.get(host) || 0))}
       <canvas class="fleetspark" data-host="${esc(host)}" aria-hidden="true"></canvas>
-      <div class="bar"><i style="width:${memPct.toFixed(0)}%"></i></div>
       <div class="models">${chips}</div>
     </div>`;
-  }).join("");
+  });
+  // Cloud column: requests served without a local device, same range.
+  // Errors join only when they are device-less too — a model served both
+  // locally and via cloud must not leak its local errors into this meter.
+  const cloud = rs.filter(r => r.kind !== "error" && !r.device && ["api", "moa_turn", "moa_ref", "moa_agg"].includes(r.kind));
+  if (cloud.length && !hostFilter) {
+    const cloudModels = new Set(cloud.map(r => r.model).filter(Boolean));
+    const errs = rs.filter(r => r.kind === "error" && !r.device && cloudModels.has(r.model)).length;
+    const p50 = quantile(cloud.map(r => Number(r.duration_s)).filter(Number.isFinite), 0.5);
+    const errPct = errs / (cloud.length + errs) * 100;
+    cards.push(`<div class="hostcard">
+      <div class="hh"><span class="dot" aria-hidden="true"></span><b>cloud</b><span class="age">${cloudModels.size} model${cloudModels.size === 1 ? "" : "s"}</span></div>
+      ${meterRow("Err", Math.min(100, errPct), `${fmt1(errPct)}%`)}
+      ${meterRow("p50", null, p50 != null ? fmtDuration(p50) : "—")}
+      ${meterRow(`Req ${esc(rangeLabel)}`, null, fmtInt(cloud.length))}
+    </div>`);
+  }
+  el.innerHTML = cards.join("");
+  if (meta) meta.textContent = `${shown.length} host${shown.length === 1 ? "" : "s"} · ${loaded} model${loaded === 1 ? "" : "s"} loaded`;
   // Joint-hover dual sparkline per card (CPU + RAM on one canvas).
   for (const cv of el.querySelectorAll("canvas.fleetspark")) {
     const series = hostSeries.get(cv.dataset.host);

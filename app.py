@@ -22,12 +22,9 @@ Endpoints:
   GET  /api/benchmark/samples
   GET  /api/benchmark/best
   POST /api/benchmark/mark
-  GET  /api/env-mode         active Hermes env mode + available modes
-  GET  /api/env-mode/preview?mode=…  proposed config diff (no write)
-  POST /api/env-mode         apply mode {mode, confirm} (Mini + MBP sync)
   GET  /events               SSE stream of records as they arrive
 
-Core dashboard is stdlib-only. Env-mode apply uses PyYAML (already on Mini/MBP).
+Core dashboard is stdlib-only.
 """
 import argparse
 import datetime
@@ -51,7 +48,6 @@ from urllib.parse import urlparse, parse_qs
 
 import benchmark
 import harness_store
-import env_mode
 import health_rules
 import hitl_events
 import host_checks
@@ -755,7 +751,7 @@ def webhook_secret():
 # ---------------------------------------------------------------------------
 # Write and ingest auth
 #
-# Dashboard writes (env-mode, usage map, marks, beta decisions) need the admin
+# Dashboard writes (usage map, marks, beta decisions) need the admin
 # token. Browsers never hold it: the metrics-dashboard Hermes plugin does, and
 # Hermes' session auth guards the plugin, so writes go through Hermes Desktop.
 # /ingest senders each hold their own token, bound to the host labels they may
@@ -764,7 +760,7 @@ def webhook_secret():
 # ---------------------------------------------------------------------------
 
 ADMIN_TOKEN_ENV = "METRICS_ADMIN_TOKEN"
-ADMIN_WRITE_PATHS = ("/api/env-mode", "/api/usage-map", "/api/beta-widgets/decision",
+ADMIN_WRITE_PATHS = ("/api/usage-map", "/api/beta-widgets/decision",
                      "/api/benchmark/mark", "/api/harness/mark")
 WRITE_VIA_PLUGIN = ("This page is read-only. Make changes from Hermes Desktop > Metrics "
                     "(the metrics-dashboard plugin).")
@@ -1575,22 +1571,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc)}, 400)
                 return
             self._json(self.store.benchmark_best(since, until, limit))
-        elif parsed.path == "/api/env-mode":
-            try:
-                self._json(env_mode.status())
-            except Exception as exc:
-                self._json({"error": str(exc)}, 500)
-        elif parsed.path == "/api/env-mode/preview":
-            qs = parse_qs(parsed.query)
-            mode = (qs.get("mode") or [""])[0]
-            try:
-                self._json(env_mode.preview(mode))
-            except ValueError as exc:
-                self._json({"error": str(exc)}, 400)
-            except FileNotFoundError as exc:
-                self._json({"error": str(exc)}, 404)
-            except Exception as exc:
-                self._json({"error": str(exc)}, 500)
         elif parsed.path == "/api/hitl-events":
             qs = parse_qs(parsed.query)
             try:
@@ -1608,7 +1588,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/benchmark/mark", "/api/harness/mark", "/api/env-mode", "/ingest", "/api/usage-map", "/api/beta-widgets/decision", "/ingest/hermes-webhook"):
+        if parsed.path not in ("/api/benchmark/mark", "/api/harness/mark", "/ingest", "/api/usage-map", "/api/beta-widgets/decision", "/ingest/hermes-webhook"):
             self._json({"error": "not found"}, 404)
             return
         try:
@@ -1659,24 +1639,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "mark": mark})
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
-            except Exception as exc:
-                self._json({"ok": False, "error": str(exc)}, 500)
-            return
-        if parsed.path == "/api/env-mode":
-            mode = payload.get("mode") or ""
-            confirm = payload.get("confirm") or ""
-            print(f"env-mode apply attempt mode={mode!r} from={self.client_address[0]}",
-                  file=sys.stderr, flush=True)
-            try:
-                result = env_mode.apply_mode(mode, confirm)
-                print(f"env-mode apply result mode={mode!r} ok={result.get('ok')} "
-                      f"partial={result.get('partial')}", file=sys.stderr, flush=True)
-                code = 200 if result.get("ok") else 500
-                self._json(result, code)
-            except ValueError as exc:
-                self._json({"ok": False, "error": str(exc)}, 400)
-            except FileNotFoundError as exc:
-                self._json({"ok": False, "error": str(exc)}, 404)
             except Exception as exc:
                 self._json({"ok": False, "error": str(exc)}, 500)
             return

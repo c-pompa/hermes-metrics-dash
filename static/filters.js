@@ -240,6 +240,16 @@ $("legend").addEventListener("click", ev => {
   else hiddenSeries.add(m);
   renderChart(filteredRecords());
 });
+/* Models table rows toggle the same chart-only series visibility. */
+$("modelstats").addEventListener("click", ev => {
+  const c = ev.target.closest("[data-model]"); if (!c) return;
+  const m = c.dataset.model;
+  if (hiddenSeries.has(m)) hiddenSeries.delete(m);
+  else hiddenSeries.add(m);
+  const rs = filteredRecords();
+  renderChart(rs);
+  renderModelStats(rs);
+});
 /* Feed row → series linking: hovering a feed row isolates its model's
    series in the speed chart by dimming the others. */
 function setChartHighlight(model) {
@@ -380,6 +390,20 @@ $("metricsel").addEventListener("click", ev => {
   syncPressedGroup($("metricsel"), b);
   renderAll();
 });
+/* Main chart view: median lines / per-request points share the speed chart;
+   "stacked" swaps the panel to the token-volume stacked bars. */
+$("chartview").addEventListener("click", ev => {
+  const b = ev.target.closest("button"); if (!b) return;
+  chartView = b.dataset.view;
+  $("chart").dataset.view = chartView;
+  syncPressedGroup($("chartview"), b);
+  const stacked = chartView === "stacked";
+  $("speedview").hidden = stacked;
+  $("metricsel").hidden = stacked;
+  $("volview").hidden = !stacked;
+  $("volmode").hidden = !stacked;
+  renderAll();
+});
 $("volmode").addEventListener("click", ev => {
   const b = ev.target.closest("button"); if (!b) return;
   volMode = b.dataset.v;
@@ -395,10 +419,16 @@ function wireThemeToggle() {
   sel.addEventListener("click", ev => {
     const b = ev.target.closest("button[data-theme]");
     if (!b) return;
-    document.documentElement.dataset.theme = b.dataset.theme;
     try { localStorage.setItem("hermesMetricsTheme", b.dataset.theme); } catch (e) {}
-    syncPressedGroup(sel, b);
-    renderAll();   // canvas sparklines + chart colors derive from theme vars
+    const apply = () => {
+      document.documentElement.dataset.theme = b.dataset.theme;
+      syncPressedGroup(sel, b);
+      renderAll();   // canvas sparklines + chart colors derive from theme vars
+    };
+    // Fade the new theme in over a snapshot of the old one, like dimming lights.
+    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (document.startViewTransition && !reduce) document.startViewTransition(apply);
+    else apply();
   });
 }
 
@@ -407,8 +437,8 @@ function isTypingTarget(t) {
   return Boolean(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable));
 }
 function anyDialogOpen() {
-  const env = $("envmode-dialog"), bm = $("bmmark-dialog");
-  return Boolean((env && env.open) || (bm && bm.open));
+  const bm = $("bmmark-dialog");
+  return Boolean(bm && bm.open);
 }
 function moveFeedFocus(delta) {
   const rows = [...document.querySelectorAll("#feed tr[tabindex]")];
@@ -419,8 +449,7 @@ function moveFeedFocus(delta) {
 }
 document.addEventListener("keydown", ev => {
   if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey) return;
-  const overview = $("page-overview");
-  if (!overview || overview.hidden) return;   // benchmark page has its own flow
+  if ((document.body.dataset.page || "overview") !== "overview") return;   // benchmark/events have their own flow
   if (ev.key === "/" && !isTypingTarget(ev.target)) {
     ev.preventDefault();
     $("searchfilter").focus();
@@ -519,7 +548,10 @@ function syncViewControls() {
         || (rangeMode.type === "day" && b.dataset.day != null && Number(b.dataset.day) === rangeMode.offset);
       if (isMatch) matched = b;
     }
-    if (matched) syncPressedGroup(group, matched);
+    if (matched) {
+      syncPressedGroup(group, matched);
+      if (window.HermesWorkspace && window.HermesWorkspace.rangeResync) window.HermesWorkspace.rangeResync();
+    }
   }
 }
 let lastAppliedHash = null;
@@ -531,6 +563,7 @@ function hashViewParams() {
   const rest = hash.slice(1);
   if (rest === "" || rest === "benchmark" || rest.startsWith("benchmark/")) return null;
   if (rest === "events" || rest.startsWith("events/")) return null;  // events route owns the hash
+  if (rest === "compression" || rest.startsWith("compression/")) return null;  // so does compression
   return rest;
 }
 function applyHashState() {
@@ -544,6 +577,7 @@ function writeHashState() {
   const hash = (location.hash || "#/").replace(/^#/, "");
   if (hash.startsWith("/benchmark")) return;   // the benchmark route owns the hash
   if (hash.startsWith("/events")) return;      // the events route owns the hash
+  if (hash.startsWith("/compression")) return;   // so does compression
   const qs = serializeViewState();
   const target = qs ? `#/${qs}` : "#/";
   lastAppliedHash = qs;

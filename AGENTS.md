@@ -24,6 +24,9 @@ warn by default). Stdlib-only Python (`app.py`) + vanilla JS in `static/`.
 
 `python3 -m unittest discover -s tests -p "test_*.py"` (unittest, not pytest).
 JS syntax check: `node --check static/<file>.js`.
+Demo/lab pages (`static/demo-*.html`, `demo-*.js`) are **gitignored and
+untracked** — local-only, so the lab URLs below 404 on a fresh clone. Ship
+one deliberately with `git add -f static/demo-x.html`.
 Widget Lab carry-over helpers: `node --test tests/widget-lab-hermes.test.js`
 (usable set at `/static/demo-usable.html`, original mocks at `/static/demo-widget-lab.html`, mapping in `docs/WIDGET-LAB-CARRY.md`).
 Hover tips (`{title, meta}`) cover every carry-over chart; live `/api` wiring is still one-by-one.
@@ -124,8 +127,8 @@ adapter over it.
 The overview is a sidebar-workspace layout (`static/workspace.css` +
 `static/workspace.js`, loaded before `main.js`):
 
-- Category switching (rail ⇄ tabs ⇄ `.workspace[data-ws]`) persists in
-  `localStorage["hermesMetricsWorkspace"]` — never the URL hash.
+- Category switching (rail ⇄ `.workspace[data-ws]` — the `#wscats` tabs are
+  gone) persists in `localStorage["hermesMetricsWorkspace"]` — never the URL hash.
 - **Charts measure their containers at render time** — after any workspace
   switch or `<details>` toggle, `workspace.js` calls `renderAll()`. Hidden
   workspaces render zero-size until then.
@@ -137,16 +140,31 @@ The overview is a sidebar-workspace layout (`static/workspace.css` +
   `~/.hermes/logs/agent.log` by `forwarder.py`) plus client-side R13
   empty-response stats from `assistant_content_chars` — mirrors of
   `health_rules.py` R12/R13 (beta widgets `guardrail-halt-detector` /
-  `empty-response-detector`).
+  `empty-response-detector`). Live ops panel order is severity-first:
+  guardrails, per-model variance, then MoA execution.
+- Every diagnostic `<details>` gets a `.diagsum` chip injected at boot
+  (`refreshDiagnosticSummaries` in `main.js`): `diagnosticSummary` returns
+  `[text, hasData, warn]` — the chip summarizes the panel while collapsed
+  (e.g. MoA median turn time, worst-host RAM ≥85% as `warn`/`--critical`,
+  guardrail event counts), and panels with data auto-open until the user
+  toggles one manually (`diagnosticUserToggled`, session-only).
+- The Model pool panel also lists recent load/evict transitions
+  (`poolChanges` in `fleet.js`, contiguous ≤10 min snapshot diffs) under the
+  "pool now" chips.
+- The Fleet workspace leads with a "Hosts" panel (`#fleetpage`) rendered by
+  the same `renderFleetInto` as the overview fleet card (cloud pseudo-host
+  included) — the Fleet page is the superset of the overview strip. Variance
+  rows flag `drift ▲/▼` when the latest call lands outside its own p25–p75
+  box (n≥4). Fleet/Live-ops summaries carry a `.diagwhy` one-liner stating
+  what the panel is worth monitoring for.
 - Themes: `html[data-theme]` = light / dark / hermes / auto. `hermes`
   redefines the same CSS vars (index.html inline style) + loads
   `hermes-*.woff2`; canvas colors resolve via `cssColorTriplet()`, SVG uses
   `var()` directly — no JS changes per theme.
-- `/static/classic.html` is the frozen pre-workspace layout (escape hatch,
-  linked in the rail footer). Delete it once the new layout is proven.
-- `#page-overview[hidden]` must keep `display:none` — the workspace CSS sets
-  `display:flex` on the section, which would otherwise beat the `hidden`
-  attribute used by the benchmark/events routers.
+- Routing hides the overview via `body[data-page]` CSS (`workspace.css`),
+  driven by `syncRoute` — not the `hidden` attribute. The
+  `#page-overview[hidden]` `display:none` rule stays as a safety net because
+  the workspace CSS sets `display:flex` on the section.
 
 ## #/events page (hitl-v1 event feed)
 
