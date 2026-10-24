@@ -182,6 +182,15 @@ class HttpNewEndpointsTest(unittest.TestCase):
         self.assertEqual(about["records"], 0)
         self.assertIsNone(about["oldest_ts"])
 
+    def test_about_advertises_capabilities(self):
+        status, about = get_json(self.base_url + "/api/about")
+        self.assertEqual(status, 200)
+        caps = about.get("capabilities")
+        self.assertIsInstance(caps, list)
+        for expected in ("metrics-ingest", "fleet-metrics-db", "host-checks",
+                         "usage-map", "benchmarks", "hitl-events", "health-findings"):
+            self.assertIn(expected, caps)
+
     def test_recent_exclude_kinds(self):
         now = time.time()
         records = [
