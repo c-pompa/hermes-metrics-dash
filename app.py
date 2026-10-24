@@ -182,6 +182,18 @@ RETENTION_DAYS = float(os.environ.get("METRICS_RETENTION_DAYS", "30"))
 # pruned after this many hours; host_stats is downsampled to one row per host
 # per 5 minutes beyond it.
 HEARTBEAT_HOURS = float(os.environ.get("METRICS_HEARTBEAT_HOURS", "48"))
+
+# Advertised in GET /api/about so sibling apps (the Operations plugin) can
+# feature-detect what this dashboard provides instead of duplicating it.
+CAPABILITIES = (
+    "metrics-ingest",       # POST /ingest (per-host tokens)
+    "fleet-metrics-db",     # metrics/metrics.db, fleet-wide records
+    "host-checks",          # conformance_results + health_findings probes
+    "usage-map",            # /api/usage-map
+    "benchmarks",           # /api/benchmark/*
+    "hitl-events",          # /api/hitl-events
+    "health-findings",      # /api/findings
+)
 # Health-rule snapshots: every HEALTH_SNAPSHOT_INTERVAL_S the trailing
 # HEALTH_SNAPSHOT_WINDOW_H of records is scored by health_rules and persisted
 # (see health_snapshot_loop). METRICS_HEALTH_SNAPSHOTS=0 disables the thread.
@@ -1484,6 +1496,7 @@ class Handler(BaseHTTPRequestHandler):
                 size = None
             self._json({
                 "revision": APP_REVISION,
+                "capabilities": list(CAPABILITIES),
                 "db_bytes": size,
                 "records": self.store.count_records(),
                 "oldest_ts": self.store.oldest_ts(),
