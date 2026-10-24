@@ -12,6 +12,8 @@
     sortDir: "desc",
     filters: { q: "", host: "", usage: "", exp: "", yieldMin: "" },
     cat: "all",
+    page: 0,
+    pageSize: 100,
     pollTimer: null,
   };
 
@@ -332,8 +334,18 @@
       `<option value="${esc(u)}" ${STATE.filters.usage === u ? "selected" : ""}>${esc(u)}</option>`).join("");
 
     const rows = filteredSorted();
-    $("bmShown").textContent = String(rows.length);
-    $("bmTotal").textContent = String(STATE.samples.length);
+    // Page the rows: thousands of <tr>s make the page huge and every 30s poll
+    // re-render slow. The page index survives polls; filters/sort reset it.
+    const pages = Math.max(1, Math.ceil(rows.length / STATE.pageSize));
+    STATE.page = Math.min(STATE.page, pages - 1);
+    const start = STATE.page * STATE.pageSize;
+    const view = rows.slice(start, start + STATE.pageSize);
+    $("bmShown").textContent = view.length ? `${start + 1}–${start + view.length}` : "0";
+    $("bmTotal").textContent = rows.length === STATE.samples.length
+      ? String(rows.length) : `${rows.length} (filtered from ${STATE.samples.length})`;
+    $("bmPageInfo").textContent = `Page ${STATE.page + 1} of ${pages}`;
+    $("bmPrev").disabled = STATE.page === 0;
+    $("bmNext").disabled = STATE.page >= pages - 1;
     const chips = [];
     if (STATE.filters.q) chips.push(`search “${STATE.filters.q}”`);
     if (STATE.filters.host) chips.push(STATE.filters.host);
@@ -350,7 +362,7 @@
       th.setAttribute("aria-sort", active ? (STATE.sortDir === "asc" ? "ascending" : "descending") : "none");
     });
 
-    const body = rows.map((r) => {
+    const body = view.map((r) => {
       const y = Number(r.yield);
       const yClass = y >= 0.5 ? "bm-good" : "bm-bad";
       const help = STATE.usageHelp[r.usage] || "Stack role for this sample.";
@@ -440,6 +452,7 @@
       $("bmYieldMin").value = "";
       STATE.sortKey = "ts";
       STATE.sortDir = "desc";
+      STATE.page = 0;
       render();
     });
     $("bmTable").querySelector("thead").addEventListener("click", (ev) => {
@@ -452,6 +465,21 @@
         STATE.sortKey = key;
         STATE.sortDir = "asc";
       }
+      STATE.page = 0;
+      renderTable();
+    });
+    function turnPage(delta) {
+      STATE.page += delta;
+      renderTable();
+      // Bottom-of-table buttons: bring the new page's first rows into view.
+      const card = $("bmTable").closest(".bm-card");
+      if (card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: "start" });
+    }
+    $("bmPrev").addEventListener("click", () => turnPage(-1));
+    $("bmNext").addEventListener("click", () => turnPage(1));
+    $("bmPageSize").addEventListener("change", () => {
+      STATE.pageSize = Number($("bmPageSize").value);
+      STATE.page = 0;
       renderTable();
     });
     $("bmHours").addEventListener("click", (ev) => {
@@ -512,14 +540,12 @@
     STATE.filters.usage = $("bmUsage").value;
     STATE.filters.exp = $("bmExp").value;
     STATE.filters.yieldMin = $("bmYieldMin").value;
+    STATE.page = 0;
     renderTable();
   }
 
   window.HermesBenchmark = {
     show() {
-      $("page-overview").hidden = true;
-      $("page-benchmark").hidden = false;
-      document.body.dataset.page = "benchmark";
       if (!STATE._bound) { bind(); STATE._bound = true; }
       loadData().catch(console.error);
       // The SSE stream carries metric records only, not benchmark samples —
@@ -529,9 +555,6 @@
       }
     },
     hide() {
-      $("page-benchmark").hidden = true;
-      $("page-overview").hidden = false;
-      document.body.dataset.page = "overview";
       if (STATE.pollTimer) {
         clearInterval(STATE.pollTimer);
         STATE.pollTimer = null;

@@ -290,9 +290,9 @@ class PluginRelayTest(EnvCase):
 
         self.assertEqual(client.post("/write/usage-map", json={}).status_code, 503)
         os.environ["METRICS_ADMIN_TOKEN"] = "adm"
-        resp = client.post("/write/env-mode", json={"mode": "x"})
+        resp = client.post("/write/usage-map", json={"x": 1})
         self.assertEqual((resp.status_code, resp.json()), (200, {"ok": True}))
-        self.assertEqual(self.server.posts[-1][0], "/api/env-mode")
+        self.assertEqual(self.server.posts[-1][0], "/api/usage-map")
         self.assertEqual(client.post("/write/ingest", json={}).status_code, 404)
 
 

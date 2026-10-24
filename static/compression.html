@@ -1,5 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="auto">
+<script>
+try { document.documentElement.dataset.theme = localStorage.getItem("hermesMetricsTheme") || "auto"; } catch (e) {}
+// Embedded in the dashboard (#/compression): the host page supplies the title
+// and navigation, and a theme change there reaches us as a storage event.
+if (new URLSearchParams(location.search).has("embed")) document.documentElement.classList.add("embed");
+addEventListener("storage", (e) => { if (e.key === "hermesMetricsTheme") document.documentElement.dataset.theme = e.newValue || "auto"; });
+</script>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,6 +21,39 @@
 @font-face { font-family: "Collapse"; src: url("hermes-Collapse-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
 @font-face { font-family: "Mondwest"; src: url("hermes-Mondwest-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 :root {
+  --page: #f4f4f0; --surface-1: #ffffff;
+  --ink-1: #1c1c1a; --ink-2: #52514e; --ink-3: #82806f;
+  --grid: #efeee8; --axis: #b5b3a6; --ring: #e7e6e0;
+  --good: #006300; --critical: #e05c5c; --warn: #8a6300;
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #1a1a18; --surface-1: #22221f;
+  --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
+  --grid: #2d2d29; --axis: #5f5d53; --ring: #373732;
+  --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-theme="auto"] {
+    color-scheme: dark;
+    --page: #1a1a18; --surface-1: #22221f;
+    --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
+    --grid: #2d2d29; --axis: #5f5d53; --ring: #373732;
+    --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
+  }
+}
+/* Dashboard palette mapped onto this page's original token names, so the
+   scripts below (which only use var()) follow the theme with no changes. */
+html:not([data-theme="hermes"]) {
+  --background: var(--page); --panel-bg: var(--surface-1); --pop-bg: var(--surface-1);
+  --mid: var(--ink-1); --mid-90: var(--ink-1); --mid-75: var(--ink-2); --mid-55: var(--ink-3);
+  --mid-30: var(--axis); --mid-16: var(--ring); --mid-08: var(--grid);
+  --fg: var(--ink-1); --green: var(--good); --amber: var(--warn); --red: var(--critical);
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-body: var(--font-display); --font-title: var(--font-display);
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+}
+html[data-theme="hermes"] {
   --background: #041c1c;
   --mid: #ffe6cb;
   --mid-90: rgba(255,230,203,.9);
@@ -30,12 +70,13 @@
   --font-body: "Collapse", system-ui, sans-serif;
   --font-title: "Mondwest", Georgia, serif;
   --font-mono: "Courier Prime", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --panel-bg: rgba(4,28,28,.55); --pop-bg: #062424;
 }
 * { box-sizing: border-box; margin: 0; }
 body {
-  background: linear-gradient(rgba(4,28,28,.9), rgba(4,28,28,.94)), url("hermes-bg.jpg") center / cover fixed no-repeat, var(--background);
+  background: var(--background);
   color: var(--fg);
-  font: 15px/1.55 var(--font-body);
+  font: 13px/1.5 var(--font-body);
   padding: 0 20px 40px; max-width: 1500px; margin: 0 auto;
 }
 a { color: var(--mid); text-decoration: none; }
@@ -63,8 +104,8 @@ a:hover { text-decoration: underline; }
 .chip.on { background: var(--mid); color: var(--background); font-weight: 700; }
 .chiprow { display: inline-flex; gap: 6px; }
 .card {
-  background: rgba(4,28,28,.55); border: 1px solid var(--mid-16);
-  padding: 16px 18px; margin-bottom: 18px;
+  background: var(--panel-bg); border: 1px solid var(--mid-16);
+  padding: 12px 14px; margin-bottom: 12px;
 }
 .sect-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .sect-head h2 {
@@ -81,7 +122,7 @@ a:hover { text-decoration: underline; }
 .llab { font-family: var(--font-mono); font-size: 12px; text-transform: uppercase; letter-spacing: .14em; color: var(--mid-90); display: inline-flex; align-items: center; gap: 8px; }
 .swatch { display: inline-block; width: 9px; height: 9px; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(370px, 1fr)); gap: 14px; }
-.panel { background: rgba(4,28,28,.45); border: 1px solid var(--mid-16); padding: 12px 14px; }
+.panel { background: var(--panel-bg); border: 1px solid var(--mid-16); padding: 12px 14px; }
 .sess-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 2px; }
 .sess-head .sid { font-family: var(--font-title); font-size: 15px; color: var(--fg); letter-spacing: .02em; }
 .sess-head .mdl { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .1em; color: var(--mid-55); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -100,7 +141,7 @@ a:hover { text-decoration: underline; }
 .beta-wrap .notif { position: absolute; top: -4px; right: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); border: 1px solid var(--background); }
 .beta-pop {
   display: none; position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; width: 340px;
-  background: #062424; border: 1px solid var(--mid-30); padding: 12px 14px;
+  background: var(--pop-bg); border: 1px solid var(--mid-30); padding: 12px 14px;
   font-family: var(--font-mono); font-size: 11px; letter-spacing: .03em; text-transform: none;
   color: var(--mid-90); box-shadow: 0 6px 18px rgba(0,0,0,.5); white-space: normal;
 }
@@ -140,8 +181,8 @@ a:hover { text-decoration: underline; }
 .clickable:hover { border-bottom-color: var(--mid); }
 .sess-name { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--mid); margin: 2px 0 5px; }
 tr.evrow { cursor: pointer; }
-tr.evrow:hover td { background: rgba(255,230,203,.05); }
-tr.evdetail td { white-space: normal; padding: 10px 12px; background: rgba(4,28,28,.65); border-bottom: 1px solid var(--mid-16); }
+tr.evrow:hover td { background: var(--mid-08); }
+tr.evdetail td { white-space: normal; padding: 10px 12px; background: var(--panel-bg); border-bottom: 1px solid var(--mid-16); }
 .evname { color: var(--mid); }
 .everr { color: var(--red); word-break: break-word; display: block; margin: 4px 0; }
 .evtl { margin-top: 6px; }
@@ -152,7 +193,7 @@ svg text { font: 10px var(--font-mono); fill: var(--mid-55); letter-spacing: .05
 svg .grid line { stroke: var(--mid-08); stroke-width: 1; }
 #tooltip {
   position: fixed; pointer-events: none; display: none; z-index: 10;
-  background: #062424; border: 1px solid var(--mid-30);
+  background: var(--pop-bg); border: 1px solid var(--mid-30);
   padding: 8px 11px; font-family: var(--font-mono); font-size: 11px; min-width: 170px; max-width: 330px;
   color: var(--fg); box-shadow: 0 6px 18px rgba(0,0,0,.45);
 }
@@ -167,6 +208,28 @@ td.good { color: var(--green); }
 td.bad { color: var(--red); }
 .empty { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--mid-55); padding: 22px; text-align: center; }
 @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } .lval { font-size: 17px; } }
+/* LLM Dashboard look (all themes except hermes): rounded cards, small uppercase
+   panel headers, sans labels instead of the hermes display/mono caps. */
+html:not([data-theme="hermes"]) body { padding: 0 24px 32px; }
+html:not([data-theme="hermes"]) .topbar h1 { font-size: 16px; font-weight: 650; letter-spacing: 0; text-transform: none; }
+html:not([data-theme="hermes"]) .card { border-radius: 3px; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+html:not([data-theme="hermes"]) .panel { border-radius: 3px; }
+/* A second header inside a card (Error Breakdown) is a sub-label, not another bar. */
+html:not([data-theme="hermes"]) .sect-head.sub { margin: 16px 0 8px; padding: 0; border: 0; }
+html:not([data-theme="hermes"]) .sect-head { margin: -12px -14px 12px; padding: 10px 14px; border-bottom: 1px solid var(--mid-16); }
+html:not([data-theme="hermes"]) .sect-head h2 { font-size: 10.5px; font-weight: 600; letter-spacing: .09em; color: var(--ink-2); }
+html:not([data-theme="hermes"]) .sect-head .meta,
+html:not([data-theme="hermes"]) .meta-line { font-family: var(--font-body); text-transform: none; letter-spacing: 0; font-size: 11.5px; color: var(--ink-3); }
+html:not([data-theme="hermes"]) .chip { padding: 4px 10px; font-size: 11px; letter-spacing: .06em; border-color: var(--ring); }
+html:not([data-theme="hermes"]) .lval { font-family: var(--font-mono); font-weight: 600; font-size: 18px; }
+html:not([data-theme="hermes"]) .llab { font-size: 10.5px; letter-spacing: .09em; color: var(--ink-2); }
+html:not([data-theme="hermes"]) .sess-head .sid,
+html:not([data-theme="hermes"]) .model-row .name { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; }
+html:not([data-theme="hermes"]) td { border-bottom-style: solid; }
+html:not([data-theme="hermes"]) .finding, html:not([data-theme="hermes"]) .trend { border-bottom-style: solid; }
+html.embed .topbar h1, html.embed .topbar > a.chip { display: none; }
+html.embed .topbar { padding: 10px 0 8px; }
+html.embed body { padding: 0 2px 12px 0; background: transparent; }
 </style>
 <link rel="stylesheet" href="/static/icons.css">
 </head>
@@ -193,7 +256,7 @@ td.bad { color: var(--red); }
 <div class="card">
   <div class="sect-head"><h2>Health &amp; Recommendations</h2><span class="meta">rule checks over the selected range</span><span class="spacer"></span><span id="betaBadge"></span></div>
   <div id="findings"></div>
-  <div class="sect-head" style="margin-top:16px"><h2 style="font-size:13px">Error Breakdown</h2><span class="meta" id="errtotal"></span></div>
+  <div class="sect-head sub"><h2>Error Breakdown</h2><span class="meta" id="errtotal"></span></div>
   <div id="errbuckets"></div>
 </div>
 

@@ -184,7 +184,7 @@
   .hev-back { color: var(--s1); cursor: pointer; display: inline-block; margin-bottom: 5px; }
   .hev-back:hover { text-decoration: underline; }
   .hev-drill { color: var(--s5); margin-bottom: 4px; }
-  .hev-tt { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--s1); border-radius: 8px; padding: 6px 9px; font-size: var(--fs-xs); max-width: 250px; display: none; z-index: 5; box-shadow: var(--card-shadow); }
+  .hev-tt { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--s1); border-radius: 3px; padding: 6px 9px; font-size: var(--fs-xs); max-width: 250px; display: none; z-index: 5; box-shadow: var(--card-shadow); }
   .hev-tt b { color: var(--s1); display: block; }
   .hev-tt .h { color: var(--ink-3); font-size: var(--fs-xs); }
   .hev-details { display: none; border-top: 1px solid var(--grid); padding: 9px 12px; font-size: var(--fs-sm); }

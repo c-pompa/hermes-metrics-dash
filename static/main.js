@@ -255,9 +255,17 @@ function renderPool(rs) {
     $("poolnow").innerHTML = `<div class="empty">${guidance}</div>`;
     return;
   }
-  $("poolnow").innerHTML = `<span class="pool-now">pool now:</span>` +
+  let html = `<span class="pool-now">pool now:</span>` +
     [...pool.entries()].sort().map(([m, d]) =>
       `<button class="chip mchip${m === modelFilter ? " active" : ""}" type="button" data-model="${esc(m)}" ${focusKeyAttribute("pool-model", m)} aria-pressed="${m === modelFilter}"><span class="msw" style="background:${colorFor(m)}"></span>${esc(m)}${d ? ` <span class="pool-dev">@ ${esc(d)}</span>` : ""}</button>`).join("");
+  const changes = typeof poolChanges === "function" ? poolChanges().slice(0, 6) : [];
+  if (changes.length) {
+    html += `<div class="pool-changes">` + changes.map(c => {
+      const name = c.model.length > 28 ? c.model.slice(0, 27) + "…" : c.model;
+      return `<span><span class="${c.kind === "load" ? "up" : "down"}">${c.kind === "load" ? "▲" : "▼"}</span> ${esc(name)} ${c.kind === "load" ? "loaded" : "evicted"} @ ${esc(c.host)} · ${esc(fmtAgo(c.ts))}</span>`;
+    }).join("") + `</div>`;
+  }
+  $("poolnow").innerHTML = html;
 }
 
 /* ---------- per-model variance (range band · p25–p75 box · median tick · latest dot) ---------- */
@@ -271,7 +279,10 @@ function renderVariance(rs) {
     if (!byModel.has(key)) byModel.set(key, []);
     byModel.get(key).push(r);
   }
-  if (!byModel.size) { $("variance").innerHTML = '<div class="empty">no requests in range</div>'; return; }
+  if (!byModel.size) {
+    $("variance").innerHTML = '<div class="empty">no requests in range</div>';
+    return;
+  }
   const stats = [...byModel.entries()].map(([m, list]) => {
     list.sort((a,b) => a.ts - b.ts);
     const vals = list.map(r => r[metric]);
@@ -285,7 +296,14 @@ function renderVariance(rs) {
   const pool = loadedNow(filteredTelemetry());
   varianceStatsHtml.clear();
   $("variance").innerHTML = stats.map(s => {
-    const defaultStats = `last <b>${fmtV(s.last)}</b> · med ${fmtV(s.med)} · ${fmtV(s.min)}–${fmtV(s.max)} · n ${s.n}`;
+    // Drift flag: latest call outside its own p25–p75 box (needs a few
+    // samples so one-off pairs don't cry wolf) — the chart's signal, surfaced.
+    // Red when the drift is for the worse (slower/longer), green otherwise.
+    const drift = s.n >= 4 && (s.last < s.p25 || s.last > s.p75)
+      ? (s.last > s.p75 ? "▲" : "▼") : null;
+    const worse = metric === "tps" ? s.last < s.p25 : s.last > s.p75;
+    const defaultStats = `last <b>${fmtV(s.last)}</b> · med ${fmtV(s.med)} · ${fmtV(s.min)}–${fmtV(s.max)} · n ${s.n}`
+      + (drift ? ` · <span class="drift${worse ? "" : " better"}">drift ${drift}</span>` : "");
     varianceStatsHtml.set(s.m, defaultStats);
     const box = s.p75 > s.p25
       ? `<div class="vbox" style="left:${pc(s.p25)};width:${((s.p75 - s.p25) / gmax * 100).toFixed(2)};background:color-mix(in srgb, ${colorFor(s.m)} 18%, transparent);border-color:color-mix(in srgb, ${colorFor(s.m)} 45%, transparent)"></div>`
@@ -692,6 +710,16 @@ function exportFeedCsv() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return csv;
 }
+// Row badge: HTTP status in the error text ("429 rate limited", "status 502"),
+// else a coarse class so every error row carries a red marker.
+function errorCode(r) {
+  const text = String(r.error || "");
+  const m = text.match(/\b([45]\d\d)\b/);
+  if (m) return m[1];
+  if (/timeout|timed out/i.test(text)) return "TIMEOUT";
+  if (/connection|connect/i.test(text)) return "CONN";
+  return "ERR";
+}
 function renderErrors(rs) {
   const allErrors = rs.filter(r => r.kind === "error").slice().sort((a, b) =>
     (Number(b.ts) || 0) - (Number(a.ts) || 0) || stableRecordKey(a).localeCompare(stableRecordKey(b))
@@ -706,8 +734,10 @@ function renderErrors(rs) {
     <div class="error-item tip-target" data-tip-scope="error" data-tip-model="${esc(r.model || "?")}" data-tip-host="${esc(r.host || "?")}"
       data-tip-time="${esc(fmtTime(r.ts))}" data-tip-convo="${esc(shortSess(r.session_title || r.session_id))}"
       data-tip-error="${esc(r.error || "request failed without an error message")}">
-      <div><b>${fmtTime(r.ts)}</b> · ${esc(r.host || "?")} · ${esc(r.model || "?")} · ${esc(shortSess(r.session_title || r.session_id))}</div>
-      <div class="message">${esc(r.error || "request failed without an error message")}</div>
+      <span class="et">${fmtTime(r.ts)}</span>
+      <div class="eb"><div class="message">${esc(r.error || "request failed without an error message")}</div>
+        <div class="em">${esc(r.model || "?")} · ${esc(r.host || "?")} · ${esc(shortSess(r.session_title || r.session_id))}</div></div>
+      <span class="ecode">${esc(errorCode(r))}</span>
     </div>`).join("");
 }
 
@@ -719,7 +749,8 @@ function renderCharts(rs) {
 const diagnosticElements = [...document.querySelectorAll(".diagnostic")];
 function renderDiagnostic(detail, rs) {
   const name = detail.dataset.diagnostic;
-  if (name === "pool") renderPool(filteredTelemetry());
+  if (name === "hosts") renderFleet(rs);
+  else if (name === "pool") renderPool(filteredTelemetry());
   else if (name === "moa") renderWaterfall(rs);
   else if (name === "host") renderHosts(filteredTelemetry());
   else if (name === "context") renderCtx(rs);
@@ -749,30 +780,69 @@ for (const detail of diagnosticElements) {
 function diagnosticSummary(name, rs, telemetry) {
   const reqs = rs.filter(r => REQUEST_KINDS.includes(r.kind));
   switch (name) {
+    case "hosts": {
+      const hosts = new Set(telemetry.filter(r => r.kind === "host_stats").map(r => r.host));
+      const n = loadedNow(telemetry).size;
+      return hosts.size ? [`${hosts.size} hosts · ${n} loaded`, true] : ["no stats", false];
+    }
     case "pool": {
       const n = loadedNow(telemetry).size;
       return n ? [`${n} loaded`, true] : ["none loaded", false];
     }
     case "moa": {
-      const n = rs.filter(r => r.kind === "moa_turn").length;
-      return n ? [`${n} turns`, true] : ["no turns", false];
+      const durs = rs.filter(r => r.kind === "moa_turn" && r.duration_s > 0).map(r => r.duration_s);
+      return durs.length ? [`med ${fmtDuration(median(durs))} · ${durs.length} turns`, true] : ["no turns", false];
     }
     case "host": {
-      const hosts = new Set(telemetry.filter(r => r.kind === "host_stats").map(r => r.host));
-      return hosts.size ? [`${hosts.size} hosts`, true] : ["no stats", false];
+      // Latest sample per host; warn when the worst RAM% crosses the fleet
+      // meter's .hot threshold (85%) so the collapsed panel still flags it.
+      const latest = new Map();
+      for (const r of telemetry) {
+        if (r.kind !== "host_stats" || !r.host) continue;
+        const prev = latest.get(r.host);
+        if (!prev || r.ts >= prev.ts) latest.set(r.host, r);
+      }
+      if (!latest.size) return ["no stats", false];
+      let worst = null;
+      for (const [h, r] of latest) {
+        if (r.mem_total_gb > 0 && r.mem_used_gb != null) {
+          const pct = r.mem_used_gb / r.mem_total_gb * 100;
+          if (!worst || pct > worst.pct) worst = { h, pct };
+        }
+      }
+      if (worst && worst.pct >= 85) return [`${worst.h} RAM ${worst.pct.toFixed(0)}%`, true, true];
+      return [`${latest.size} hosts`, true];
     }
     case "context":
     case "efficiency":
       return reqs.length ? [`${reqs.length} calls`, true] : ["no calls", false];
     case "variance": {
-      const models = new Set(reqs.map(r => r.model).filter(Boolean));
-      return models.size ? [`${models.size} models`, true] : ["no calls", false];
+      // Top median for the current metric — max-first, matching the chart's
+      // own sort; the headline number the box-and-band chart expands on.
+      const byModel = new Map();
+      for (const r of reqs) {
+        if (!r.model || !(r[metric] > 0)) continue;
+        if (!byModel.has(r.model)) byModel.set(r.model, []);
+        byModel.get(r.model).push(r[metric]);
+      }
+      if (!byModel.size) return ["no calls", false];
+      let top = null;
+      for (const [m, vals] of byModel) {
+        const med = median(vals);
+        if (!top || med > top.med) top = { m, med };
+      }
+      const fmtV = metric === "output_tokens" ? fmtTok : metric === "duration_s" ? fmtDuration : fmt1;
+      const topName = top.m.length > 18 ? top.m.slice(0, 17) + "…" : top.m;
+      return [`${byModel.size} models · top ${topName} med ${fmtV(top.med)}`, true];
     }
     case "guardrails": {
-      const n = rs.filter(r => r.kind === "guardrail_halt" || r.kind === "guardrail_block").length;
-      const e = emptyResponseStats(rs).length;
-      const total = n + e;
-      return total ? [`${n} events · ${e} empty-resp`, true] : ["none", false];
+      const events = rs.filter(r => r.kind === "guardrail_halt" || r.kind === "guardrail_block");
+      const halts = events.filter(r => r.kind === "guardrail_halt").length;
+      const empties = emptyResponseStats(rs);
+      const total = events.length + empties.length;
+      if (!total) return ["none", false];
+      const warn = halts > 0 || empties.some(b => b.empty >= 2);   // R13 fires at ≥2
+      return [`${events.length} events · ${empties.length} empty-resp`, true, warn];
     }
     case "conversations": {
       const roots = new Set(reqs.map(r => rootOf(r)).filter(Boolean));
@@ -783,15 +853,17 @@ function diagnosticSummary(name, rs, telemetry) {
 }
 // Keep diagnostic summary chips current, and auto-open sections that have
 // data so they're discoverable (until the user toggles them manually).
+// Chips return [text, hasData, warn] — warn paints the chip --critical.
 function refreshDiagnosticSummaries(rs) {
   const telemetry = filteredTelemetry();
   for (const detail of diagnosticElements) {
     const name = detail.dataset.diagnostic;
-    const [text, hasData] = diagnosticSummary(name, rs, telemetry);
+    const [text, hasData, warn] = diagnosticSummary(name, rs, telemetry);
     const chip = detail.querySelector(".diagsum");
     if (chip) {
       chip.textContent = text;
       chip.classList.toggle("has-data", hasData);
+      chip.classList.toggle("warn", !!warn);
     }
     if (hasData && !detail.open && !diagnosticUserToggled.has(name)) {
       detail.open = true;  // toggle listener renders the section
@@ -818,49 +890,51 @@ function renderAll() {
 }
 
 /* ---------- router / resize / boot ---------- */
+// Hash of the last overview view, so rail category links can return to it
+// (with its range and filters) from Benchmark/Events/Compression.
+let lastOverviewHash = "#/";
 function syncRoute() {
   if (typeof location === "undefined") return;
   const hash = (location.hash || "#/").replace(/^#/, "");
   const path = hash.startsWith("/") ? hash : "/" + hash;
   const onBenchmark = path === "/benchmark" || path.startsWith("/benchmark/");
   const onEvents = path === "/events" || path.startsWith("/events/");
-  const page = onEvents ? "events" : onBenchmark ? "benchmark" : "overview";
-  const topnav = document.getElementById("topnav");
-  if (topnav) {
-    topnav.querySelectorAll("a").forEach((a) => {
-      const active = a.dataset.nav === page;
-      a.classList.toggle("on", active);
-      if (active) a.setAttribute("aria-current", "page");
-      else a.removeAttribute("aria-current");
-    });
+  const page = onEvents ? "events" : onBenchmark ? "benchmark" : path.startsWith("/compression") ? "compression" : "overview";
+  // Benchmark, Events and Compression render inside the workspace layout (rail + topbar
+  // stay); body[data-page] hides the overview workspaces and its filters.
+  const prev = document.body.dataset.page;
+  document.body.dataset.page = page;
+  document.querySelectorAll("#wsrail .ws-nav a[data-page]").forEach((a) => {
+    const active = a.dataset.page === page;
+    a.classList.toggle("on", active);
+    if (active) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  if (page !== "overview") {
+    document.querySelectorAll("#wsrail .ws-nav a[data-cat]").forEach((a) => a.classList.remove("on"));
+    const crumb = document.getElementById("wscrumb");
+    if (crumb) crumb.textContent = { events: "Events", benchmark: "Benchmark", compression: "Compression" }[page];
   }
-  const overview = document.getElementById("page-overview");
   const bench = document.getElementById("page-benchmark");
   const eventsPage = document.getElementById("page-events");
-  if (page === "events") {
-    if (window.HermesBenchmark) window.HermesBenchmark.hide();
-    if (overview) overview.hidden = true;
-    if (bench) bench.hidden = true;
-    if (eventsPage) eventsPage.hidden = false;
-    if (window.HermesEvents) window.HermesEvents.show();
-    return;
+  if (bench) bench.hidden = page !== "benchmark";
+  if (eventsPage) eventsPage.hidden = page !== "events";
+  const comp = document.getElementById("page-compression");
+  if (comp) {
+    comp.hidden = page !== "compression";
+    // Load on visit, unload on leave: the embedded page polls on a timer.
+    const frame = comp.querySelector("iframe");
+    const want = page === "compression" ? frame.dataset.src : "about:blank";
+    // location.replace, not src: a src change adds a joint history entry, so Back
+    // would step through the iframe instead of leaving the page.
+    if (frame.dataset.cur !== want) { frame.dataset.cur = want; frame.contentWindow.location.replace(want); }
   }
-  if (window.HermesEvents) window.HermesEvents.hide();
-  if (eventsPage) eventsPage.hidden = true;
-  if (onBenchmark) {
-    if (window.HermesBenchmark) window.HermesBenchmark.show();
-    else {
-      if (overview) overview.hidden = true;
-      if (bench) bench.hidden = false;
-    }
-    return;
-  }
-  if (window.HermesBenchmark) {
-    window.HermesBenchmark.hide();
-  } else {
-    if (overview) overview.hidden = false;
-    if (bench) bench.hidden = true;
-  }
+  if (window.HermesEvents) window.HermesEvents[page === "events" ? "show" : "hide"]();
+  if (window.HermesBenchmark) window.HermesBenchmark[page === "benchmark" ? "show" : "hide"]();
+  if (page !== "overview") return;
+  lastOverviewHash = location.hash || "#/";
+  // Coming back from Benchmark/Events: restore the workspace the rail points at.
+  if (prev && prev !== "overview" && window.HermesWorkspace) window.HermesWorkspace.restore();
   // N8: arriving on (or editing to) a param hash re-applies the view state.
   // Range changes need a new history window; anything else just re-renders.
   const rest = hashViewParams();
@@ -875,7 +949,7 @@ window.addEventListener("resize", () => {
   if (resizeRaf) return;  // coalesce resize bursts into one render per frame
   resizeRaf = requestAnimationFrame(() => {
     resizeRaf = 0;
-    if ($("page-overview").hidden) return;  // benchmark page is up — nothing to redraw
+    if ((document.body.dataset.page || "overview") !== "overview") return;  // benchmark/events up — nothing to redraw
     const rs = filteredRecords();
     renderCharts(rs);
     renderKpiSparklines(rs);   // canvas sparklines + fleet cards are width-sensitive
@@ -945,14 +1019,16 @@ async function loadRouterCard() {
     notesEl.innerHTML = !notes.length
       ? `<div class="empty">No analysis notes yet.</div>`
       : notes.map(note => `
-        <div style="border-top:1px solid var(--grid);padding:8px 0">
-          <div><strong>${esc(note.title)}</strong>
-            <span class="feed-meta">${esc(note.ts || "")}${note.kind ? " · " + esc(note.kind) : ""}</span></div>
-          ${note.summary ? `<div style="margin:4px 0">${esc(note.summary)}</div>` : ""}
+        <details class="ntf">
+          <summary>
+            <span class="ntf-top">${note.kind ? `<span class="ntf-kind" data-kind="${esc(note.kind)}">${esc(note.kind)}</span>` : ""}<span class="ntf-ts">${esc(note.ts || "")}</span></span>
+            <span class="ntf-title">${esc(note.title)}</span>
+          </summary>
+          ${note.summary ? `<p class="ntf-sum">${esc(note.summary)}</p>` : ""}
           ${(note.details || []).length
-            ? `<ul style="margin:4px 0 0 18px;color:var(--ink-3)">${note.details.map(d => `<li>${esc(d)}</li>`).join("")}</ul>`
+            ? `<ul class="ntf-det">${note.details.map(d => `<li>${esc(d)}</li>`).join("")}</ul>`
             : ""}
-        </div>`).join("");
+        </details>`).join("");
   } catch (e) {
     notesEl.innerHTML = `<div class="empty">Notes unavailable (${esc(e.message)})</div>`;
   }
@@ -960,7 +1036,6 @@ async function loadRouterCard() {
 
 function startDashboard() {
   wireContextTips();
-  wireEnvModeControls();
   wireThemeToggle();
   syncRoute();
   loadRouterCard();
