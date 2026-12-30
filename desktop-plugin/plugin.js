@@ -743,6 +743,8 @@ function parseNote(n) {
 export default {
   id: ID, // must match the folder name
   name: 'Metrics Dashboard',
+  version: '0.5.0',
+  description: 'Live LLM metrics dashboard — recent requests, health findings, usage map, and a model-router interop view.',
   register(ctx) {
     const storage = ctx.storage
     // G1 section collapse state, persisted per section. The retired
@@ -794,9 +796,10 @@ export default {
     }
 
     refreshDashboardUrl()
-    // SDK has no top-level teardown hook (ctx exposes register/socket disposers
-    // only), so the periodic URL refresh simply idles for the plugin's lifetime.
-    setInterval(refreshDashboardUrl, 5 * 60 * 1000)
+    // Reclaim the periodic refresh on plugin disable/reload — otherwise each
+    // reload leaks one interval (an extra GET /health per 5 min per reload).
+    const urlRefreshTimer = setInterval(refreshDashboardUrl, 5 * 60 * 1000)
+    ctx.onDispose(() => clearInterval(urlRefreshTimer))
 
     function fetchRecent() {
       // Full-window replace — the poll is authoritative for what aged out.
@@ -856,8 +859,8 @@ export default {
       queryClient.setQueryData(RECENT_KEY, prev => mergePayload(prev, data))
     }
 
-    // ctx.socket returns a disposer; the SDK has no top-level teardown hook, so
-    // the socket lives for the plugin's lifetime (the backend reclaims it).
+    // ctx.socket is auto-tracked by the context (its disposer runs on
+    // plugin disable/hot-reload), so no explicit teardown is needed here.
     ctx.socket('/events', onEventsFrame)
 
     function MetricsChip() {
@@ -876,7 +879,7 @@ export default {
         label: down
           ? 'metrics dashboard unreachable'
           : s
-            ? `${s.requests} requests · ${fmt(s.tokens)} tokens (1h) — click to open dashboard`
+            ? `${s.requests} requests · ${fmt(s.tokens)} tokens (1h) — click to show/hide the metrics pane`
             : 'metrics — loading…',
         children: jsxs('button', {
           className: cn(
@@ -886,7 +889,7 @@ export default {
               : 'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
           ),
           type: 'button',
-          onClick: () => window.open(dashboardUrl(), '_blank'),
+          onClick: () => { safeHaptic('tap'); togglePane() },
           children: [
             jsx('span', { children: '⚡' }),
             jsx('span', {
@@ -1653,9 +1656,24 @@ export default {
       return jsxs('div', {
         className: 'flex h-full flex-col gap-2 p-3 text-sm',
         children: [
-          jsx('div', {
-            className: 'font-medium',
-            children: rv.up ? 'metrics · model router' : 'metrics'
+          jsxs('div', {
+            className: 'flex items-center justify-between',
+            children: [
+              jsx('div', {
+                className: 'font-medium',
+                children: rv.up ? 'metrics · model router' : 'metrics'
+              }),
+              jsx(Tip, {
+                label: 'Hide this pane — reopen via the metrics statusbar chip',
+                children: jsx('button', {
+                  className: 'px-1 text-(--ui-text-quaternary) transition-colors hover:text-foreground',
+                  type: 'button',
+                  'aria-label': 'Hide metrics pane',
+                  onClick: () => { safeHaptic('tap'); togglePane() },
+                  children: '✕'
+                })
+              })
+            ]
           }),
           jsxs('div', {
             className: 'min-h-0 flex-1 overflow-y-auto',
@@ -2085,13 +2103,28 @@ export default {
       })
     }
 
-    ctx.register({
+    // Single pane toggle shared by the pane's ✕ close button and the
+    // statusbar chip. The registry's `when` gate only re-resolves on registry
+    // mutation — re-registering our own pane id after the storage flip (put()
+    // replaces by id + notifies the area) is the deterministic poke that
+    // makes the shell adopt/drop the pane immediately. Unhiding also leaves
+    // Settings — the pane only exists in the main workspace view.
+    const togglePane = () => {
+      const next = !storage.get('paneHidden', false)
+      storage.set('paneHidden', next)
+      if (!next) host.navigate('/')
+      registerMetricsPane()
+    }
+
+    const registerMetricsPane = () => ctx.register({
       id: 'pane',
       area: 'panes',
       title: 'metrics',
       data: { placement: 'right', width: '260px' },
+      when: () => !storage.get('paneHidden', false),
       render: () => jsx(MetricsPane, {})
     })
+    registerMetricsPane()
 
     ctx.register({
       id: 'chip',
