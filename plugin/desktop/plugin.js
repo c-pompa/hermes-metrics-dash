@@ -1534,6 +1534,25 @@ export default {
       const metricSel = useValue(g1Metric)
       const dsv4Collapsed = useValue(g1Dsv4Collapsed)
       const dsv4Lens = useValue(g1Dsv4Lens)
+      // Dashboard URL override editing (footer "url" button). The override
+      // wins over the backend-resolved base_url and the loopback default;
+      // an empty save clears the override (back to auto).
+      const [urlEditOpen, setUrlEditOpen] = useState(false)
+      const [urlDraft, setUrlDraft] = useState('')
+      const openUrlEdit = () => {
+        setUrlDraft(storage.get('dashboardUrl', ''))
+        setUrlEditOpen(true)
+      }
+      const saveUrlOverride = () => {
+        const v = urlDraft.trim()
+        if (v) storage.set('dashboardUrl', v)
+        else storage.remove('dashboardUrl')
+        host.notify({
+          kind: 'success',
+          message: v ? `dashboard URL override set — ${v}` : 'dashboard URL override cleared'
+        })
+        setUrlEditOpen(false)
+      }
       const { data, isError, error } = useQuery({
         queryKey: RECENT_KEY,
         queryFn: fetchRecent,
@@ -2062,6 +2081,34 @@ export default {
           jsxs('div', {
             className: 'mt-auto flex flex-col gap-1',
             children: [
+              urlEditOpen
+                ? jsxs('div', {
+                    className: 'flex items-center gap-2',
+                    children: [
+                      jsx('input', {
+                        'aria-label': 'dashboard URL override',
+                        className: 'min-w-0 flex-1 rounded border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs text-(--ui-text-secondary) outline-none focus:border-(--ui-accent)',
+                        onChange: e => setUrlDraft(e.target.value),
+                        onKeyDown: e => { if (e.key === 'Enter') saveUrlOverride() },
+                        placeholder: 'empty = auto (backend-resolved)',
+                        type: 'text',
+                        value: urlDraft
+                      }),
+                      jsx('button', {
+                        className: 'shrink-0 whitespace-nowrap text-xs text-(--ui-accent) hover:underline',
+                        onClick: saveUrlOverride,
+                        type: 'button',
+                        children: 'save'
+                      }),
+                      jsx('button', {
+                        className: 'shrink-0 whitespace-nowrap text-xs text-(--ui-text-quaternary) hover:underline',
+                        onClick: () => setUrlEditOpen(false),
+                        type: 'button',
+                        children: 'cancel'
+                      })
+                    ]
+                  })
+                : null,
               jsx('div', {
                 className: 'truncate text-[0.6875rem] text-(--ui-text-quaternary)',
                 children: `gateway: ${gateway} · model: ${model || '—'} · ${live ? 'live' : 'polling'}`
@@ -2089,6 +2136,13 @@ export default {
                           })
                         })
                     : null,
+                  jsx('button', {
+                    className: 'shrink-0 whitespace-nowrap text-xs text-(--ui-accent) hover:underline',
+                    onClick: urlEditOpen ? () => setUrlEditOpen(false) : openUrlEdit,
+                    title: 'dashboard URL override (e.g. a Tailscale address)',
+                    type: 'button',
+                    children: 'url'
+                  }),
                   jsx('button', {
                     className: 'shrink-0 whitespace-nowrap text-xs text-(--ui-accent) hover:underline',
                     type: 'button',
