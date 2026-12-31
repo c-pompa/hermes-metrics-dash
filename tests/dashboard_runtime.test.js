@@ -11,7 +11,7 @@ const html = fs.readFileSync(htmlPath, "utf8");
 // The dashboard script was extracted from inline <script> into ordered
 // modules under static/; concatenate them in the page's load order to get
 // the same shared-scope program the inline script used to provide.
-const MODULE_ORDER = ["util.js", "benchmark.js", "state.js", "tips.js", "charts.js", "fleet.js", "filters.js", "envmode.js", "main.js"];
+const MODULE_ORDER = ["util.js", "benchmark.js", "state.js", "tips.js", "charts.js", "fleet.js", "filters.js", "main.js"];
 const inlineSource = MODULE_ORDER
   .map((f) => fs.readFileSync(path.resolve(__dirname, "..", "static", f), "utf8"))
   .join("\n");
@@ -230,23 +230,6 @@ function createHarness({ bootstrap = false, diagnosticState = {} } = {}) {
           json: async () => ({ loaded: {}, roles: [], notes: [] }),
         });
       }
-      // Env-mode status/preview/apply are orthogonal to history/SSE ordering tests.
-      if (href.includes("api/env-mode")) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({
-            active_mode: "restore-current",
-            modes: [
-              { id: "optimized-moa", label: "Optimized MoA" },
-              { id: "single-model", label: "Single-model" },
-              { id: "restore-current", label: "Restore current" },
-            ],
-            baseline_present: false,
-            diff: [],
-          }),
-        });
-      }
       operations.push("fetch");
       const pending = deferred();
       fetches.push({ options, pending, url });
@@ -439,14 +422,12 @@ test("late SSE handshake refreshes fallback history to close the gap", () => {
 test("operations controls precede the workspaces in the sidebar layout", () => {
   const rail = html.indexOf('id="wsrail"');
   const topbar = html.indexOf('class="ws-topbar"');
-  const cats = html.indexOf('id="wscats"');
   const summary = html.indexOf('id="operations-summary"');
   const workspaces = html.indexOf('class="ws-workspaces"');
 
   assert.ok(rail > 0, "sidebar rail is present");
   assert.ok(rail < topbar, "rail precedes the topbar controls");
-  assert.ok(topbar < cats, "topbar controls precede the category tabs");
-  assert.ok(cats < workspaces, "category tabs precede the workspaces");
+  assert.ok(topbar < workspaces, "topbar controls precede the workspaces");
   assert.ok(summary > workspaces, "overview workspace sits inside the workspace container");
   for (const id of ["searchfilter", "kindfilter", "errorsonly", "clearfilters"]) {
     assert.match(html, new RegExp(`id="${id}"`));
@@ -463,7 +444,7 @@ test("text, event kind, and errors-only filters compose and clear together", () 
     getWindow = () => [now - 10, now + 10];
     records = [
       { id: 1, ts: now, host: "mini", kind: "api", model: "gemma", session_id: "alpha", session_title: "Deploy" },
-      { id: 2, ts: now, host: "pomps", kind: "error", model: "qwen", session_id: "beta", error: "CUDA exhausted" },
+      { id: 2, ts: now, host: "winpc", kind: "error", model: "qwen", session_id: "beta", error: "CUDA exhausted" },
       { id: 3, ts: now, host: "mini", kind: "error", model: "gemma", session_id: "gamma", error: "timeout" }
     ];
     textFilter = "mini";
@@ -837,7 +818,9 @@ test("20k chart records stay within deterministic SVG budget and preserve critic
   assert.ok(result.sampledIds.includes(123), "errors are preserved");
   assert.ok(result.sampledIds.includes(10000), "relevant extrema are preserved");
   assert.ok(result.svgLength < 500000, `SVG output too large: ${result.svgLength}`);
-  assert.ok(result.elapsedMs < 1000, `20k render exceeded budget: ${result.elapsedMs}ms`);
+  // Wall-clock on a shared CI runner varies 20x (about 50ms local, up to 1.8s in CI); the
+  // ceiling only catches a pathological regression. The point and SVG limits above are the budget.
+  assert.ok(result.elapsedMs < 5000, `20k render exceeded budget: ${result.elapsedMs}ms`);
 });
 
 test("retained ID set evicts stale IDs and permits safe reuse", () => {
@@ -1275,7 +1258,7 @@ test("feed marks truncated completions and cloud-served rows", () => {
   `);
   const output = harness.run('$("feed").innerHTML');
 
-  assert.equal((output.match(/⚠trunc/g) || []).length, 1, "only finish_reason=length is marked");
+  assert.equal((output.match(/ico-warn" aria-hidden="true"><\/span>trunc/g) || []).length, 1, "only finish_reason=length is marked");
   assert.match(output, /chip cloud">cloud</, "model without device renders the cloud pill");
   assert.match(output, /chip host">mini</, "device value wins when present");
 });
@@ -1297,7 +1280,7 @@ test("CSV export serializes the visible feed rows client-side", () => {
 });
 
 test("redesign exposes fleet, banner, model stats, feed controls, and ops footer", () => {
-  for (const id of ["fleet", "healthbanner", "modelstats", "hbtoggle", "csvexport", "opsfooter", "envbadge"]) {
+  for (const id of ["fleet", "healthbanner", "modelstats", "hbtoggle", "csvexport", "opsfooter"]) {
     assert.match(html, new RegExp(`id="${id}"`), `#${id} present in the page`);
   }
   assert.match(html, /<kbd>\/<\/kbd> search/, "keyboard shortcut hint in the header");
@@ -1315,14 +1298,14 @@ test("model stats strip summarizes speed, latency, cost, cache, and truncation p
   const output = harness.run('$("modelstats").innerHTML');
 
   assert.match(output, /gemma/);
-  assert.match(output, /2 req/);
-  assert.match(output, /med <b>15\.0 t\/s<\/b>/);
+  assert.match(output, /<td class="num">2<\/td><td class="num">15\.0<\/td>/);
   assert.match(output, /p50 3\.0s/);
   assert.match(output, /p95 3\.9s/, "interpolated p95 over the two samples");
-  assert.match(output, /cache hit 50%/);
+  assert.match(output, /<td class="num">33%<\/td>/, "cached / (cached + uncached input), same as the tile");
   assert.match(output, /1 truncated/);
   assert.match(output, /\$0\.02/, "per-session max cost, not a cumulative sum");
-  assert.match(output, /kimi<\/span> · 1 req · cloud/);
+  assert.match(output, /title="kimi · p50 30\.0s · p95 30\.0s · cloud/);
+  assert.match(output, /<td class="num">3\.9<\/td>/, "p95 seconds column");
   assert.match(output, /reasoning 3\.1k \/ output 900 tok/);
 });
 
@@ -1343,7 +1326,7 @@ test("fleet strip renders liveness, meters, models, and load uptime", () => {
         { id: 5, ts: now - 10, kind: "pool_status", host: "mini", model: "qwen", device: "mini" },
         { id: 6, ts: now - 30, kind: "host_stats", host: "mini", cpu_load: 1.0, mem_used_gb: 9, mem_total_gb: 32 },
         { id: 7, ts: now - 5, kind: "host_stats", host: "mini", cpu_load: 1.5, mem_used_gb: 10, mem_total_gb: 32 },
-        { id: 8, ts: now - 4000, kind: "host_stats", host: "pomps", cpu_load: 0.5 }
+        { id: 8, ts: now - 4000, kind: "host_stats", host: "winpc", cpu_load: 0.5 }
       ];
       records = [{ id: 9, ts: now - 20, kind: "api", host: "mini", model: "gemma" }];
       renderFleet(filteredRecords());
@@ -1353,7 +1336,8 @@ test("fleet strip renders liveness, meters, models, and load uptime", () => {
   const fleet = harness.run('$("fleet").innerHTML');
 
   assert.match(fleet, /mini/);
-  assert.match(fleet, /CPU <b>1\.5<\/b>/);
+  assert.match(fleet, /CPU<\/span><span class="mbar"><\/span><span class="mv">load <b>1\.5<\/b>/);
+  assert.match(fleet, /style="width:31%"/, "memory meter = used / total");
   assert.match(fleet, /10\.0\/32\.0 GB/);
   assert.match(fleet, /class="fleetspark"/, "dual-series sparkline canvas rendered");
   assert.match(fleet, /gemma <span class="dev">· mini · up \?<\/span>/, "model loaded before history shows up ?");
@@ -1361,7 +1345,7 @@ test("fleet strip renders liveness, meters, models, and load uptime", () => {
 
   const banner = harness.run('$("healthbanner")');
   assert.equal(banner.hidden, false, "stale host raises the banner");
-  assert.match(banner.innerHTML, /pomps/i);
+  assert.match(banner.innerHTML, /winpc/i);
   assert.match(banner.innerHTML, /healthdismiss/);
 });
 
@@ -1370,13 +1354,13 @@ test("health banner dismissal hides it until the stale set changes", () => {
   harness.run(`
     (() => {
       const now = Date.now()/1000;
-      telemetry = [{ id: 1, ts: now - 4000, kind: "host_stats", host: "pomps", cpu_load: 1 }];
+      telemetry = [{ id: 1, ts: now - 4000, kind: "host_stats", host: "winpc", cpu_load: 1 }];
       renderHealthBanner();
     })()
   `);
   assert.equal(harness.run('$("healthbanner").hidden'), false);
 
-  harness.run('dismissedHealthKey = "pomps"; renderHealthBanner();');
+  harness.run('dismissedHealthKey = "winpc"; renderHealthBanner();');
   assert.equal(harness.run('$("healthbanner").hidden'), true);
 
   harness.run(`
@@ -1417,26 +1401,15 @@ test("view state serializes to hash params and applies back", () => {
   assert.equal(harness.run('serializeViewState.call ? null : null'), null);
 });
 
-test("env-mode status feeds the header badge and chart marker state", async () => {
-  const harness = createHarness();
-  await harness.run("refreshEnvModeStatus()");
-
-  assert.equal(harness.run("envModeStatus && envModeStatus.active_mode"), "restore-current");
-  assert.equal(harness.elements.get("envbadge-mode").textContent, "Restore current");
-  assert.equal(harness.elements.get("envmode-active").textContent, "Restore current");
-});
-
-test("speed chart draws env-mode and experiment markers inside the window", () => {
+test("speed chart draws experiment markers inside the window", () => {
   const harness = createHarness();
   harness.run(`
     curWin = [0, 100];
-    envModeStatus = { active_mode: "single-model", active_mode_ts: 50 };
     benchmarkMarks = [{ host: "*", label: "distill-v2", ts: 70 }, { host: "*", label: "outside", ts: 700 }];
     renderChart([{ id: 1, ts: 10, kind: "api", model: "gemma", tps: 10 }]);
   `);
   const output = harness.run('$("chart").innerHTML');
 
-  assert.match(output, /env → single-model/);
   assert.match(output, /▼ distill-v2/);
   assert.doesNotMatch(output, /outside/, "out-of-window marks are skipped");
 });
@@ -1579,7 +1552,7 @@ test("KPI tiles carry interactive sparklines fed by window data", () => {
   assert.equal(harness.elements.get("spark-req").dataset.sparkBound, "1", "hover listener bound once");
 });
 
-test("volume bins render as isolatable groups and model stats show latency whiskers", () => {
+test("volume bins render as isolatable groups and model stats show p95 latency", () => {
   const harness = createHarness();
   harness.run(`
     curWin = [0, 100];
@@ -1596,8 +1569,8 @@ test("volume bins render as isolatable groups and model stats show latency whisk
   assert.match(vol, /<g class="volbin" data-bin="/, "bins grouped for hover isolation");
 
   const stats = harness.run('$("modelstats").innerHTML');
-  assert.match(stats, /class="latplot"/, "latency dot-whisker rendered");
-  assert.match(stats, /<circle[^>]+r="3.5" fill=/, "p50 dot present");
+  assert.match(stats, /<td class="num">7\.7<\/td>/, "p95 seconds column");
+  assert.match(stats, /p50 5\.0s/, "p50 kept in the row tooltip");
 });
 
 /* ---------- ops-sections pass (P1–P6) ---------- */

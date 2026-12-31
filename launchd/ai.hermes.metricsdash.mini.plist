@@ -11,7 +11,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>METRICS_PORT</key><string>8899</string>
-    <key>METRICS_BIND</key><string>0.0.0.0</string>
+    <key>METRICS_BIND</key><string>127.0.0.1,100.73.11.35</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

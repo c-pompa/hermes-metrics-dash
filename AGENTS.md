@@ -1,8 +1,12 @@
 # Agent notes — hermes-metrics-dash
 
 Live per-request LLM metrics dashboard, served on the **mini at :8899** —
-loopback-only on the mini (security), reached over **Tailscale** at
-http://100.73.11.35:8899 (plain LAN is blocked). Stdlib-only Python (`app.py`) + vanilla JS in `static/`.
+bound to loopback + Tailscale only (`METRICS_BIND=127.0.0.1,100.73.11.35`),
+reached at http://100.73.11.35:8899; the LAN address refuses. Reads are open
+to those binds; writes need the admin token and go through the
+metrics-dashboard plugin (`/api/plugins/metrics-dashboard/write/<name>`,
+Hermes session auth); `/ingest` takes per-host tokens (`METRICS_INGEST_AUTH`,
+warn by default). Stdlib-only Python (`app.py`) + vanilla JS in `static/`.
 
 ## Deploy
 
@@ -20,6 +24,26 @@ http://100.73.11.35:8899 (plain LAN is blocked). Stdlib-only Python (`app.py`) +
 
 `python3 -m unittest discover -s tests -p "test_*.py"` (unittest, not pytest).
 JS syntax check: `node --check static/<file>.js`.
+Demo/lab pages (`static/demo-*.html`, `demo-*.js`) are **gitignored and
+untracked** — local-only, so the lab URLs below 404 on a fresh clone. Ship
+one deliberately with `git add -f static/demo-x.html`.
+Widget Lab carry-over helpers: `node --test tests/widget-lab-hermes.test.js`
+(usable set at `/static/demo-usable.html`, original mocks at `/static/demo-widget-lab.html`, mapping in `docs/WIDGET-LAB-CARRY.md`).
+Hover tips (`{title, meta}`) cover every carry-over chart; live `/api` wiring is still one-by-one.
+runs-v1 lab (Overview candidate, not patched yet): `/static/demo-runs.html#/range=6h`,
+helpers `static/runs-lab.js`, `node --test tests/runs-lab.test.js`. Process: `docs/LAB-THEN-PATCH.md`.
+context-v1 lab (Memory & KV candidate): `/static/demo-context.html#/range=6h`,
+helpers `static/context-lab.js`, `node --test tests/context-lab.test.js`.
+memory-v1 lab (KV pool + efficiency, not patched yet): `/static/demo-memory.html#/range=6h`,
+helpers `static/memory-lab.js`, `node --test tests/memory-lab.test.js`.
+speed-v1 lab (Overview tok/s isolation, not patched yet): `/static/demo-speed.html#/range=6h`,
+helpers `static/speed-lab.js`, `node --test tests/speed-lab.test.js`
+(shared-y IQR bands + `#lanes` small multiples + `#heat` median heatmap).
+fan-v1 lab (Live ops MoA radial, not patched yet): `/static/demo-fan.html#/range=6h`,
+helpers `static/fan-lab.js`, `node --test tests/fan-lab.test.js`.
+router-v1 lab (Routing & roles candidate, not patched yet): `/static/demo-router.html#/range=6h`,
+helpers `static/router-lab.js`, `node --test tests/router-lab.test.js`
+(family sankey from `/api/recent` + role bars from `/api/router-usage`).
 
 ## Hermes outbound-webhook ingest (push-based records)
 
@@ -58,8 +82,8 @@ adapter over it.
   single-instance mode); `SqliteBackend` is a documented stub for the future
   fold-in. Selection: `METRICS_BACKEND` env → `METRICS_DASH_URL` env (the
   pin for Tailscale/custom topologies) → loopback :8899 probe →
-  `REMOTE_BASE_URLS` probed in order (Tailscale then legacy LAN; override the
-  list via `METRICS_DASH_REMOTES`, comma-separated) → local file (when it
+  `REMOTE_BASE_URLS` (Tailscale only; override the list via
+  `METRICS_DASH_REMOTES`, comma-separated) → local file (when it
   exists) → failing HTTP (useful error). Probes are cached ~60s, so
   topology changes (mini appears/disappears) flip sources within a minute.
   `findings()`/`usage_map()` are server-only — they raise in local-file mode.
@@ -75,9 +99,14 @@ adapter over it.
   timestamp watermark (`diff_records`), pushing only unseen records; auth
   delegates to `hermes_cli.web_server._ws_auth_ok` (kanban pattern).
 - `plugin/dashboard/dist/index.js` is the web dashboard tab bundle (plain
-  IIFE classic script, no build step; `window.__HERMES_PLUGIN_SDK__` only).
-  Pure helpers are exported as `window.__METRICS_PAGE_HELPERS__` /
-  `module.exports` and tested by `tests/page-helpers.test.js` (`node --test`).
+ IIFE classic script, no build step; `window.__HERMES_PLUGIN_SDK__` only).
+ Pure helpers are exported as `window.__METRICS_PAGE_HELPERS__` /
+ `module.exports` and tested by `tests/page-helpers.test.js` (`node --test`).
+ Findings tab is the live Eval carry-over: Summary (clean-share spark +
+ pass bars), Firing (crit/warn), Compare (`summary.recent_1h` pair picker:
+ Qwen3.8 router vs main, GLM 5.3 vs lite, or custom models).
+ Overview tab is the live Traces empty/active carry-over: Empty / Live
+ toggle over `/summary.recent_1h` (KPIs, 5-min spark, recent feed).
 - `desktop-plugin/plugin.js` uses the desktop SDK (`ctx.rest`, `ctx.socket`,
   `ctx.storage`, `host.state` atoms) — no `DEFAULT_API`/localStorage URL
   config anymore. Socket frames and poll responses share ONE merge/dedupe
@@ -86,9 +115,7 @@ adapter over it.
   Pulse helpers (`sparkBuckets`, `relAge`, `newestApiTs`, `hourBusy`,
   `freshWithin`, `parseLastSeenTs`) live in a marked block in that file and are tested by
   `tests/pulse-helpers.test.js` (extract + eval; Hermes blob-loads plugin.js
-  so a sibling module cannot be imported). Fleet helpers (`fleetKpis`,
-  `fleetTokenTotal`, `roleSharePct`, `fleetActiveRoles`, `fleetGroupByModel`)
-  use the same extract+eval pattern in `tests/fleet-helpers.test.js`. Validate plugin.js as ESM
+  so a sibling module cannot be imported). Validate plugin.js as ESM
   (`node --input-type=module -e "import('file:///abs/plugin.js')"`) — not
   `node --check` — then re-run `./install-plugin.sh` so the desktop app
   loads the installed copy.
@@ -100,8 +127,8 @@ adapter over it.
 The overview is a sidebar-workspace layout (`static/workspace.css` +
 `static/workspace.js`, loaded before `main.js`):
 
-- Category switching (rail ⇄ tabs ⇄ `.workspace[data-ws]`) persists in
-  `localStorage["hermesMetricsWorkspace"]` — never the URL hash.
+- Category switching (rail ⇄ `.workspace[data-ws]` — the `#wscats` tabs are
+  gone) persists in `localStorage["hermesMetricsWorkspace"]` — never the URL hash.
 - **Charts measure their containers at render time** — after any workspace
   switch or `<details>` toggle, `workspace.js` calls `renderAll()`. Hidden
   workspaces render zero-size until then.
@@ -113,16 +140,31 @@ The overview is a sidebar-workspace layout (`static/workspace.css` +
   `~/.hermes/logs/agent.log` by `forwarder.py`) plus client-side R13
   empty-response stats from `assistant_content_chars` — mirrors of
   `health_rules.py` R12/R13 (beta widgets `guardrail-halt-detector` /
-  `empty-response-detector`).
+  `empty-response-detector`). Live ops panel order is severity-first:
+  guardrails, per-model variance, then MoA execution.
+- Every diagnostic `<details>` gets a `.diagsum` chip injected at boot
+  (`refreshDiagnosticSummaries` in `main.js`): `diagnosticSummary` returns
+  `[text, hasData, warn]` — the chip summarizes the panel while collapsed
+  (e.g. MoA median turn time, worst-host RAM ≥85% as `warn`/`--critical`,
+  guardrail event counts), and panels with data auto-open until the user
+  toggles one manually (`diagnosticUserToggled`, session-only).
+- The Model pool panel also lists recent load/evict transitions
+  (`poolChanges` in `fleet.js`, contiguous ≤10 min snapshot diffs) under the
+  "pool now" chips.
+- The Fleet workspace leads with a "Hosts" panel (`#fleetpage`) rendered by
+  the same `renderFleetInto` as the overview fleet card (cloud pseudo-host
+  included) — the Fleet page is the superset of the overview strip. Variance
+  rows flag `drift ▲/▼` when the latest call lands outside its own p25–p75
+  box (n≥4). Fleet/Live-ops summaries carry a `.diagwhy` one-liner stating
+  what the panel is worth monitoring for.
 - Themes: `html[data-theme]` = light / dark / hermes / auto. `hermes`
   redefines the same CSS vars (index.html inline style) + loads
   `hermes-*.woff2`; canvas colors resolve via `cssColorTriplet()`, SVG uses
   `var()` directly — no JS changes per theme.
-- `/static/classic.html` is the frozen pre-workspace layout (escape hatch,
-  linked in the rail footer). Delete it once the new layout is proven.
-- `#page-overview[hidden]` must keep `display:none` — the workspace CSS sets
-  `display:flex` on the section, which would otherwise beat the `hidden`
-  attribute used by the benchmark/events routers.
+- Routing hides the overview via `body[data-page]` CSS (`workspace.css`),
+  driven by `syncRoute` — not the `hidden` attribute. The
+  `#page-overview[hidden]` `display:none` rule stays as a safety net because
+  the workspace CSS sets `display:flex` on the section.
 
 ## #/events page (hitl-v1 event feed)
 
@@ -144,6 +186,6 @@ SSE `/events` → `static/events.js` (backfill: `GET /api/hitl-events`).
 The "Industry view" section on `#/events` is driven by `WIDGETS` in
 `static/events.js`. Each widget has a **unique `id`** (e.g. `sev-per-hour`,
 `pipeline-latency`, `trace-waterfall`). Users hide/re-add widgets via the
-**✎ edit widgets** button; hidden ids persist in `localStorage["hev.hiddenWidgets"]`.
+**edit widgets** button; hidden ids persist in `localStorage["hev.hiddenWidgets"]`.
 To add a widget: append `{id, title, note, h|html, draw(panel, pal, W)}` to
 `WIDGETS` — keep ids unique and stable (they are stored in user browsers).

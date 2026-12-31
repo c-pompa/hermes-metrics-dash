@@ -13,7 +13,7 @@ import app
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "static" / "index.html"
-FRONTEND_MODULES = ["util.js", "state.js", "tips.js", "charts.js", "filters.js", "envmode.js", "main.js"]
+FRONTEND_MODULES = ["util.js", "state.js", "tips.js", "charts.js", "filters.js", "main.js"]
 
 
 def frontend_source() -> str:

@@ -62,6 +62,7 @@ from collections import deque
 from pathlib import Path
 
 import benchmark
+import host_checks
 
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
 REQUESTS_FILE = HERMES_HOME / "metrics" / "requests.jsonl"
@@ -76,9 +77,9 @@ USAGE_MAP_FILE = HERMES_HOME / "metrics" / "usage-map.json"
 EXPERIMENT_FILE = HERMES_HOME / "metrics" / "active-experiment"
 CONFIG_FILE = HERMES_HOME / "config.yaml"
 
-# Dashboard URL — override via METRICS_DASH_URL env. Default is the Tailscale
-# address (the mini's dashboard is loopback-only now).
-DASH_URL = os.environ.get("METRICS_DASH_URL", "http://100.73.11.35:8899").rstrip("/")
+# Dashboard URL — override via METRICS_DASH_URL env (set it on every host
+# that is not the dashboard host).
+DASH_URL = os.environ.get("METRICS_DASH_URL", "http://127.0.0.1:8899").rstrip("/")
 HOST_LABEL = os.environ.get("METRICS_HOST_LABEL", socket.gethostname().split(".")[0])
 POLL_SECONDS = float(os.environ.get("METRICS_POLL_SECONDS", "2"))
 BATCH_MAX = 500
@@ -87,7 +88,12 @@ BATCH_MAX = 500
 PENDING_MAX = 5000
 HOST_STATS_SECONDS = float(os.environ.get("METRICS_HOST_STATS_SECONDS", "30"))
 BENCHMARK_SECONDS = float(os.environ.get("METRICS_BENCHMARK_SECONDS", str(HOST_STATS_SECONDS)))
+# hermes-desktop-iac's conformance.yaml in a local checkout; unset = no host checks.
+CONFORMANCE_STANDARD = os.environ.get("CONFORMANCE_STANDARD", "")
 LMS_BIN = os.path.expanduser(os.environ.get("LMS_BIN", "~/.lmstudio/bin/lms"))
+# Bot states are sent on change, and again this often so a reader can tell
+# the state at any time from the records of the hour before it.
+GATEWAY_RESEND_SECONDS = 3600
 
 
 def sample_host_stats() -> dict:
@@ -271,16 +277,60 @@ def _link_device_names() -> tuple:
     return local_name, names
 
 
+def sample_gateway_status(last: dict) -> list:
+    """Chat-bot (gateway platform) connection changes, as gateway_status records.
+
+    `last` maps "profile:platform" to (state, error, sent_at) and is updated in
+    place. A gateway file outlives its process, so only running gateways with a
+    live pid count; a bot that disappears from them is sent once as stopped. A
+    platform last written by an earlier gateway process is stale.
+    """
+    now = time.time()
+    current = {}
+    for f in [HERMES_HOME / "gateway_state.json", *sorted(HERMES_HOME.glob("profiles/*/gateway_state.json"))]:
+        try:
+            st = json.loads(f.read_text())
+            pid = int(st.get("pid") or 0)
+            if st.get("gateway_state") != "running" or pid <= 0:
+                continue
+            os.kill(pid, 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        owner = "default" if f.parent == HERMES_HOME else f.parent.name
+        for key, p in (st.get("platforms") or {}).items():
+            if not isinstance(p, dict):
+                continue
+            profile, _, name = key.rpartition(":")
+            state = "stale" if p.get("writer_pid") not in (None, pid) else p.get("state") or "unknown"
+            error = (p.get("error_message") or "").split("\n")[0][:200] or None
+            current[f"{profile or owner}:{name}"] = (state, error)
+    for key in last:
+        if key not in current and last[key][0] != "stopped":
+            current[key] = ("stopped", None)
+    out = []
+    for key, (state, error) in current.items():
+        prev = last.get(key)
+        if prev and prev[:2] == (state, error) and now - prev[2] < GATEWAY_RESEND_SECONDS:
+            continue
+        last[key] = (state, error, now)
+        out.append({"event": "gateway_status", "ts": now, "platform": key,
+                    "label": state, "error_message": error})
+    return out
+
+
+# LM Link device-name substring -> metrics host label, first match wins.
+# METRICS_LINK_LABELS overrides, e.g. "studio=studio,mini=mini,mbp=mbp".
+LINK_LABELS = [pair.split("=", 1) for pair in os.environ.get(
+    "METRICS_LINK_LABELS", "mini=mini,mbp=mbp,macbook=mbp").split(",") if "=" in pair]
+
+
 def short_host_label(name: str) -> str:
-    """Normalize LM Link device names to metrics host labels (mini/mbp/Pomps)."""
+    """Normalize LM Link device names to metrics host labels (LINK_LABELS)."""
     n = (name or "").strip()
     low = n.lower()
-    if "pomp" in low:
-        return "Pomps"
-    if "mini" in low:
-        return "mini"
-    if "mbp" in low or "macbook" in low:
-        return "mbp"
+    for sub, label in LINK_LABELS:
+        if sub.strip().lower() in low:
+            return label.strip()
     return n or HOST_LABEL
 
 
@@ -310,7 +360,7 @@ def sample_benchmark_records() -> list:
     """Lean benchmark_sample per loaded LMS model across the LM Link pool.
 
     Local models get this machine's CPU/mem/power + Hermes knobs.
-    Remote peers (e.g. Pomps seen from Mini/MBP) are included with host set to
+    Remote peers (e.g. WinPC seen from Mini/MBP) are included with host set to
     the serving device name so the Benchmark page covers all machines even when
     a peer has no metrics forwarder installed.
     """
@@ -396,6 +446,9 @@ class DeviceMap:
     def __init__(self):
         self._map = {}
         self._polled = 0.0
+        # Last good id -> name map. `lms link status` fails now and then while `lms ps`
+        # still answers; starting from empty then recorded raw device ids and the host label.
+        self._names, self._local_name = {}, HOST_LABEL
 
     def snapshot(self) -> dict:
         """Refresh (if stale) and return the model -> device map."""
@@ -408,16 +461,16 @@ class DeviceMap:
             self._polled = now
             try:
                 # id -> friendly name (`lms link status` knows every peer)
-                names, local_name = {}, HOST_LABEL
                 try:
                     link = json.loads(subprocess.check_output(
                         [LMS_BIN, "link", "status", "--json"], timeout=10, stderr=subprocess.DEVNULL))
                     for p in link.get("peers") or []:
                         if p.get("deviceIdentifier"):
-                            names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
-                    local_name = link.get("deviceName") or HOST_LABEL
+                            self._names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
+                    self._local_name = link.get("deviceName") or self._local_name
                 except Exception:
                     pass
+                names, local_name = self._names, self._local_name
                 out = subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10, stderr=subprocess.DEVNULL)
                 self._map = {}
                 for e in json.loads(out):
@@ -847,7 +900,7 @@ def trim_pending(pending: list) -> list:
     if len(pending) <= PENDING_MAX:
         return pending
     overflow = len(pending) - PENDING_MAX
-    periodic = {"host_stats", "pool_status", "benchmark_sample"}
+    periodic = {"host_stats", "pool_status", "benchmark_sample", "conformance_result"}
     out = []
     dropped = 0
     for rec in pending:
@@ -872,6 +925,8 @@ def main() -> None:
     committed = load_state()
     last_host_stats = 0.0
     last_benchmark = 0.0
+    last_conformance = 0.0
+    gateway_last: dict = {}
     print(f"forwarder up host={HOST_LABEL} -> {DASH_URL}", flush=True)
     while True:
         if not pending:
@@ -887,9 +942,16 @@ def main() -> None:
             for model, dev in devices.snapshot().items():
                 pending.append({"event": "pool_status", "ts": time.time(),
                                 "model": model, "device": dev})
+            pending.extend(sample_gateway_status(gateway_last))
         if now - last_benchmark >= BENCHMARK_SECONDS:
             last_benchmark = now
             pending.extend(sample_benchmark_records())
+        if CONFORMANCE_STANDARD and now - last_conformance >= host_checks.INTERVAL_S:
+            last_conformance = now
+            try:
+                pending.append(host_checks.run(HOST_LABEL, Path(CONFORMANCE_STANDARD).expanduser()))
+            except Exception as exc:  # unreadable standard: skip this round, keep forwarding
+                print(f"host checks skipped: {exc}", file=sys.stderr, flush=True)
         if pending:
             pending = trim_pending(pending)
             batch = pending[:BATCH_MAX]

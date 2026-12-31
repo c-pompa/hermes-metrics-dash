@@ -1,5 +1,205 @@
 # Changelog
 
+## 2026-10-04 — security: loopback + Tailscale bind, admin token for writes, per-host ingest tokens
+
+The collector answered on every interface (`*:8899`, LAN included) and
+`POST /api/env-mode` could rewrite config and restart the gateway with no
+auth. Now:
+- `METRICS_BIND` takes a comma-separated list; the mini plist binds
+  `127.0.0.1,100.73.11.35` (loopback + Tailscale). Later addresses retry until up.
+- Dashboard write routes need the admin token (`auth_tokens.py admin-init`).
+  The metrics-dashboard plugin relays writes through
+  `/api/plugins/metrics-dashboard/write/<name>` behind Hermes session auth; the
+  :8899 buttons now say to use Hermes Desktop > Metrics.
+- `/ingest` checks a per-sender token bound to host labels
+  (`auth_tokens.py ingest-issue`). `METRICS_INGEST_AUTH=warn` by default (log
+  hourly per host/problem), `enforce` returns 401. All four senders
+  (forwarder, hitl_forwarder, harness collector, Windows forwarder) send
+  `METRICS_INGEST_TOKEN` or `~/.hermes/metrics/ingest.token`.
+- plugin `metrics_core`: the LAN remote (10.88.15.208) is dropped; Tailscale only.
+
+## 2026-09-27 — fix: router stream stalls logged as errors, not slow 200s
+
+A routed call whose upstream stream died mid-generation (read timeout at the
+600s cap, LM Link hop dropping — the cerebras-on-pomps-pc symptom) was logged
+by the router as status 200 with no usage, so stalls looked like slow
+successes everywhere. The router now detects the mid-stream failure and logs
+status 598 (`STREAM_STALL_STATUS`; non-streamed responses get an honest 598
+to the client too, since nothing was sent yet). `app.py` `normalize()` and
+the plugin's `metrics_core._normalize_local_record` map router/clientgate
+records carrying `error_type` to `kind="error"`, so stalls land in the
+Errors tile, the recent-errors feed, the speed chart's error markers, and
+`/api/router-usage` error counts. Tests: `test_router_error_record_normalizes_to_error_kind`
+(test_core.py), `test_local_file_router_error_maps_to_error_kind`
+(test_metrics_core.py). Router side: `~/.hermes/model-router/router.py`
+(deployed) + `internal-repos/hermes-model-router/router.py`.
+
+## 2026-09-27 — fix: local (router-routed) models missing from widgets
+
+Local-model traffic routed through the model router (:8867) lands in the
+store as `router_request` records (the forwarder's exec-log tail — the only
+trail for hook-less clients), but every request widget filtered to
+`["api","moa_turn","moa_ref"]`, so local models vanished from the tiles,
+speed/volume/efficiency charts, per-model variance, model stats, and the
+plugin/desktop summaries while paid direct-API models kept showing.
+
+- Widgets now count `router_request` via a shared `REQUEST_KINDS`
+  (`static/state.js`, used by `main.js`/`charts.js`); feed chip label
+  "router". Plugin tab (`plugin/dashboard/dist/index.js`) and desktop pane
+  (`desktop-plugin/plugin.js`) kind filters match.
+- Double-count guard: a hook-equipped caller produces both an `api` row
+  (model = role alias) and a `router_request` row (model = resolved model)
+  for one call. `/api/recent` drops the router twin (`drop_router_twins` —
+  label == api model, ts within 3s, output tokens equal when both report);
+  `appendLiveRecord` applies the same check for SSE pushes (the forwarder
+  POSTs hook rows before router rows in each batch, so the twin is always
+  already in the store). Router-only rows always survive.
+- Test: `test_recent_drops_router_request_twins` in
+  `tests/test_http_smoke.py`.
+
+## 2026-09-16 — router-v1 lab (live role router)
+
+Isolated lab at `/static/demo-router.html#/range=6h` (rail: **router-v1 lab**).
+Keeps the Widget Lab Role router sankey, but ribbons are live model-family
+lanes (local / glm / qwen / nvidia) from `/api/recent` — never DSv4
+flash/pro. Pin a family to isolate hover and filter the role log.
+`/api/router-usage` drives per-role bars; `/api/router-status` is the
+presence table. Blended cost is per-session max `cost_usd` / requests.
+Live on :8899; mock otherwise. Routing & roles workspace is not patched.
+Helpers `static/router-lab.js`, tests `tests/router-lab.test.js`.
+
+## 2026-09-16 — speed-v1 lab (tok/s isolation)
+
+Isolated lab at `/static/demo-speed.html#/range=6h` (rail: **speed-v1 lab**).
+Keeps Overview's axes and tok/s · duration · output tokens switch, but
+drops the polyline of raw requests. Three encodings of the same buckets:
+**IQR band + median** on a shared y, **one row per model** (`#lanes`),
+and a **median heatmap** (`#heat`) that maps value to color so idle
+buckets stay empty. Pin a model to see raw requests as dots on the
+shared-axis chart. Isolation hover, `{title, meta}` tips, failed-request cross on
+the baseline. Live `/api/recent` on :8899; mock otherwise. Overview is
+not patched. Helpers `static/speed-lab.js`, tests `tests/speed-lab.test.js`.
+
+## 2026-09-15 — memory-v1 lab (KV pool + efficiency)
+
+Isolated lab at `/static/demo-memory.html#/range=6h` (rail: **memory-v1 lab**).
+Cleans up the two remaining Memory & KV panels: **KV occupancy** is an area
+plus dashed cap, model chips, isolation hover, and a fill gauge of peak
+in-flight vs `MODEL_POOL_CAPS`; **efficiency** keeps the log-x scatter and
+10/30/60 tok/s guides but colors and isolates by model like H2H dots, with
+`{title, meta}` tips per request. Live `/api/recent` when served from :8899;
+mock sessions otherwise. Overview Memory & KV is not patched yet. Helpers
+`static/memory-lab.js`, tests `tests/memory-lab.test.js`.
+
+## 2026-09-15 — context-v1 lab (step-line growth + session gauge)
+
+Isolated lab at `/static/demo-context.html#/range=6h` (rail: **context-v1 lab**).
+Shows a cleaner Context growth treatment than Overview's eight same-color
+polylines: **step lines** (tokens hold until the next call), color per
+conversation, isolation hover with `{title, meta}` tips, compaction ▼ /
+error cross, and a Widget Lab fill gauge for the selected session vs that
+model's loaded ctx (`MODEL_POOL_CAPS`). Live `/api/recent` when served from
+:8899; mock sessions otherwise. Overview Memory & KV is not patched yet.
+Helpers `static/context-lab.js`, tests `tests/context-lab.test.js`.
+
+## 2026-09-15 — Mock carry-over hover on every chart
+
+`/static/demo-widget-lab.html` now hovers/clicks the same `{title, meta}`
+tooltip on every qualified Widget Lab chart (findings spark, ingest buckets,
+MoA rays, router lanes, request bars, rule sparks, duration heatmap, ceiling
+bins, context gauge ticks, H2H dots, tool nodes/edges, cost stacks, error
+steps). Empty ingest copy and skipped media frames stay non-chart. Helpers in
+`static/widget-lab-hermes.js`; tests in `tests/widget-lab-hermes.test.js`.
+Live plugin wiring is still one widget at a time.
+
+## 2026-09-15 — Rework carried: router lanes + H2H Compare dots
+
+The two Rework items are live on the plugin. **Routing tab**: a "Traffic
+lanes · model family" bar buckets `recent_1h` api records into local / glm /
+qwen / nvidia (`trafficLaneOf` / `trafficLanes` / `trafficLaneTip`) — no DSv4
+flash/pro anywhere; the roles table stays. **Findings → Compare**: a
+head-to-head dot strip per metric (requests, avg tok/s, error rate, cost/1k
+out) for the active pair on a shared 0..1 scale (`h2hDots`); the context
+gauge stays skipped (no pool caps in the pipeline). Review page
+`/static/demo-usable.html` flips both stages to Live and redraws the mock
+sankey with the live lane buckets — and is now actually tracked
+(`.gitignore` exception; MR !14's copy was silently ignored by `demo-*.html`).
+Helpers covered in `tests/page-helpers.test.js`.
+
+## 2026-09-15 — runs-v1 lab (request volume vs errors)
+
+Isolated lab at `/static/demo-runs.html#/range=6h` (rail: **runs-v1 lab**).
+Live `/api/recent` stacked ok/error bars using the same hash range/host
+tokens as Overview. Does not patch `index.html` or Classic. Helpers in
+`static/runs-lab.js`, tests in `tests/runs-lab.test.js`. Lab→patch process:
+`docs/LAB-THEN-PATCH.md`.
+
+
+## 2026-09-15 — Usable-widget gallery (plugin + :8899)
+
+New review page at `/static/demo-usable.html` (rail: **Usable widgets**). Same
+Widget Lab frames as the carry mocks, scored Live / Ready / Rework / Later
+for the Hermes plugin tab and the full dashboard. Compare copy is Qwen/GLM
+pairs; DSv4 flash/pro and desktop MoA are marked rework/later. Original
+mocks stay at `/static/demo-widget-lab.html`.
+
+## 2026-09-15 — Plugin Overview: Traces empty/active
+
+Overview is the live Widget Lab ingest card: Empty / Live toggle over
+`summary.recent_1h`. Live shows 1h KPIs, a 12-bucket 5-min spark, the newest
+api/error/moa rows, and the per-model table. Empty shows the waiting copy plus
+the three shell-hook snippet. Defaults to Live when any `kind=api` record is
+in the hour. Helpers `ingestHour` / `ingestFeed` / `ingestSparkTip` in
+`plugin/dashboard/dist/index.js`, covered by `tests/page-helpers.test.js`.
+
+## 2026-09-15 — Desktop pane: retired Roles / MoA / Notes / DSv4 Routing
+
+The G1 pane keeps only the metrics surface: Pulse header + KPI tiles +
+sparkline + per-model rows + ticker + footer (reload config, dashboard ↗).
+The four model-router sections are gone from the desktop UI, along with
+their helpers (`fleetKpis`…, `dsv4-helpers` block, `parseNote`,
+`shortRole`, `staggerStyle`), components (`FleetView`, `RoleRow`,
+`ModelGroupRow`, `ModelRoleRow`, `Dsv4View`, `MoaVoiceCard`, `MoaFanIn`,
+`NoteCard`), persisted keys (`g1RolesCollapsed`, `g1NotesCollapsed`,
+`g1MoaCollapsed`, `g1FleetGroup`, `g1FleetActive`, `g1Dsv4Collapsed`,
+`g1Dsv4Lens`), and the MoA summary query. `routerSections()` now returns
+only the `up` availability flag (header title + footer "reload config").
+Tests `tests/dsv4-helpers.test.js`, `tests/fleet-helpers.test.js`, and
+`tests/fleet-live-helpers.test.js` were removed with them; the
+model-router desktop plugin remains the surface for roles/notes routing
+data. Static-side overviews (MoA waterfall, `/api/router-notes`) are
+untouched.
+
+## 2026-09-15 — Findings Compare: selectable model pairs
+
+Findings third pane is **Compare**, not Flash vs pro. DeepSeek is 4.1-only
+now, so the pane compares live selections: Qwen3.8 router (`qwen/qwen3.8-27b`)
+vs main (`qwen3.8-27b-hermes`), GLM 5.3 vs lite (`z-ai/glm-5.3-flash`), or any
+two models from `/recent`. Matching is exact on the trailing id so `glm-5.3`
+does not swallow `glm-5.3-flash`. Choice persists in
+`localStorage["hermesMetricsComparePair"]`.
+
+## 2026-09-15 — Plugin Findings tab: Eval nightly-regression
+
+The Hermes plugin Findings tab now uses the Widget Lab Eval layout on live
+`/findings`: clean-share spark + pass bars (Summary), crit/warn cases
+(Firing), and a selectable model Compare pane from `summary.recent_1h`.
+Helpers in `plugin/dashboard/dist/index.js`, covered by
+`tests/page-helpers.test.js`.
+
+## 2026-09-15 — Widget Lab carry-over demo page
+
+New mock gallery at `/static/demo-widget-lab.html` (rail: **Widget lab**):
+ten Widget Lab frames remapped onto Hermes surfaces (findings, empty ingest,
+MoA fan-out, DSv4 router sankey, request volume, health-rule heatmap, duration
+ceiling, context + flash/pro, tool graph, cost + errors). Media / prompt-eval
+frames are skipped. Helpers in `static/widget-lab-hermes.js`, covered by
+`tests/widget-lab-hermes.test.js`. Mapping: `docs/WIDGET-LAB-CARRY.md`.
+MoA fan-out is a 190-call mock turn: hover or click a ray/point for host,
+duration, and status; All / Proposers / Stuck lenses; Replay turn.
+The other nine carry-over charts now share the same hover/click tip
+(`title` + `meta`) on bars, lanes, cells, dots, and nodes.
+
 ## 2026-08-18 — Roles roster: live/standby split + unassigned-models group
 
 The Roles section now shows **only roles whose resolved model is confirmed
@@ -338,7 +538,7 @@ Repo commits: `3efae43`, `9e137ef`, `d5c2d75`
     name (or "no name recorded") plus the full id.
   - Events-table rows expand on click into the session's **request chain**:
     every api call (`#N time · in tok · out tok · duration · finish_reason`)
-    with compaction ▼ and error ✕ entries interleaved chronologically, plus
+    with compaction ▼ and error entries interleaved chronologically, plus
     the full error text and `api_request_id`. Metrics only — prompt/response
     content is NOT captured in this DB (it lives in Hermes transcripts).
 - **`9e137ef`** — Re-skinned `static/compression.html` in the **Hermes Agent
@@ -365,7 +565,7 @@ Repo commits: `c0fbc21`, `9c77f6e`
 - **`9c77f6e`** — Integrated the same widgets **into the Overview page**
   (add-on, nothing replaced): "Peak pool pressure" KPI tile + sparkline
   (warn ≥85%, critical ≥100%), new "Compression & KV pool" diagnostic
-  (`renderKv` in `charts.js`), compaction ▼ / error ✕ markers on the existing
+  (`renderKv` in `charts.js`), compaction ▼ / error-cross markers on the existing
   Context-growth chart, help text in `tips.js`.
 - **Key derived metric — KV pool pressure**: sum of `input_tokens` across
   requests whose `[ts - duration_s, ts]` intervals overlap, per model,

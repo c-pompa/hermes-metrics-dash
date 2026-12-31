@@ -1,5 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="auto">
+<script>
+try { document.documentElement.dataset.theme = localStorage.getItem("hermesMetricsTheme") || "auto"; } catch (e) {}
+// Embedded in the dashboard (#/compression): the host page supplies the title
+// and navigation, and a theme change there reaches us as a storage event.
+if (new URLSearchParams(location.search).has("embed")) document.documentElement.classList.add("embed");
+addEventListener("storage", (e) => { if (e.key === "hermesMetricsTheme") document.documentElement.dataset.theme = e.newValue || "auto"; });
+</script>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,6 +21,39 @@
 @font-face { font-family: "Collapse"; src: url("hermes-Collapse-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
 @font-face { font-family: "Mondwest"; src: url("hermes-Mondwest-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 :root {
+  --page: #f4f4f0; --surface-1: #ffffff;
+  --ink-1: #1c1c1a; --ink-2: #52514e; --ink-3: #82806f;
+  --grid: #efeee8; --axis: #b5b3a6; --ring: #e7e6e0;
+  --good: #006300; --critical: #e05c5c; --warn: #8a6300;
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #1a1a18; --surface-1: #22221f;
+  --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
+  --grid: #2d2d29; --axis: #5f5d53; --ring: #373732;
+  --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-theme="auto"] {
+    color-scheme: dark;
+    --page: #1a1a18; --surface-1: #22221f;
+    --ink-1: #f0efe9; --ink-2: #c3c2b7; --ink-3: #9c9a8c;
+    --grid: #2d2d29; --axis: #5f5d53; --ring: #373732;
+    --good: #0ca30c; --critical: #ef7070; --warn: #e0aa3e;
+  }
+}
+/* Dashboard palette mapped onto this page's original token names, so the
+   scripts below (which only use var()) follow the theme with no changes. */
+html:not([data-theme="hermes"]) {
+  --background: var(--page); --panel-bg: var(--surface-1); --pop-bg: var(--surface-1);
+  --mid: var(--ink-1); --mid-90: var(--ink-1); --mid-75: var(--ink-2); --mid-55: var(--ink-3);
+  --mid-30: var(--axis); --mid-16: var(--ring); --mid-08: var(--grid);
+  --fg: var(--ink-1); --green: var(--good); --amber: var(--warn); --red: var(--critical);
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-body: var(--font-display); --font-title: var(--font-display);
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+}
+html[data-theme="hermes"] {
   --background: #041c1c;
   --mid: #ffe6cb;
   --mid-90: rgba(255,230,203,.9);
@@ -30,12 +70,13 @@
   --font-body: "Collapse", system-ui, sans-serif;
   --font-title: "Mondwest", Georgia, serif;
   --font-mono: "Courier Prime", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --panel-bg: rgba(4,28,28,.55); --pop-bg: #062424;
 }
 * { box-sizing: border-box; margin: 0; }
 body {
-  background: linear-gradient(rgba(4,28,28,.9), rgba(4,28,28,.94)), url("hermes-bg.jpg") center / cover fixed no-repeat, var(--background);
+  background: var(--background);
   color: var(--fg);
-  font: 15px/1.55 var(--font-body);
+  font: 13px/1.5 var(--font-body);
   padding: 0 20px 40px; max-width: 1500px; margin: 0 auto;
 }
 a { color: var(--mid); text-decoration: none; }
@@ -63,8 +104,8 @@ a:hover { text-decoration: underline; }
 .chip.on { background: var(--mid); color: var(--background); font-weight: 700; }
 .chiprow { display: inline-flex; gap: 6px; }
 .card {
-  background: rgba(4,28,28,.55); border: 1px solid var(--mid-16);
-  padding: 16px 18px; margin-bottom: 18px;
+  background: var(--panel-bg); border: 1px solid var(--mid-16);
+  padding: 12px 14px; margin-bottom: 12px;
 }
 .sect-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .sect-head h2 {
@@ -81,7 +122,7 @@ a:hover { text-decoration: underline; }
 .llab { font-family: var(--font-mono); font-size: 12px; text-transform: uppercase; letter-spacing: .14em; color: var(--mid-90); display: inline-flex; align-items: center; gap: 8px; }
 .swatch { display: inline-block; width: 9px; height: 9px; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(370px, 1fr)); gap: 14px; }
-.panel { background: rgba(4,28,28,.45); border: 1px solid var(--mid-16); padding: 12px 14px; }
+.panel { background: var(--panel-bg); border: 1px solid var(--mid-16); padding: 12px 14px; }
 .sess-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 2px; }
 .sess-head .sid { font-family: var(--font-title); font-size: 15px; color: var(--fg); letter-spacing: .02em; }
 .sess-head .mdl { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: .1em; color: var(--mid-55); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -100,7 +141,7 @@ a:hover { text-decoration: underline; }
 .beta-wrap .notif { position: absolute; top: -4px; right: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); border: 1px solid var(--background); }
 .beta-pop {
   display: none; position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; width: 340px;
-  background: #062424; border: 1px solid var(--mid-30); padding: 12px 14px;
+  background: var(--pop-bg); border: 1px solid var(--mid-30); padding: 12px 14px;
   font-family: var(--font-mono); font-size: 11px; letter-spacing: .03em; text-transform: none;
   color: var(--mid-90); box-shadow: 0 6px 18px rgba(0,0,0,.5); white-space: normal;
 }
@@ -140,8 +181,8 @@ a:hover { text-decoration: underline; }
 .clickable:hover { border-bottom-color: var(--mid); }
 .sess-name { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--mid); margin: 2px 0 5px; }
 tr.evrow { cursor: pointer; }
-tr.evrow:hover td { background: rgba(255,230,203,.05); }
-tr.evdetail td { white-space: normal; padding: 10px 12px; background: rgba(4,28,28,.65); border-bottom: 1px solid var(--mid-16); }
+tr.evrow:hover td { background: var(--mid-08); }
+tr.evdetail td { white-space: normal; padding: 10px 12px; background: var(--panel-bg); border-bottom: 1px solid var(--mid-16); }
 .evname { color: var(--mid); }
 .everr { color: var(--red); word-break: break-word; display: block; margin: 4px 0; }
 .evtl { margin-top: 6px; }
@@ -152,7 +193,7 @@ svg text { font: 10px var(--font-mono); fill: var(--mid-55); letter-spacing: .05
 svg .grid line { stroke: var(--mid-08); stroke-width: 1; }
 #tooltip {
   position: fixed; pointer-events: none; display: none; z-index: 10;
-  background: #062424; border: 1px solid var(--mid-30);
+  background: var(--pop-bg); border: 1px solid var(--mid-30);
   padding: 8px 11px; font-family: var(--font-mono); font-size: 11px; min-width: 170px; max-width: 330px;
   color: var(--fg); box-shadow: 0 6px 18px rgba(0,0,0,.45);
 }
@@ -167,7 +208,30 @@ td.good { color: var(--green); }
 td.bad { color: var(--red); }
 .empty { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--mid-55); padding: 22px; text-align: center; }
 @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } .lval { font-size: 17px; } }
+/* LLM Dashboard look (all themes except hermes): rounded cards, small uppercase
+   panel headers, sans labels instead of the hermes display/mono caps. */
+html:not([data-theme="hermes"]) body { padding: 0 24px 32px; }
+html:not([data-theme="hermes"]) .topbar h1 { font-size: 16px; font-weight: 650; letter-spacing: 0; text-transform: none; }
+html:not([data-theme="hermes"]) .card { border-radius: 3px; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+html:not([data-theme="hermes"]) .panel { border-radius: 3px; }
+/* A second header inside a card (Error Breakdown) is a sub-label, not another bar. */
+html:not([data-theme="hermes"]) .sect-head.sub { margin: 16px 0 8px; padding: 0; border: 0; }
+html:not([data-theme="hermes"]) .sect-head { margin: -12px -14px 12px; padding: 10px 14px; border-bottom: 1px solid var(--mid-16); }
+html:not([data-theme="hermes"]) .sect-head h2 { font-size: 10.5px; font-weight: 600; letter-spacing: .09em; color: var(--ink-2); }
+html:not([data-theme="hermes"]) .sect-head .meta,
+html:not([data-theme="hermes"]) .meta-line { font-family: var(--font-body); text-transform: none; letter-spacing: 0; font-size: 11.5px; color: var(--ink-3); }
+html:not([data-theme="hermes"]) .chip { padding: 4px 10px; font-size: 11px; letter-spacing: .06em; border-color: var(--ring); }
+html:not([data-theme="hermes"]) .lval { font-family: var(--font-mono); font-weight: 600; font-size: 18px; }
+html:not([data-theme="hermes"]) .llab { font-size: 10.5px; letter-spacing: .09em; color: var(--ink-2); }
+html:not([data-theme="hermes"]) .sess-head .sid,
+html:not([data-theme="hermes"]) .model-row .name { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; }
+html:not([data-theme="hermes"]) td { border-bottom-style: solid; }
+html:not([data-theme="hermes"]) .finding, html:not([data-theme="hermes"]) .trend { border-bottom-style: solid; }
+html.embed .topbar h1, html.embed .topbar > a.chip { display: none; }
+html.embed .topbar { padding: 10px 0 8px; }
+html.embed body { padding: 0 2px 12px 0; background: transparent; }
 </style>
+<link rel="stylesheet" href="/static/icons.css">
 </head>
 <body>
 <div class="topbar">
@@ -192,7 +256,7 @@ td.bad { color: var(--red); }
 <div class="card">
   <div class="sect-head"><h2>Health &amp; Recommendations</h2><span class="meta">rule checks over the selected range</span><span class="spacer"></span><span id="betaBadge"></span></div>
   <div id="findings"></div>
-  <div class="sect-head" style="margin-top:16px"><h2 style="font-size:13px">Error Breakdown</h2><span class="meta" id="errtotal"></span></div>
+  <div class="sect-head sub"><h2>Error Breakdown</h2><span class="meta" id="errtotal"></span></div>
   <div id="errbuckets"></div>
 </div>
 
@@ -214,7 +278,7 @@ td.bad { color: var(--red); }
 </div>
 
 <div class="card">
-  <div class="sect-head"><h2>Agent Sessions</h2><span class="meta">context size per request · ▼ compaction · ✕ error</span></div>
+  <div class="sect-head"><h2>Agent Sessions</h2><span class="meta">context size per request · ▼ compaction · <span class="ico ico-x" aria-hidden="true"></span> error</span></div>
   <div class="grid2" id="sessions"></div>
 </div>
 
@@ -237,9 +301,9 @@ td.bad { color: var(--red); }
 const HOSTS = {
   mini: { label: "mini",  color: "var(--mid)" },
   mbp:  { label: "mbp",   color: "var(--green)" },
-  pomps:{ label: "pomps", color: "var(--amber)" },
 };
-const DEVICE_HOST = { "Christians-Mini": "mini", "Christians-MBP": "mbp", "Pomps": "pomps" };
+// LM Link device name -> host label (same defaults as forwarder.py LINK_LABELS).
+const deviceHost = d => /mini/i.test(d) ? "mini" : /mbp|macbook/i.test(d) ? "mbp" : d;
 // Load settings snapshot (2026-07-24): update when models are reloaded differently.
 // Mirrored in health_rules.py (server-side snapshots) — keep the two in sync.
 const LOAD_SETTINGS = {
@@ -250,9 +314,10 @@ const LOAD_SETTINGS = {
 const COMPACT_DROP_RATIO = 0.85;   // next < 85% of prev → compaction
 const COMPACT_MIN_TOKENS = 4000;   // …and at least this many tokens freed
 const REFRESH_MS = 30000;
-// Hermes compression config mirrored for health checks (mini config.yaml +
-// hitl-v1 profile as of 2026-07-25): summarizer model and trigger threshold.
-const COMPRESSION_SUMMARIZER = "supergemma4-26b-uncensored-mlx-v2";
+// Hermes compression config mirrored for health checks: the summarizer is the
+// router role in auxiliary.compression.model (its candidates live in the
+// router, read at check time), and the trigger threshold.
+const COMPRESSION_ROLE = "hermes/compressor";
 const COMPRESSION_THRESHOLD_TOKENS = 40000;
 // Hover descriptions per rule id — shown as tooltips on the findings rows
 // (live list + Health Trends). Rule ids mirror health_rules.py RULE_LABELS
@@ -279,6 +344,7 @@ let records = [];
 let sessionNames = {};   // id -> title (from /api/session-names; cron titles carry the job name)
 let betaWidgets = {};    // /api/beta-widgets — lifecycle state for experimental rules
 let findingsHistory = null; // /api/findings?days=7 — null until history is available
+let routerStatus = null; // /api/router-status — null until the router answers; R1 waits for it
 let lastSessions = null; // sessions map from the latest analyse(), for event drill-downs
 let lastEvents = [];     // events table rows, for click-to-expand
 
@@ -317,11 +383,12 @@ function hideTip() { tooltip.style.display = "none"; }
 
 // ---------------------------------------------------------------- data
 async function fetchData() {
-  const [recRes, nameRes, betaRes, findRes] = await Promise.all([
+  const [recRes, nameRes, betaRes, findRes, routerRes] = await Promise.all([
     fetch(`/api/recent?hours=${hours}&limit=20000`),
     fetch("/api/session-names").catch(() => null),
     fetch("/api/beta-widgets").catch(() => null),
     fetch("/api/findings?days=7").catch(() => null),
+    fetch("/api/router-status").catch(() => null),
   ]);
   const body = await recRes.json();
   records = (body.records || []).slice().sort((a, b) => a.ts - b.ts);
@@ -333,6 +400,9 @@ async function fetchData() {
   }
   if (findRes && findRes.ok) {
     try { findingsHistory = await findRes.json(); } catch (e) { /* keep previous */ }
+  }
+  if (routerRes && routerRes.ok) {
+    try { routerStatus = await routerRes.json(); } catch (e) { /* keep previous */ }
   }
   render();
 }
@@ -432,10 +502,15 @@ function healthFindings(A, now) {
   const F = [];
   const liveModels = new Set([...A.live.values()].flat());
 
-  // R1 — compression summarizer must be resident, or compactions silently no-op
-  // (the 2026-07-24 outage mode).
-  if (liveModels.size && !liveModels.has(COMPRESSION_SUMMARIZER)) {
-    F.push({ rule: "R1", sev: "crit", text: `compression summarizer ${shortModel(COMPRESSION_SUMMARIZER)} is not loaded in the pool`, action: "load it (or repoint agents.compression) — compactions will fail as silent no-ops" });
+  // R1 — the compression role must resolve to a loaded model, or compactions
+  // silently no-op (the 2026-07-24 outage mode).
+  if (routerStatus && !routerStatus.error) {
+    const role = (routerStatus.roles || {})[COMPRESSION_ROLE];
+    if (!role) {
+      F.push({ rule: "R1", sev: "crit", text: `compression role ${COMPRESSION_ROLE} is not defined in the model router`, action: "add it with rolectl — compactions will fail as silent no-ops" });
+    } else if (!(role.candidates_detail || []).some(c => c.live && c.fit !== false)) {
+      F.push({ rule: "R1", sev: "crit", text: `compression role ${COMPRESSION_ROLE} has no loaded model (candidates: ${(role.candidates || []).map(shortModel).join(", ") || "none"})`, action: "load a candidate or point the role at a loaded model — compactions will fail as silent no-ops" });
+    }
   }
 
   // R2 — sessions past the compression threshold with no compaction yet.
@@ -728,7 +803,7 @@ function render() {
   const now = Date.now() / 1000;
 
   // health & recommendations
-  const icons = { crit: "✕", warn: "⚠", info: "◦", ok: "✓" };
+  const icons = { crit: '<span class="ico ico-x" aria-hidden="true"></span>', warn: '<span class="ico ico-warn" aria-hidden="true"></span>', info: "◦", ok: '<span class="ico ico-check" aria-hidden="true"></span>' };
   $("#findings").innerHTML = healthFindings(A, now).map(f =>
     `<div class="finding ${f.sev}"${f.rule ? ` data-rule="${f.rule}"` : ""}><span class="fico">${icons[f.sev]}</span><span>${f.rule && f.rule !== "OK" ? `<span class="frule">${f.rule}</span>` : ""}${esc(f.text)}${f.beta ? '<span class="beta-chip">beta</span>' : ""}${f.action ? ` <span class="faction">→ ${esc(f.action)}</span>` : ""}</span></div>`
   ).join("");
@@ -766,7 +841,7 @@ function render() {
   if (worst) {
     const pct = worst.peak.val / worst.cap * 100;
     const color = pct >= 100 ? "var(--red)" : pct >= 85 ? "var(--amber)" : "var(--green)";
-    const state = pct >= 100 ? "✕ overflow" : pct >= 85 ? "⚠ near cap" : "✓ ok";
+    const state = pct >= 100 ? '<span class="ico ico-x" aria-hidden="true"></span> overflow' : pct >= 85 ? '<span class="ico ico-warn" aria-hidden="true"></span> near cap' : '<span class="ico ico-check" aria-hidden="true"></span> ok';
     rows.push(lrow(`${pct.toFixed(0)}% <span class="lunit">· ${state} · ${esc(shortModel(worst.model))} ${fmtTok(worst.peak.val)}/${fmtTok(worst.cap)} at ${fmtTime(worst.peak.ts)}</span>`, "peak pool pressure", null, color));
   }
   $("#ledger").innerHTML = rows.join("");
@@ -862,7 +937,7 @@ function render() {
   resWrap.innerHTML = "";
   if (!live.size) resWrap.innerHTML = '<div class="empty">no pool_status data</div>';
   for (const [device, models] of live) {
-    const host = DEVICE_HOST[device];
+    const host = deviceHost(device);
     const mem = host && memSeries[host] ? memSeries[host][memSeries[host].length - 1] : null;
     const card = document.createElement("div");
     card.className = "panel";
@@ -901,7 +976,7 @@ function sessionTimeline(s) {
   const items = [];
   s.points.forEach((p, i) => items.push({ ts: p.ts, cls: "", text: `#${i + 1}  ${fmtTime(p.ts)} · in ${fmtTok(p.tokens)} · out ${p.out ?? "–"} · ${p.dur ? p.dur.toFixed(1) + "s" : "–"}${p.fin ? " · " + p.fin : ""}` }));
   (s.compactions || []).forEach(c => items.push({ ts: c.ts + 0.001, cls: "cmp", text: `▼ compaction ${fmtTok(c.before)} → ${fmtTok(c.after)}` }));
-  (s.errors || []).forEach(e => items.push({ ts: e.ts, cls: "err", text: `✕ ${fmtTime(e.ts)} · ${e.error}` }));
+  (s.errors || []).forEach(e => items.push({ ts: e.ts, cls: "err", text: `${fmtTime(e.ts)} · ${e.error}` }));
   return items.sort((a, b) => a.ts - b.ts);
 }
 function eventDetailHtml(ev) {
@@ -915,7 +990,7 @@ function eventDetailHtml(ev) {
   }
   if (s) {
     const lines = sessionTimeline(s);
-    html += `<div class="evtl">` + lines.slice(-40).map(l => `<div class="${l.cls}">${esc(l.text)}</div>`).join("") + `</div>`;
+    html += `<div class="evtl">` + lines.slice(-40).map(l => `<div class="${l.cls}">${l.cls === "err" ? '<span class="ico ico-x" aria-hidden="true"></span> ' : ""}${esc(l.text)}</div>`).join("") + `</div>`;
     if (lines.length > 40) html += `<div>… showing last 40 of ${lines.length} entries</div>`;
   } else {
     html += `<div>no api calls for this session in the selected range</div>`;
@@ -936,7 +1011,7 @@ function renderBetaBadge() {
     return;
   }
   if (w.status === "kept") {
-    el.innerHTML = `<span class="beta-wrap">loop detector · kept ✓</span>`;
+    el.innerHTML = `<span class="beta-wrap">loop detector · kept <span class="ico ico-check" aria-hidden="true"></span></span>`;
     return;
   }
   const done = !!w.final_analysis;
@@ -956,6 +1031,7 @@ function renderBetaBadge() {
         body: JSON.stringify({ id: "agent-loop-detector", decision: b.dataset.betaDecide }),
       });
       if (res.ok) { betaWidgets = (await res.json()).widgets || betaWidgets; render(); }
+      else alert((await res.json().catch(() => ({}))).error || "decision not saved");
     });
   }
 }
@@ -972,7 +1048,7 @@ function renderFindingsTrends() {
     wrap.innerHTML = '<div class="empty">no findings recorded in the last 7 days</div>';
     return;
   }
-  const icons = { crit: "✕", warn: "⚠", info: "◦", ok: "✓" };
+  const icons = { crit: '<span class="ico ico-x" aria-hidden="true"></span>', warn: '<span class="ico ico-warn" aria-hidden="true"></span>', info: "◦", ok: '<span class="ico ico-check" aria-hidden="true"></span>' };
   wrap.innerHTML = "";
   for (const r of findingsHistory.rules || []) {
     const row = document.createElement("div");
@@ -980,7 +1056,7 @@ function renderFindingsTrends() {
     if (r.rule) row.dataset.rule = r.rule;
     const ico = document.createElement("span");
     ico.className = "fico";
-    ico.textContent = icons[r.worst_sev] || "◦";
+    ico.innerHTML = icons[r.worst_sev] || "◦";
     row.appendChild(ico);
     const label = document.createElement("span");
     label.className = "tlabel";

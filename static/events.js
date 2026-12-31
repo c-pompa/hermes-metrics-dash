@@ -8,7 +8,7 @@
   /* ── severity plumbing ── */
   const SEV_VAR = { ok: "--good", info: "--s1", warn: "--warn", error: "--critical" };
   const SEV_RANK = { info: 0, ok: 0, warn: 1, error: 2 };
-  const SEV_ICON = { ok: "✓", info: "·", warn: "⚠", error: "✗" };
+  const SEV_ICON = { ok: '<span class="ico ico-check" aria-hidden="true"></span>', info: "·", warn: '<span class="ico ico-warn" aria-hidden="true"></span>', error: '<span class="ico ico-x" aria-hidden="true"></span>' };
   const TF_MS = { all: Infinity, "30s": 30e3, "1m": 60e3, "5m": 300e3 };
   const sevColor = (sev) => `var(${SEV_VAR[sev] || "--s1"})`;
 
@@ -72,7 +72,7 @@
     const counts = {};
     for (const e of S.entries) if (e.app === "llm") counts[e.lane] = (counts[e.lane] || 0) + 1;
     const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([h]) => h);
-    return top.length ? top : ["mini", "mbp", "Pomps"];
+    return top.length ? top : ["mini", "mbp"];
   }
   function llmModels() {
     const counts = {};
@@ -184,7 +184,7 @@
   .hev-back { color: var(--s1); cursor: pointer; display: inline-block; margin-bottom: 5px; }
   .hev-back:hover { text-decoration: underline; }
   .hev-drill { color: var(--s5); margin-bottom: 4px; }
-  .hev-tt { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--s1); border-radius: 8px; padding: 6px 9px; font-size: var(--fs-xs); max-width: 250px; display: none; z-index: 5; box-shadow: var(--card-shadow); }
+  .hev-tt { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--s1); border-radius: 3px; padding: 6px 9px; font-size: var(--fs-xs); max-width: 250px; display: none; z-index: 5; box-shadow: var(--card-shadow); }
   .hev-tt b { color: var(--s1); display: block; }
   .hev-tt .h { color: var(--ink-3); font-size: var(--fs-xs); }
   .hev-details { display: none; border-top: 1px solid var(--grid); padding: 9px 12px; font-size: var(--fs-sm); }
@@ -257,7 +257,7 @@
           <label class="hev-count">backfill <select class="hev-tf" id="hevBackfill" style="margin-left:4px">
             <option value="1">1h</option><option value="24" selected>24h</option><option value="168">7d</option>
           </select></label>
-          <button class="hev-btn" id="hevPause">⏸ pause feed</button>
+          <button class="hev-btn" id="hevPause"><span class="ico ico-pause" aria-hidden="true"></span> pause feed</button>
         </div>
         <div class="hev-body">
           <div class="hev-topo-wrap">
@@ -277,10 +277,10 @@
               <button class="hev-tab" data-tab="events">Events</button>
             </div>
             <div class="hev-filters" id="hevFilters">
-              <button class="hev-chip ok on" data-sev="ok">✓ ok</button>
+              <button class="hev-chip ok on" data-sev="ok"><span class="ico ico-check" aria-hidden="true"></span> ok</button>
               <button class="hev-chip info on" data-sev="info">· info</button>
-              <button class="hev-chip warn on" data-sev="warn">⚠ warning</button>
-              <button class="hev-chip error on" data-sev="error">✗ error</button>
+              <button class="hev-chip warn on" data-sev="warn"><span class="ico ico-warn" aria-hidden="true"></span> warning</button>
+              <button class="hev-chip error on" data-sev="error"><span class="ico ico-x" aria-hidden="true"></span> error</button>
               <select class="hev-tf" id="hevTf">
                 <option value="all">all time</option><option value="30s">last 30s</option>
                 <option value="1m">last 1m</option><option value="5m">last 5m</option>
@@ -301,7 +301,7 @@
           <span class="hev-wsec-sub">live widgets computed from the hitl_events stream</span>
           <span style="flex:1"></span>
           <select class="hev-tf" id="hevAdd" hidden></select>
-          <button class="hev-btn" id="hevEdit">✎ edit widgets</button>
+          <button class="hev-btn" id="hevEdit"><span class="ico ico-edit" aria-hidden="true"></span> edit widgets</button>
         </div>
         <div id="hevWidgets" class="hev-grid2"></div>
       </div>`;
@@ -323,9 +323,9 @@
       if ($("hevEvents").style.display === "block") S.drillType ? renderDrill() : renderEvents();
       drawStrips(); drawWidgets();
     };
-    $("hevPause").onclick = (e) => {
+    $("hevPause").onclick = () => {
       S.paused = !S.paused;
-      e.target.textContent = S.paused ? "▶ resume feed" : "⏸ pause feed";
+      $("hevPause").innerHTML = S.paused ? '<span class="ico ico-play" aria-hidden="true"></span> resume feed' : '<span class="ico ico-pause" aria-hidden="true"></span> pause feed';
     };
     $("hevEvents").addEventListener("click", (e) => {
       const row = e.target.closest("tr.hev-row");
@@ -337,7 +337,7 @@
       S.editMode = !S.editMode;
       $("hevWsec").classList.toggle("editing", S.editMode);
       $("hevEdit").classList.toggle("editing", S.editMode);
-      $("hevEdit").textContent = S.editMode ? "✓ done" : "✎ edit widgets";
+      $("hevEdit").innerHTML = S.editMode ? '<span class="ico ico-check" aria-hidden="true"></span> done' : '<span class="ico ico-edit" aria-hidden="true"></span> edit widgets';
       refreshAddSelect();
     };
     $("hevAdd").onchange = (e) => {
@@ -384,7 +384,7 @@
     const info = nodeInfoFor(key);
     const el = $("hevDetails");
     el.innerHTML = `
-      <h4>${label} <span class="x" title="close">✕</span></h4>
+      <h4>${label} <span class="x" title="close"><span class="ico ico-x" aria-hidden="true"></span></span></h4>
       <div class="f">${info.file}</div>
       <div class="d">${info.desc}</div>
       <div class="hev-chips">${info.events.map((e) => `<span class="hev-evchip">${e}</span>`).join("")}</div>`;
@@ -559,7 +559,7 @@
     let p = {};
     try { p = JSON.parse(e.payload || "{}"); } catch { /* keep */ }
     const bits = [];
-    if (p.error) bits.push(`<div class="hev-err-detail">✗ ${p.error}</div>`);
+    if (p.error) bits.push(`<div class="hev-err-detail"><span class="ico ico-x" aria-hidden="true"></span> ${p.error}</div>`);
     const meta = [];
     if (p.tps) meta.push(`${p.tps} tok/s`);
     if (p.duration_s) meta.push(`${p.duration_s}s`);
@@ -726,8 +726,14 @@
       c.restore();
       if (p.sev === "warn" || p.sev === "error") {
         c.fillStyle = pal.surface;
-        c.font = "700 7px system-ui, sans-serif"; c.textAlign = "center";
-        c.fillText(p.sev === "warn" ? "!" : "✗", p.x, p.y + 2.5);
+        if (p.sev === "warn") {
+          c.font = "700 7px system-ui, sans-serif"; c.textAlign = "center";
+          c.fillText("!", p.x, p.y + 2.5);
+        } else {
+          c.strokeStyle = pal.surface; c.lineWidth = 1.2;
+          c.beginPath(); c.moveTo(p.x - 2, p.y - 2); c.lineTo(p.x + 2, p.y + 2);
+          c.moveTo(p.x + 2, p.y - 2); c.lineTo(p.x - 2, p.y + 2); c.stroke();
+        }
       }
       if (S.hoverNode || p.phase === "out") {
         c.fillStyle = pal.ink2;
@@ -819,8 +825,8 @@
   }
 
   /* ── widget registry ─────────────────────────────────────────────
-     Each widget has a unique id. The edit button (✎) toggles edit mode:
-     panels show a hide ✕, and hidden widgets can be re-added via the
+     Each widget has a unique id. The edit button toggles edit mode:
+     panels show a hide button, and hidden widgets can be re-added via the
      dropdown. Hidden ids persist in localStorage. */
   const LS_KEY = "hev.hiddenWidgets";
   S.hiddenWidgets = new Set(JSON.parse(localStorage.getItem(LS_KEY) || "[]"));
@@ -1062,7 +1068,7 @@
       panel.className = "hev-card hev-panel";
       panel.dataset.wid = w.id;
       panel.innerHTML =
-        `<button class="hev-whide" title="hide widget">✕</button><h3>${w.title}</h3><p class="n">${w.note}</p>` +
+        `<button class="hev-whide" title="hide widget" aria-label="hide widget"><span class="ico ico-x" aria-hidden="true"></span></button><h3>${w.title}</h3><p class="n">${w.note}</p>` +
         (w.extra || "") +
         (w.html ? `<div class="hev-trace" data-wbody></div>` : `<canvas height="${w.h}" data-h="${w.h}" data-wbody></canvas>`);
       panel.querySelector(".hev-whide").onclick = () => {

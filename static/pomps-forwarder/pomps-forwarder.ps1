@@ -1,27 +1,25 @@
-# Pomps metrics forwarder (Windows)
-# Installs/runs forwarder so Benchmark gets native CPU/mem/power from Pomps.
+# Metrics forwarder (Windows)
+# Installs/runs the forwarder so the dashboard gets native CPU/mem/power from
+# any Windows machine running LM Studio.
 #
-# Target machine: pomps-pc @ 10.88.1.235 (RTX 5080, LM Studio).
-# Do NOT install on homelab-pc @ 10.88.1.168 (different GPU box; no LMS).
-# SSH to .235 is not configured yet — run this on the Pomps desktop, or
-# download http://100.73.11.35:8899/static/pomps-metrics-forwarder.zip
+# Easiest: the Ops Timeline plugin's "Find machines" button shows a command
+# to run on the mini; it copies these files over SSH and runs -Install -Start.
 #
-# Usage (PowerShell as the LM Studio user on .235):
-#   cd C:\Users\<you>\hermes-metrics-dash
-#   .\scripts\pomps-forwarder.ps1 -Install
-#   .\scripts\pomps-forwarder.ps1 -Start
+# By hand (PowerShell as the LM Studio user, files next to this script):
+#   .\pomps-forwarder.ps1 -Install -Start -DashUrl http://<dashboard-host>:8899 [-HostLabel <name>]
 
 param(
   [switch]$Install,
   [switch]$Start,
   [switch]$Stop,
-  [string]$DashUrl = "http://100.73.11.35:8899",
-  [string]$HostLabel = "Pomps",
+  [string]$DashUrl = "",
+  [string]$HostLabel = $env:COMPUTERNAME,
   # Flat zip layout puts this script next to forwarder.py; repo layout uses scripts/.
   [string]$RepoRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
+if (($Install -or $Start) -and -not $DashUrl) { throw "-DashUrl is required (e.g. http://<dashboard-host>:8899)" }
 if (-not $RepoRoot) {
   if (Test-Path (Join-Path $PSScriptRoot "forwarder.py")) {
     $RepoRoot = $PSScriptRoot

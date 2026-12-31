@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Body, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
 log = logging.getLogger(__name__)
@@ -318,6 +318,35 @@ def router_reload():
 
 
 # ---------------------------------------------------------------------------
+# Dashboard writes — the only way to make them. The collector requires its
+# admin token on these routes; this backend holds it, and Hermes' session auth
+# guards this route, so a write needs a Hermes login (web dashboard or Desktop).
+# ---------------------------------------------------------------------------
+
+_WRITE_PATHS = {
+    "usage-map": "/api/usage-map",
+    "beta-widgets/decision": "/api/beta-widgets/decision",
+    "benchmark/mark": "/api/benchmark/mark",
+    "harness/mark": "/api/harness/mark",
+}
+
+
+@router.post("/write/{name:path}")
+def write(name: str, body: dict = Body(default_factory=dict)):
+    """Relay one dashboard write to the collector with the admin token. The
+    collector's status and JSON come back unchanged; unreachable collector or
+    missing token is a 503."""
+    if name not in _WRITE_PATHS:
+        raise HTTPException(status_code=404, detail="unknown write %r" % name)
+    core = _core()
+    try:
+        code, payload = core.admin_post(_WRITE_PATHS[name], body)
+    except core.MetricsUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return JSONResponse(payload, status_code=code)
+
+
+# ---------------------------------------------------------------------------
 # WebSocket: /events — instant record push, layered over the client's poll
 # ---------------------------------------------------------------------------
 
@@ -333,7 +362,7 @@ _EVENT_STREAM_LIMIT = 500
 
 def _ws_upgrade_authorized(ws):
     """Authorize a WebSocket upgrade by delegating to the dashboard's canonical
-    WS auth gate (``hermes_cli.web_server._ws_auth_ok``) — the same pattern the
+    WS auth gate (``hermes_cli.web_server_chat._ws_auth_ok``) — the same pattern the
     upstream kanban plugin uses. The HTTP routes above sit behind the
     dashboard's session-token middleware, but that middleware does not cover
     WS upgrades, so this endpoint checks the query-string credential
@@ -341,16 +370,16 @@ def _ws_upgrade_authorized(ws):
     assembles it.
 
     Imported lazily so this module still loads in test contexts where the
-    dashboard ``web_server`` module isn't importable (the bare-FastAPI test
+    dashboard ``web_server_chat`` module isn't importable (the bare-FastAPI test
     harness); there we accept so the tail loop stays testable.
     """
     try:
-        from hermes_cli import web_server as _web_server
+        from hermes_cli import web_server_chat as _web_server
     except ImportError:
         # hermes_cli is absent only in the bare-FastAPI test harness. Fail-open
         # is scoped to this metrics stream (it mirrors session-authed REST
         # data, never anything more sensitive) and is logged so a production
-        # miss is not silent. Any OTHER import-time error in web_server now
+        # miss is not silent. Any OTHER import-time error in web_server_chat now
         # propagates (fail-closed) instead of silently opening the upgrade.
         log.warning(
             "metrics WS auth: hermes_cli not importable — accepting upgrade "

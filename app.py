@@ -22,12 +22,9 @@ Endpoints:
   GET  /api/benchmark/samples
   GET  /api/benchmark/best
   POST /api/benchmark/mark
-  GET  /api/env-mode         active Hermes env mode + available modes
-  GET  /api/env-mode/preview?mode=…  proposed config diff (no write)
-  POST /api/env-mode         apply mode {mode, confirm} (Mini + MBP sync)
   GET  /events               SSE stream of records as they arrive
 
-Core dashboard is stdlib-only. Env-mode apply uses PyYAML (already on Mini/MBP).
+Core dashboard is stdlib-only.
 """
 import argparse
 import datetime
@@ -50,9 +47,10 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 import benchmark
-import env_mode
+import harness_store
 import health_rules
 import hitl_events
+import host_checks
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DB = os.path.expanduser("~/.hermes/metrics/metrics.db")
@@ -155,6 +153,12 @@ MIGRATION_COLUMNS = {
     # Visible assistant text length per API call (from the metrics hook).
     # 0 with finish_reason stop/length = empty/reasoning-only response (R13).
     "assistant_content_chars": "INTEGER",
+    # Model that actually answered (from the metrics hook). For a call through
+    # a router role alias, model is the alias and this is what it resolved to.
+    "response_model": "TEXT",
+    # Hermes profile that emitted the event (webhook payloads carry it); lets
+    # the Ops Timeline name callers on hosts whose state.db it cannot read.
+    "profile": "TEXT",
 }
 
 COLUMNS = [
@@ -178,6 +182,18 @@ RETENTION_DAYS = float(os.environ.get("METRICS_RETENTION_DAYS", "30"))
 # pruned after this many hours; host_stats is downsampled to one row per host
 # per 5 minutes beyond it.
 HEARTBEAT_HOURS = float(os.environ.get("METRICS_HEARTBEAT_HOURS", "48"))
+
+# Advertised in GET /api/about so sibling apps (the Operations plugin) can
+# feature-detect what this dashboard provides instead of duplicating it.
+CAPABILITIES = (
+    "metrics-ingest",       # POST /ingest (per-host tokens)
+    "fleet-metrics-db",     # metrics/metrics.db, fleet-wide records
+    "host-checks",          # conformance_results + health_findings probes
+    "usage-map",            # /api/usage-map
+    "benchmarks",           # /api/benchmark/*
+    "hitl-events",          # /api/hitl-events
+    "health-findings",      # /api/findings
+)
 # Health-rule snapshots: every HEALTH_SNAPSHOT_INTERVAL_S the trailing
 # HEALTH_SNAPSHOT_WINDOW_H of records is scored by health_rules and persisted
 # (see health_snapshot_loop). METRICS_HEALTH_SNAPSHOTS=0 disables the thread.
@@ -494,6 +510,57 @@ def parse_exclude_kinds(query: str) -> list:
     return kinds
 
 
+# Twin-matching window for drop_router_twins: the hook record and the router
+# exec-log line for one call land within a second or two of each other.
+ROUTER_TWIN_WINDOW_S = 3.0
+
+
+def drop_router_twins(records: list) -> list:
+    """Drop router_request rows that duplicate a hook-emitted api row.
+
+    A client that hits the model router WITH the metrics hook wired produces
+    two rows per call: an api row (model = role alias, e.g. "hermes/main") and
+    a router_request row (model = resolved model, label = role). The router
+    row is the only trail for hook-less clients, so it must stay visible in
+    that case; when the api twin exists, keeping both would double-count the
+    call in every widget. Twin test: api.model == router_request.label, ts
+    within ROUTER_TWIN_WINDOW_S, and equal output_tokens when both rows
+    report them.
+    """
+    api_rows = [r for r in records if r.get("kind") == "api" and r.get("model")]
+    if not api_rows:
+        return records
+    by_model = {}
+    for r in api_rows:
+        ts = r.get("ts")
+        if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+            by_model.setdefault(r["model"], []).append(r)
+    out = []
+    for r in records:
+        if r.get("kind") != "router_request":
+            out.append(r)
+            continue
+        label = r.get("label")
+        ts = r.get("ts")
+        twins = by_model.get(label) or []
+        twin = None
+        for a in twins:
+            ats = a.get("ts")
+            if not isinstance(ts, (int, float)) or not isinstance(ats, (int, float)):
+                continue
+            if abs(ats - ts) > ROUTER_TWIN_WINDOW_S:
+                continue
+            a_out, r_out = a.get("output_tokens"), r.get("output_tokens")
+            if (isinstance(a_out, (int, float)) and isinstance(r_out, (int, float))
+                    and a_out != r_out):
+                continue
+            twin = a
+            break
+        if twin is None:
+            out.append(r)
+    return out
+
+
 def parse_benchmark_query(query: str, now: float = None) -> tuple:
     """Return (since, until, limit, host, usage) for benchmark APIs."""
     since, until, limit = parse_recent_query(query, now=now)
@@ -525,6 +592,11 @@ def normalize(rec: dict, host: str) -> dict:
         kind = "host_stats"
     elif event == "pool_status":
         kind = "pool_status"
+    elif event in ("router_request", "clientgate_request"):
+        # The forwarder flags status >= 400 (incl. 598 stream stalls) with
+        # error_type/error_message; that is a failed call, same lane as a
+        # hook-emitted api_request_error — not a slow successful request.
+        kind = "error" if (rec.get("error_type") or rec.get("error_message")) else event
     else:
         kind = event or "unknown"
 
@@ -565,8 +637,12 @@ def normalize(rec: dict, host: str) -> dict:
                 pass
 
     session_id = rec.get("session_id") or ""
+    parent_session_id = rec.get("parent_session_id")
     if event == "subagent_stop" and rec.get("child_session_id"):
-        # Attribute the stop record to the child; parent linkage stays.
+        # Attribute the stop record to the child. Hermes sends the spawning
+        # session as session_id (parent_session_id is empty), so it becomes
+        # the parent.
+        parent_session_id = parent_session_id or session_id or None
         session_id = rec["child_session_id"]
 
     row = {
@@ -575,7 +651,7 @@ def normalize(rec: dict, host: str) -> dict:
         "event": event,
         "kind": kind,
         "session_id": session_id,
-        "parent_session_id": rec.get("parent_session_id"),
+        "parent_session_id": parent_session_id,
         "session_title": rec.get("session_title"),
         "turn_id": rec.get("turn_id"),
         "api_request_id": rec.get("api_request_id"),
@@ -602,9 +678,21 @@ def normalize(rec: dict, host: str) -> dict:
         "mem_used_gb": rec.get("mem_used_gb"),
         "mem_total_gb": rec.get("mem_total_gb"),
         "session_source": rec.get("session_source"),
+        "profile": rec.get("profile"),
         "session_started_at": rec.get("session_started_at"),
         "assistant_content_chars": rec.get("assistant_content_chars"),
+        "response_model": rec.get("response_model"),
     }
+    if event == "harness_sample":
+        # Harness passthrough: the collector's fingerprint class and raw
+        # probe fields ride the published row so the /events SSE stream
+        # can carry the full sample (store.insert ignores unknown keys).
+        row["fp"] = rec.get("fp")
+        row["prompt_class"] = rec.get("prompt_class")
+        row["config"] = rec.get("config")
+        row["tokens"] = rec.get("tokens")
+        row["thermal"] = rec.get("thermal")
+        row["swap_mb"] = rec.get("swap_mb")
     # Idempotency key: the forwarder is at-least-once (a batch is retried
     # until the dashboard acks it), so an ack lost after a successful insert
     # would otherwise duplicate rows. Hashing the full normalized row makes
@@ -672,6 +760,96 @@ def webhook_secret():
     return os.environ.get(WEBHOOK_SECRET_ENV) or _hermes_env_value(WEBHOOK_SECRET_ENV)
 
 
+# ---------------------------------------------------------------------------
+# Write and ingest auth
+#
+# Dashboard writes (usage map, marks, beta decisions) need the admin
+# token. Browsers never hold it: the metrics-dashboard Hermes plugin does, and
+# Hermes' session auth guards the plugin, so writes go through Hermes Desktop.
+# /ingest senders each hold their own token, bound to the host labels they may
+# report as (ingest-tokens.json stores only its sha256). auth_tokens.py issues
+# both.
+# ---------------------------------------------------------------------------
+
+ADMIN_TOKEN_ENV = "METRICS_ADMIN_TOKEN"
+ADMIN_WRITE_PATHS = ("/api/usage-map", "/api/beta-widgets/decision",
+                     "/api/benchmark/mark", "/api/harness/mark")
+WRITE_VIA_PLUGIN = ("This page is read-only. Make changes from Hermes Desktop > Metrics "
+                    "(the metrics-dashboard plugin).")
+INGEST_AUTH_MODE = os.environ.get("METRICS_INGEST_AUTH", "warn")  # warn | enforce
+INGEST_WARN_INTERVAL_S = 3600
+_ingest_warned = {}
+
+
+def _metrics_home():
+    return Path(os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"), "metrics")
+
+
+def admin_token():
+    """$METRICS_ADMIN_TOKEN, else $HERMES_HOME/metrics/admin.token. "" = writes disabled."""
+    tok = os.environ.get(ADMIN_TOKEN_ENV, "").strip()
+    if tok:
+        return tok
+    try:
+        return (_metrics_home() / "admin.token").read_text().strip()
+    except OSError:
+        return ""
+
+
+def _bearer(header):
+    return header[len("Bearer "):].strip() if header and header.startswith("Bearer ") else ""
+
+
+def admin_write_problem(header):
+    """None when the Authorization header carries the admin token, else (code, message)."""
+    expected = admin_token()
+    if not expected:
+        return 503, "dashboard writes are disabled: no admin token is configured. " + WRITE_VIA_PLUGIN
+    if not hmac.compare_digest(_bearer(header).encode("utf-8"), expected.encode("utf-8")):
+        return 401, WRITE_VIA_PLUGIN
+    return None
+
+
+def ingest_token_hosts(token):
+    """Host labels an ingest token may report as, or None for a missing/unknown token.
+    Re-read per request so issuing or revoking needs no restart."""
+    if not token:
+        return None
+    path = Path(os.environ.get("METRICS_INGEST_TOKENS") or _metrics_home() / "ingest-tokens.json")
+    try:
+        entries = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    for sender, entry in entries.items():
+        if hmac.compare_digest(str(entry.get("sha256", "")), digest):
+            return set(entry.get("hosts") or [sender])
+    return None
+
+
+def ingest_auth_problem(header, host):
+    """None when the bearer token may report as ``host``, else the reason."""
+    hosts = ingest_token_hosts(_bearer(header))
+    if hosts is None:
+        return "missing or unknown ingest token"
+    if host not in hosts:
+        return "ingest token may not report as %r" % host
+    return None
+
+
+def warn_ingest_once(host, client, problem, now=None):
+    """Log an unauthenticated ingest at most hourly per (host, problem), so a
+    sender posting every 2 s does not flood the log in warn mode."""
+    now = time.time() if now is None else now
+    key = (host, problem)
+    if now - _ingest_warned.get(key, 0) < INGEST_WARN_INTERVAL_S:
+        return False
+    _ingest_warned[key] = now
+    print("ingest auth (%s mode): host=%r from=%s: %s" % (INGEST_AUTH_MODE, host, client, problem),
+          file=sys.stderr, flush=True)
+    return True
+
+
 def verify_webhook_signature(secret, body, header):
     """GitHub-style ``sha256=<hex>`` HMAC over the raw body, constant-time.
 
@@ -731,6 +909,7 @@ def translate_webhook(payload):
         "event": event,
         "session_id": payload.get("session_id") or "",
         "parent_session_id": payload.get("parent_session_id"),
+        "profile": payload.get("profile"),
     }
 
     if event in ("post_api_request", "api_request_error"):
@@ -790,6 +969,7 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
         self._conn.executescript(hitl_events.SCHEMA)
+        self._conn.executescript(host_checks.SCHEMA)
         for col, typ in MIGRATION_COLUMNS.items():
             try:
                 self._conn.execute(f"ALTER TABLE records ADD COLUMN {col} {typ}")
@@ -800,6 +980,11 @@ class Store:
         )
         self._conn.commit()
         self._lock = threading.Lock()
+        # model id -> device from the newest pool_status per model. LM Link gives
+        # each loaded instance a unique id, so the served model names one device.
+        self._pool = dict(self._conn.execute(
+            "SELECT model, device FROM records WHERE kind = 'pool_status' "
+            "GROUP BY model HAVING ts = MAX(ts)").fetchall())
 
     def insert(self, rows: list) -> list:
         placeholders = ",".join("?" for _ in COLUMNS)
@@ -808,6 +993,12 @@ class Store:
         with self._lock:
             cur = self._conn.cursor()
             for row in rows:
+                if row.get("kind") == "pool_status" and row.get("model"):
+                    self._pool[row["model"]] = row.get("device")
+                elif row.get("response_model") and not row.get("device"):
+                    # Webhook rows and routed calls arrive without a device;
+                    # resolve after dedup_key so re-deliveries still collapse.
+                    row["device"] = self._pool.get(row["response_model"])
                 cur.execute(sql, [row.get(c) for c in COLUMNS])
                 if cur.rowcount:  # 0 = duplicate dedup_key, skipped
                     row["id"] = cur.lastrowid
@@ -1000,6 +1191,21 @@ class Store:
     def prune_hitl_older_than(self, cutoff: float) -> int:
         with self._lock:
             cur = self._conn.execute("DELETE FROM hitl_events WHERE ts < ?", (cutoff,))
+            self._conn.commit()
+        return cur.rowcount
+
+    def insert_conformance(self, rows: list) -> int:
+        cols = host_checks.COLUMNS
+        with self._lock:
+            self._conn.executemany(
+                f"INSERT INTO conformance_results ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                [[r[c] for c in cols] for r in rows])
+            self._conn.commit()
+        return len(rows)
+
+    def prune_conformance_older_than(self, cutoff: float) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM conformance_results WHERE ts < ?", (cutoff,))
             self._conn.commit()
         return cur.rowcount
 
@@ -1223,6 +1429,7 @@ class Handler(BaseHTTPRequestHandler):
     store: Store = None
     bus: Broadcaster = None
     webhook_dedupe: DeliveryDedupe = None
+    harness: harness_store.HarnessStore = None
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # quiet access log
@@ -1289,6 +1496,7 @@ class Handler(BaseHTTPRequestHandler):
                 size = None
             self._json({
                 "revision": APP_REVISION,
+                "capabilities": list(CAPABILITIES),
                 "db_bytes": size,
                 "records": self.store.count_records(),
                 "oldest_ts": self.store.oldest_ts(),
@@ -1322,7 +1530,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json({"error": str(exc)}, 400)
                 return
-            self._json({"records": self.store.recent(since, until, limit, exclude_kinds)})
+            self._json({"records": drop_router_twins(
+                self.store.recent(since, until, limit, exclude_kinds))})
         elif parsed.path == "/api/moa/summary":
             qs = parse_qs(parsed.query)
             try:
@@ -1341,6 +1550,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             days = min(30, max(1, days))
             self._json(findings_report(self.store, days))
+        elif parsed.path == "/api/harness/samples":
+            qs = parse_qs(parsed.query)
+            try:
+                hours = float((qs.get("hours") or ["24"])[0])
+                limit = int(float((qs.get("limit") or ["5000"])[0]))
+            except ValueError:
+                self._json({"error": "hours and limit must be numbers"}, 400)
+                return
+            self._json({"samples": self.harness.recent(hours=hours, limit=limit)})
+        elif parsed.path == "/api/harness/best":
+            qs = parse_qs(parsed.query)
+            try:
+                n = int(float((qs.get("n") or ["10"])[0]))
+            except ValueError:
+                self._json({"error": "n must be a number"}, 400)
+                return
+            self._json({"best": self.harness.best(n=n)})
         elif parsed.path == "/api/benchmark/samples":
             try:
                 since, until, limit, host, usage = parse_benchmark_query(parsed.query)
@@ -1358,22 +1584,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc)}, 400)
                 return
             self._json(self.store.benchmark_best(since, until, limit))
-        elif parsed.path == "/api/env-mode":
-            try:
-                self._json(env_mode.status(seed_baseline=True))
-            except Exception as exc:
-                self._json({"error": str(exc)}, 500)
-        elif parsed.path == "/api/env-mode/preview":
-            qs = parse_qs(parsed.query)
-            mode = (qs.get("mode") or [""])[0]
-            try:
-                self._json(env_mode.preview(mode))
-            except ValueError as exc:
-                self._json({"error": str(exc)}, 400)
-            except FileNotFoundError as exc:
-                self._json({"error": str(exc)}, 404)
-            except Exception as exc:
-                self._json({"error": str(exc)}, 500)
         elif parsed.path == "/api/hitl-events":
             qs = parse_qs(parsed.query)
             try:
@@ -1391,7 +1601,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/benchmark/mark", "/api/env-mode", "/ingest", "/api/usage-map", "/api/beta-widgets/decision", "/ingest/hermes-webhook"):
+        if parsed.path not in ("/api/benchmark/mark", "/api/harness/mark", "/ingest", "/api/usage-map", "/api/beta-widgets/decision", "/ingest/hermes-webhook"):
             self._json({"error": "not found"}, 404)
             return
         try:
@@ -1403,6 +1613,11 @@ class Handler(BaseHTTPRequestHandler):
         except BodyRejected as exc:
             self._json({"ok": False, "error": str(exc)}, exc.code)
             return
+        if parsed.path in ADMIN_WRITE_PATHS:
+            problem = admin_write_problem(self.headers.get("Authorization"))
+            if problem:
+                self._json({"ok": False, "error": problem[1]}, problem[0])
+                return
         if parsed.path == "/api/beta-widgets/decision":
             try:
                 result = record_beta_decision(payload.get("id"), payload.get("decision"))
@@ -1419,6 +1634,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
+        if parsed.path == "/api/harness/mark":
+            fp = payload.get("fp")
+            if not fp:
+                self._json({"ok": False, "error": "fp is required"}, 400)
+                return
+            self.harness.mark(fp, payload.get("label") or "")
+            self._json({"ok": True})
+            return
         if parsed.path == "/api/benchmark/mark":
             try:
                 if payload.get("clear"):
@@ -1432,43 +1655,57 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._json({"ok": False, "error": str(exc)}, 500)
             return
-        if parsed.path == "/api/env-mode":
-            mode = payload.get("mode") or ""
-            confirm = payload.get("confirm") or ""
-            print(f"env-mode apply attempt mode={mode!r} from={self.client_address[0]}",
-                  file=sys.stderr, flush=True)
-            try:
-                result = env_mode.apply_mode(mode, confirm)
-                print(f"env-mode apply result mode={mode!r} ok={result.get('ok')} "
-                      f"partial={result.get('partial')}", file=sys.stderr, flush=True)
-                code = 200 if result.get("ok") else 500
-                self._json(result, code)
-            except ValueError as exc:
-                self._json({"ok": False, "error": str(exc)}, 400)
-            except FileNotFoundError as exc:
-                self._json({"ok": False, "error": str(exc)}, 404)
-            except Exception as exc:
-                self._json({"ok": False, "error": str(exc)}, 500)
-            return
         # /ingest
+        host = payload.get("host") or "unknown"
+        problem = ingest_auth_problem(self.headers.get("Authorization"), host)
+        if problem:
+            warn_ingest_once(host, self.client_address[0], problem)
+            if INGEST_AUTH_MODE == "enforce":
+                self._json({"ok": False, "error": problem}, 401)
+                return
         try:
-            host = payload.get("host") or "unknown"
             raw = payload.get("records") or []
             metric_rows = []
             bench_rows = []
             hitl_rows = []
+            harness_rows = []
+            conformance_rows = []
             for rec in raw:
                 if not isinstance(rec, dict):
                     continue
                 if rec.get("event") == "benchmark_sample":
                     bench_rows.append(benchmark.normalize_benchmark_sample(rec, host))
+                elif rec.get("event") == "harness_sample":
+                    # Degenerate placeholder (empty-stream rep): skip entirely
+                    # so it reaches neither the harness store nor the generic
+                    # metric store. The store rejects these too (defense in
+                    # depth against old collectors).
+                    if (rec.get("tokens") in (0, None) and rec.get("tps") is None
+                            and rec.get("ttft_s") is None):
+                        continue
+                    # Dedicated store AND the records path (so the SSE
+                    # stream carries the sample) — mirror benchmark's
+                    # dispatch shape, plus the extra publish below.
+                    harness_rows.append(harness_store.normalize_sample(rec, host))
+                    metric_rows.append(normalize(rec, host))
                 elif rec.get("event") == "hitl_event":
                     hitl_rows.append(hitl_events.normalize_hitl_event(rec, host))
+                elif rec.get("event") == "conformance_result":
+                    # verified=0 when the sender may not report as this host (warn mode)
+                    conformance_rows.extend(host_checks.normalize_results(rec, host, not problem))
                 else:
                     metric_rows.append(normalize(rec, host))
             inserted = self.store.insert(metric_rows) if metric_rows else []
             bench_inserted = self.store.insert_benchmark(bench_rows) if bench_rows else []
             hitl_inserted = self.store.insert_hitl(hitl_rows) if hitl_rows else []
+            conformance_ingested = self.store.insert_conformance(conformance_rows) if conformance_rows else 0
+            for row in harness_rows:
+                try:
+                    self.harness.add(row)
+                except ValueError as exc:
+                    # degenerate placeholder — skip the row, keep the batch
+                    print("harness ingest skipped: %s" % exc, flush=True)
+                    harness_rows.remove(row)
             for row in inserted:
                 self.bus.publish(row)
             for row in hitl_inserted:
@@ -1478,6 +1715,8 @@ class Handler(BaseHTTPRequestHandler):
                 "ingested": len(inserted),
                 "benchmark_ingested": len(bench_inserted),
                 "hitl_ingested": len(hitl_inserted),
+                "conformance_ingested": conformance_ingested,
+                "harness_ingested": len(harness_rows),
             })
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             # Client-shaped problem; the forwarder should not retry this batch.
@@ -1591,7 +1830,8 @@ def run_health_snapshot(store: "Store", now: float = None) -> int:
     findings = health_rules.compute_findings(
         records, now, HEALTH_SNAPSHOT_WINDOW_H,
         beta_enabled=widget.get("status") != "deleted",
-        beta_widgets=widgets)
+        beta_widgets=widgets,
+        router=fetch_router_status())
     rows = [dict(f, ts=now, window_hours=HEALTH_SNAPSHOT_WINDOW_H) for f in findings]
     return store.insert_health_findings(rows)
 
@@ -1654,12 +1894,15 @@ def retention_loop(store: "Store", days: float) -> None:
             deleted = store.prune_older_than(now - days * 86400)
             hitl_deleted = store.prune_hitl_older_than(now - days * 86400)
             findings_deleted = store.prune_findings_older_than(now - days * 86400)
+            conformance_deleted = store.prune_conformance_older_than(
+                now - host_checks.RETENTION_DAYS * 86400)
             pool_deleted = store.prune_kind_older_than(
                 "pool_status", now - HEARTBEAT_HOURS * 3600)
             stats_deleted = store.downsample_host_stats(now - HEARTBEAT_HOURS * 3600)
             for label, count in (("records", deleted), ("pool_status", pool_deleted),
                                  ("host_stats", stats_deleted), ("hitl_events", hitl_deleted),
-                                 ("health_findings", findings_deleted)):
+                                 ("health_findings", findings_deleted),
+                                 ("conformance_results", conformance_deleted)):
                 if count:
                     print(f"retention: pruned {count} {label}",
                           file=sys.stderr, flush=True)
@@ -1671,11 +1914,14 @@ def retention_loop(store: "Store", days: float) -> None:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=int(os.environ.get("METRICS_PORT", "8899")))
-    ap.add_argument("--bind", default=os.environ.get("METRICS_BIND", "0.0.0.0"))
+    ap.add_argument("--bind", default=os.environ.get("METRICS_BIND", "127.0.0.1"),
+                    help="comma-separated addresses; the first must bind, later ones "
+                         "(e.g. the Tailscale address, up after boot) are retried")
     ap.add_argument("--db", default=os.environ.get("METRICS_DB", DEFAULT_DB))
     args = ap.parse_args()
 
     Handler.store = Store(args.db)
+    Handler.harness = harness_store.HarnessStore(args.db)
     Handler.bus = Broadcaster()
     Handler.webhook_dedupe = DeliveryDedupe()
     if not webhook_secret():
@@ -1692,9 +1938,36 @@ def main():
         threading.Thread(
             target=health_snapshot_loop, args=(Handler.store,), daemon=True
         ).start()
-    server = ThreadingHTTPServer((args.bind, args.port), Handler)
+    if not admin_token():
+        print("warning: no admin token (METRICS_ADMIN_TOKEN or ~/.hermes/metrics/admin.token) "
+              "— dashboard writes are disabled; run auth_tokens.py admin-init",
+              file=sys.stderr, flush=True)
+    print(f"ingest auth mode: {INGEST_AUTH_MODE}", flush=True)
+    addresses = [a.strip() for a in args.bind.split(",") if a.strip()]
+    server = _serve(addresses[0], args.port)  # the first address must bind
+    for addr in addresses[1:]:
+        threading.Thread(target=_serve_when_up, args=(addr, args.port), daemon=True).start()
+    print(f"hermes-metrics-dash db={args.db}", flush=True)
+    server.serve_forever()
+
+
+def _serve(addr, port):
+    server = ThreadingHTTPServer((addr, port), Handler)
     server.daemon_threads = True
-    print(f"hermes-metrics-dash listening on {args.bind}:{args.port} db={args.db}", flush=True)
+    print(f"hermes-metrics-dash listening on {addr}:{port}", flush=True)
+    return server
+
+
+def _serve_when_up(addr, port):
+    """Bind an address that may not exist yet (Tailscale comes up after launchd
+    starts us), retrying every 30 s, then serve on it."""
+    while True:
+        try:
+            server = _serve(addr, port)
+            break
+        except OSError as exc:
+            print(f"bind {addr}:{port} failed ({exc}); retrying in 30s", file=sys.stderr, flush=True)
+            time.sleep(30)
     server.serve_forever()
 
 

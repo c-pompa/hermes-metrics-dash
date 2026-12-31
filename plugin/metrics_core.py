@@ -57,14 +57,10 @@ import urllib.request
 
 LOOPBACK_BASE_URL = "http://127.0.0.1:8899"
 
-# Remote candidate URLs, probed in order after loopback. These are the fleet's
-# known topologies — Tailscale mesh first (encrypted), then the legacy plain
-# LAN. This is a convenience fallback for auto-discovery only; to PIN an
-# explicit source set METRICS_DASH_URL (skips all probing), and to override
-# the probe list set METRICS_DASH_REMOTES to a comma-separated list of URLs.
-REMOTE_BASE_URLS = [
-    "http://100.73.11.35:8899",  # Tailscale (the mini; bound to tailnet IP only)
-]
+# Remote candidate URLs, probed in order after loopback. Empty by default:
+# to PIN an explicit source set METRICS_DASH_URL (skips all probing), and to
+# add probe candidates set METRICS_DASH_REMOTES to a comma-separated list.
+REMOTE_BASE_URLS = []
 
 REQUEST_TIMEOUT_S = 3.0
 LOOPBACK_PROBE_TIMEOUT_S = 0.5
@@ -346,6 +342,10 @@ def _normalize_local_record(rec, ts):
         kind = "host_stats"
     elif event == "pool_status":
         kind = "pool_status"
+    elif event in ("router_request", "clientgate_request"):
+        # Same mapping as app.py normalize: status >= 400 (incl. 598 stream
+        # stalls) is a failed call, not a slow successful request.
+        kind = "error" if (rec.get("error_type") or rec.get("error_message")) else event
     else:
         kind = event or "unknown"
 
@@ -526,3 +526,44 @@ def usage_map():
 
 def health():
     return get_backend().health()
+
+
+def admin_token():
+    """The collector's admin token: $METRICS_ADMIN_TOKEN, else
+    $HERMES_HOME/metrics/admin.token (same resolution as app.py)."""
+    tok = os.environ.get("METRICS_ADMIN_TOKEN", "").strip()
+    if tok:
+        return tok
+    home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    try:
+        with open(os.path.join(home, "metrics", "admin.token")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def admin_post(path, body):
+    """POST a dashboard write to the collector with the admin token.
+
+    Returns ``(status, payload)`` with the collector's own status and JSON so
+    the caller can relay it. Raises MetricsUnavailable when the collector is
+    unreachable or no admin token is configured on this machine."""
+    token = admin_token()
+    if not token:
+        raise MetricsUnavailable(
+            "no admin token on this machine (METRICS_ADMIN_TOKEN or "
+            "~/.hermes/metrics/admin.token); run auth_tokens.py admin-init on the collector host")
+    url = resolve_base_url() + path
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+    try:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
+        except ValueError:
+            return exc.code, {"ok": False, "error": "HTTP %d" % exc.code}
+    except Exception as exc:
+        raise MetricsUnavailable("metrics server unreachable at %s: %s" % (url, exc))

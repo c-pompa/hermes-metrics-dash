@@ -337,6 +337,25 @@ class MetricsCoreTest(unittest.TestCase):
         self.assertEqual(err["kind"], "error")
         self.assertEqual(err["error"], "Timeout: boom")
 
+    def test_local_file_router_error_maps_to_error_kind(self):
+        # Same mapping as app.py normalize: a router_request carrying
+        # error_type/error_message (status >= 400, e.g. a 598 stream stall)
+        # is a failed call, not a slow successful request.
+        now = time.time()
+        lines = [
+            json.dumps({"ts": now - 2, "event": "router_request",
+                        "model": "m-local", "duration_s": 600.0}),
+            json.dumps({"ts": now - 1, "event": "router_request",
+                        "model": "m-local", "duration_s": 600.0,
+                        "error_type": "http_598",
+                        "error_message": "router returned 598"}),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = self._write_requests_file(tmpdir, lines)
+            records = metrics_core.LocalFileBackend(path).recent(hours=1, limit=500)["records"]
+        self.assertEqual([r["kind"] for r in records], ["router_request", "error"])
+        self.assertEqual(records[1]["error"], "http_598: router returned 598")
+
     def test_local_file_recent_honors_limit_with_newest(self):
         now = time.time()
         lines = [

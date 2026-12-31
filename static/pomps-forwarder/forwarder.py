@@ -43,7 +43,7 @@ USAGE_MAP_FILE = HERMES_HOME / "metrics" / "usage-map.json"
 EXPERIMENT_FILE = HERMES_HOME / "metrics" / "active-experiment"
 CONFIG_FILE = HERMES_HOME / "config.yaml"
 
-DASH_URL = os.environ.get("METRICS_DASH_URL", "http://100.73.11.35:8899").rstrip("/")
+DASH_URL = os.environ.get("METRICS_DASH_URL", "http://127.0.0.1:8899").rstrip("/")
 HOST_LABEL = os.environ.get("METRICS_HOST_LABEL", socket.gethostname().split(".")[0])
 POLL_SECONDS = float(os.environ.get("METRICS_POLL_SECONDS", "2"))
 BATCH_MAX = 500
@@ -226,7 +226,7 @@ def _link_device_names() -> tuple:
     names, local_name = {}, HOST_LABEL
     try:
         link = json.loads(subprocess.check_output(
-            [LMS_BIN, "link", "status", "--json"], timeout=10))
+            [LMS_BIN, "link", "status", "--json"], timeout=10, stderr=subprocess.DEVNULL))
         for p in link.get("peers") or []:
             if p.get("deviceIdentifier"):
                 names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
@@ -236,16 +236,19 @@ def _link_device_names() -> tuple:
     return local_name, names
 
 
+# LM Link device-name substring -> metrics host label, first match wins.
+# METRICS_LINK_LABELS overrides, e.g. "studio=studio,mini=mini,mbp=mbp".
+LINK_LABELS = [pair.split("=", 1) for pair in os.environ.get(
+    "METRICS_LINK_LABELS", "mini=mini,mbp=mbp,macbook=mbp").split(",") if "=" in pair]
+
+
 def short_host_label(name: str) -> str:
-    """Normalize LM Link device names to metrics host labels (mini/mbp/Pomps)."""
+    """Normalize LM Link device names to metrics host labels (LINK_LABELS)."""
     n = (name or "").strip()
     low = n.lower()
-    if "pomp" in low:
-        return "Pomps"
-    if "mini" in low:
-        return "mini"
-    if "mbp" in low or "macbook" in low:
-        return "mbp"
+    for sub, label in LINK_LABELS:
+        if sub.strip().lower() in low:
+            return label.strip()
     return n or HOST_LABEL
 
 
@@ -253,7 +256,7 @@ def sample_benchmark_records() -> list:
     """Lean benchmark_sample per loaded LMS model across the LM Link pool.
 
     Local models get this machine's CPU/mem/power + Hermes knobs.
-    Remote peers (e.g. Pomps seen from Mini/MBP) are included with host set to
+    Remote peers (e.g. WinPC seen from Mini/MBP) are included with host set to
     the serving device name so the Benchmark page covers all machines even when
     a peer has no metrics forwarder installed.
     """
@@ -265,7 +268,7 @@ def sample_benchmark_records() -> list:
     rolling = _rolling_model_stats()
     local_name, peer_names = _link_device_names()
     try:
-        loaded = json.loads(subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10))
+        loaded = json.loads(subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10, stderr=subprocess.DEVNULL))
     except Exception:
         return []
     if not isinstance(loaded, list):
@@ -339,6 +342,9 @@ class DeviceMap:
     def __init__(self):
         self._map = {}
         self._polled = 0.0
+        # Last good id -> name map. `lms link status` fails now and then while `lms ps`
+        # still answers; starting from empty then recorded raw device ids and the host label.
+        self._names, self._local_name = {}, HOST_LABEL
 
     def snapshot(self) -> dict:
         """Refresh (if stale) and return the model -> device map."""
@@ -351,17 +357,17 @@ class DeviceMap:
             self._polled = now
             try:
                 # id -> friendly name (`lms link status` knows every peer)
-                names, local_name = {}, HOST_LABEL
                 try:
                     link = json.loads(subprocess.check_output(
-                        [LMS_BIN, "link", "status", "--json"], timeout=10))
+                        [LMS_BIN, "link", "status", "--json"], timeout=10, stderr=subprocess.DEVNULL))
                     for p in link.get("peers") or []:
                         if p.get("deviceIdentifier"):
-                            names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
-                    local_name = link.get("deviceName") or HOST_LABEL
+                            self._names[p["deviceIdentifier"]] = p.get("deviceName") or p["deviceIdentifier"]
+                    self._local_name = link.get("deviceName") or self._local_name
                 except Exception:
                     pass
-                out = subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10)
+                names, local_name = self._names, self._local_name
+                out = subprocess.check_output([LMS_BIN, "ps", "--json"], timeout=10, stderr=subprocess.DEVNULL)
                 self._map = {}
                 for e in json.loads(out):
                     if not e.get("identifier"):
@@ -510,11 +516,27 @@ def collect(state: dict, sessions: SessionInfo, devices: DeviceMap) -> list:
     return records
 
 
+def ingest_headers() -> dict:
+    """JSON headers plus this sender's /ingest token ($METRICS_INGEST_TOKEN, else
+    ~/.hermes/metrics/ingest.token, issued by auth_tokens.py on the collector).
+    Read per send so a rotated token is picked up without a restart."""
+    headers = {"Content-Type": "application/json"}
+    token = os.environ.get("METRICS_INGEST_TOKEN", "").strip()
+    if not token:
+        try:
+            with open(os.path.expanduser("~/.hermes/metrics/ingest.token")) as f:
+                token = f.read().strip()
+        except OSError:
+            pass
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return headers
+
+
 def ship(records: list) -> bool:
     payload = json.dumps({"host": HOST_LABEL, "records": records}).encode("utf-8")
     req = urllib.request.Request(
-        DASH_URL + "/ingest", data=payload,
-        headers={"Content-Type": "application/json"})
+        DASH_URL + "/ingest", data=payload, headers=ingest_headers())
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return 200 <= resp.status < 300

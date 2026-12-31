@@ -14,7 +14,7 @@ locally and forwards them to a single server (the mini, `:8899`). There is
 (`METRICS_HOST_LABEL`, else the short hostname — `forwarder.py:55`).
 
 ```
- per machine (MBP, mini, pomps, …)                     mini
+ per machine (MBP, mini, winpc, …)                     mini
  ┌──────────────────────────────────┐
  │ hermes shell hooks (config.yaml) │
  │  └─ hooks/metrics-emit.py        │  append-only JSONL, one line/event
@@ -85,7 +85,7 @@ duplicates.
 |---|---|---|
 | `hooks/metrics-emit.py` | every host | Shell hook wired in `~/.hermes/config.yaml` (`hooks:` → `post_api_request`, `api_request_error`, `subagent_stop`). Appends one compact JSON line per event to `~/.hermes/metrics/requests.jsonl` (single `O_APPEND` write; never fails the turn — all errors exit 0). |
 | `forwarder.py` | every host, launchd `ai.hermes.metricsfwd.*` | Tails `requests.jsonl`, `moa-refs.jsonl`, and guardrail lines in `~/.hermes/logs/agent.log`; enriches with session title/parent/cost from `~/.hermes/state.db` (read-only, `SessionInfo`, `forwarder.py:420`) and model→device from `lms ps --json` (`DeviceMap`, `forwarder.py:361`); ships via store-and-forward coalescing. |
-| `app.py` | mini, launchd `ai.hermes.metricsdash`, `:8899` | Stdlib-only server + dashboard. `POST /ingest` → `normalize()` → SQLite (`metrics.db`, WAL). Retention: `METRICS_RETENTION_DAYS` (default 30, `app.py:168`), hourly prune (`app.py:1221`); `pool_status` pruned sooner, `host_stats` downsampled beyond `HEARTBEAT_HOURS`. Endpoints: `/health`, `/api/recent`, `/api/findings`, `/api/usage-map`, `/api/about`, `/api/session-names`, `/api/router-{notes,status,usage}`, `/api/benchmark/{samples,best,marks,mark}`, `/api/env-mode` (+`/preview`), `/api/hitl-events`, `/api/beta-widgets`, SSE `/events`, static dashboard. |
+| `app.py` | mini, launchd `ai.hermes.metricsdash`, `:8899` | Stdlib-only server + dashboard. `POST /ingest` → `normalize()` → SQLite (`metrics.db`, WAL). Retention: `METRICS_RETENTION_DAYS` (default 30, `app.py:168`), hourly prune (`app.py:1221`); `pool_status` pruned sooner, `host_stats` downsampled beyond `HEARTBEAT_HOURS`. Endpoints: `/health`, `/api/recent`, `/api/findings`, `/api/usage-map`, `/api/about`, `/api/session-names`, `/api/router-{notes,status,usage}`, `/api/benchmark/{samples,best,marks,mark}`, `/api/hitl-events`, `/api/beta-widgets`, SSE `/events`, static dashboard. |
 | `plugin/metrics_core.py` | any Hermes backend | Data layer / backend seam (see below). Stdlib-only, py3.9-compatible (runs on the mini's system python). |
 | `plugin/dashboard/plugin_api.py` | any Hermes backend | FastAPI routes mounted at `/api/plugins/metrics-dashboard/`, behind the dashboard's session-token auth middleware. Every route degrades to `{"available": false}` instead of hanging (≤3s timeouts). |
 | `plugin/dashboard/dist/index.js` | web dashboard | Tab bundle (plain IIFE, `window.__HERMES_PLUGIN_SDK__`, no build step). Manifest: tab `/metrics-dashboard` `after:analytics`, icon `BarChart3`. |
@@ -138,11 +138,11 @@ METRICS_BACKEND env (http | sqlite-stub)
 
 | Component | MBP (workstation) | Mini |
 |---|---|---|
-| `hooks/metrics-emit.py` | ✅ via `~/.hermes/config.yaml` | ✅ |
-| `forwarder.py` (launchd) | ✅ `ai.hermes.metricsfwd.mac` | ✅ `ai.hermes.metricsfwd.mini` |
-| `app.py` server | ❌ (client of it) | ✅ `ai.hermes.metricsdash` :8899 |
-| plugin Python half | ✅ desktop backend mounts routes | ✅ so the tunneled web dashboard gets routes + tab |
-| desktop JS half | ✅ | ❌ (no desktop app) |
+| `hooks/metrics-emit.py` | yes, via `~/.hermes/config.yaml` | yes |
+| `forwarder.py` (launchd) | yes, `ai.hermes.metricsfwd.mac` | yes, `ai.hermes.metricsfwd.mini` |
+| `app.py` server | no (client of it) | yes, `ai.hermes.metricsdash` :8899 |
+| plugin Python half | yes, desktop backend mounts routes | yes, so the tunneled web dashboard gets routes + tab |
+| desktop JS half | yes | no (no desktop app) |
 
 - Install both plugin halves with `./install-plugin.sh` (copies `plugin/` →
   `~/.hermes/plugins/metrics-dashboard/`, `desktop-plugin/plugin.js` →

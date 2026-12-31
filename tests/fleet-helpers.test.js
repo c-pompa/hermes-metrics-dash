@@ -1,6 +1,6 @@
 "use strict";
 
-// node --test coverage for the fleet helpers in desktop-plugin/plugin.js.
+// node --test coverage for the fleet helpers in plugin/desktop/plugin.js.
 // Same extract+eval pattern as pulse-helpers.test.js: Hermes blob-loads
 // plugin.js, so these functions cannot be imported as a sibling module.
 
@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 
-const PLUGIN_JS = path.resolve(__dirname, "..", "desktop-plugin", "plugin.js");
+const PLUGIN_JS = path.resolve(__dirname, "..", "plugin", "desktop", "plugin.js");
 const START = "/* fleet-helpers-start */";
 const END = "/* fleet-helpers-end */";
 
