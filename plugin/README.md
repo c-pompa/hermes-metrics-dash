@@ -3,7 +3,8 @@
 A [Hermes](https://github.com/NousResearch/hermes-agent) plugin with two halves
 sharing one id (`metrics-dashboard`):
 
-- **Backend half** (`../plugin/`, installed to `~/.hermes/plugins/metrics-dashboard/`):
+- **Backend half** (this directory's `plugin.yaml` + `dashboard/`, installed to
+  `~/.hermes/plugins/metrics-dashboard/`):
   FastAPI routes mounted at `/api/plugins/metrics-dashboard/` —
   `GET /recent`, `/findings`, `/usage-map`, `/health`, `/summary`, and
   `/router-view` (interop with the sibling `model-router` plugin; degrades to

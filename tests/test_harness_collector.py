@@ -114,12 +114,18 @@ class TestRunCycle(unittest.TestCase):
             mock.patch.object(collector, "HOST", "mbp"),
             mock.patch.object(collector, "LMS_BASE", "http://lms-test:1"),
         ]
+        # Start each patch exactly once and capture the mock from start()'s
+        # return value (re-starting an already-started patch raises).
+        # addCleanup rather than tearDown alone: a throwing setUp skips
+        # tearDown, which would leak started patches into later tests.
         for p in self._patches:
-            p.start()
+            self.addCleanup(p.stop)
         self.get_payload = self._patches[0].start()
         self.run_suite = self._patches[1].start()
         self.snapshot = self._patches[2].start()
         self.post = self._patches[3].start()
+        for p in self._patches[4:]:
+            p.start()
         # deterministic fp: parallel comes from the cluster probe, stub it.
         self.get_parallel = mock.patch.object(
             collector.lmstudio, "get_engine_parallel", return_value=2).start()

@@ -9,7 +9,7 @@ including subagents (delegate_task) and MoA proposer/aggregator calls.
 **Dashboard:** `http://<dashboard-host>:8899` (loopback by default; see `METRICS_BIND`)
 
 Design specs and plans live in `docs/superpowers/`; the 2026-07-18 full-repo
-review (findings + prioritized fixes) is in `2026-07-18-dashboard-review.md`.
+review (findings + prioritized fixes) is in `docs/archive/2026-07-18-dashboard-review.md`.
 
 ## How data flows
 
@@ -91,17 +91,28 @@ A host not in `hosts:` reports `unclassified`. Unset, the forwarder runs no chec
 
 The Operations plugin's Conformance tab reads the table.
 
-## Desktop plugin
+## Install
 
-`desktop-plugin/` — a Hermes desktop app disk plugin that surfaces this
-dashboard inside the app: a statusbar chip with rolling t/s plus a `metrics`
-pane with per-model stats. One file, no build step:
+The plugin ships both halves in `plugin/` — the FastAPI backend (gateway
+routes under `/api/plugins/metrics-dashboard/` + the web dashboard tab) and
+the desktop app pane/statusbar chip. From the Hermes plugin catalog:
 
-    cd desktop-plugin && ./install.sh http://YOUR_DASHBOARD_HOST:8899
+    hermes plugins install metrics-dashboard
 
-See `desktop-plugin/README.md` for manual install and configuration.
+Manual install, configuration, troubleshooting, and uninstall:
+[plugin/README.md](plugin/README.md).
 
-## Hermes-side configuration (both machines)
+### Configuration (all optional)
+
+| Env var | Default | Effect |
+|---|---|---|
+| `METRICS_DASH_URL` | probed | Pin the dashboard HTTP source; skips all probing |
+| `METRICS_DASH_REMOTES` | empty | Comma-separated remote probe candidates (after loopback) |
+| `METRICS_BIND` | `127.0.0.1` | Bind address of the standalone `app.py` server |
+| `MODEL_ROUTER_URL` | sibling plugin | Model-router interop endpoint; the router view hides when it's absent |
+| `MODEL_ROUTER_ALLOW_WRITE` | `0` | `1` enables the gated router-reload proxy |
+
+## Hermes-side configuration
 
 - `~/.hermes/config.yaml`:
   - `hooks:` → `post_api_request` / `api_request_error` / `subagent_stop`
@@ -110,11 +121,15 @@ See `desktop-plugin/README.md` for manual install and configuration.
     metrics do not depend on it.
   - `dashboard.show_token_analytics: true` (unlocks Hermes' own token/cost
     analytics pages — separate from this dashboard)
-- Fork patch (in a Hermes fork's FORK_CHANGELOG.md): MoA
-  writes an always-on compact record to `~/.hermes/metrics/moa-refs.jsonl`
-  every MoA turn, including per-reference `duration_s`.
+- Fork patch (c-pompa hermes-agent fork; upstream Hermes does not write these):
+  MoA writes an always-on compact record to `~/.hermes/metrics/moa-refs.jsonl`
+  every MoA turn, including per-reference `duration_s`. Without the patch the
+  dashboard simply shows no `moa_ref` records — everything else works.
 
-## Deploy
+## Deploy (c-pompa homelab)
+
+_The sections from here down document the fleet deployment (mini + desktop PC
+over Tailscale); other installs only need the plugin above._
 
 Install the hook on every machine that runs Hermes before enabling the three
 hook events in `~/.hermes/config.yaml`:

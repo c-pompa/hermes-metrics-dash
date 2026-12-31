@@ -12,3 +12,4 @@ demo-*.html
 demo-*.js
 .test-deps/
 .tmp-x-post-tests/.worktrees/
+venv/
