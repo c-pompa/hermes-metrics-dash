@@ -1,5 +1,5 @@
 /**
- * metrics-dashboard — Hermes web dashboard tab bundle (v0.6.0).
+ * metrics-dashboard — Hermes web dashboard tab bundle (v0.5.0).
  *
  * Live LLM metrics in the official Hermes dashboard: a stat header (server
  * reachability, rolling avg output tok/s, requests + output tokens in the
