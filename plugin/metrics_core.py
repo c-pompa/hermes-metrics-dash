@@ -63,8 +63,7 @@ LOOPBACK_BASE_URL = "http://127.0.0.1:8899"
 # explicit source set METRICS_DASH_URL (skips all probing), and to override
 # the probe list set METRICS_DASH_REMOTES to a comma-separated list of URLs.
 REMOTE_BASE_URLS = [
-    "http://100.73.11.35:8899",  # Tailscale (the mini; loopback-only server)
-    "http://10.88.1.208:8899",   # legacy plain LAN
+    "http://100.73.11.35:8899",  # Tailscale (the mini; bound to tailnet IP only)
 ]
 
 REQUEST_TIMEOUT_S = 3.0
