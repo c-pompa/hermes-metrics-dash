@@ -103,8 +103,8 @@ hook events in `~/.hermes/config.yaml`:
 
 Mini (dashboard + forwarder):
 
-    rsync -a --delete app.py env_mode.py forwarder.py benchmark.py hooks/ static/ scripts/ launchd/ docs/ christianpompa@10.88.1.208:hermes-metrics-dash/
-    ssh christianpompa@10.88.1.208 '
+    rsync -a --delete app.py env_mode.py forwarder.py benchmark.py hooks/ static/ scripts/ launchd/ docs/ christianpompa@100.73.11.35:hermes-metrics-dash/
+    ssh christianpompa@100.73.11.35 '
       mkdir -p ~/.hermes/hooks
       cp ~/hermes-metrics-dash/hooks/metrics-emit.py ~/.hermes/hooks/metrics-emit.py
       chmod +x ~/.hermes/hooks/metrics-emit.py
